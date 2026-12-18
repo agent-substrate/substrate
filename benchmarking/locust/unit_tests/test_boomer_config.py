@@ -14,6 +14,7 @@
 
 """Unit tests for common/boomer_config.py."""
 
+import argparse
 import json
 import sys
 import unittest
@@ -95,6 +96,53 @@ class TestBoomerConfig(unittest.TestCase):
         parsed = json.loads(raw)
         self.assertEqual(parsed["durdir_file_size_bytes"], 536870912)
         self.assertEqual(parsed["durdir_churn_bytes"], 33554432)
+
+    def test_parse_workload_config_valid(self):
+        self.assertEqual(boomer_config.parse_workload_config(None), {})
+        self.assertEqual(boomer_config.parse_workload_config(""), {})
+        self.assertEqual(boomer_config.parse_workload_config("{}"), {})
+        cfg = {"custom_list": [{"a": 1}, {"b": 2}], "flag": True}
+        self.assertEqual(
+            boomer_config.parse_workload_config(json.dumps(cfg)),
+            cfg,
+        )
+
+    def test_parse_workload_config_invalid(self):
+        for raw, pattern in (
+            ("{bad", "not valid JSON"),
+            ("[]", "must be a JSON object"),
+        ):
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, pattern):
+                boomer_config.parse_workload_config(raw)
+
+    def test_build_config_json_merges_workload_config(self):
+        workload_cfg = {
+            "sweperf_tasks": [
+                {"template": "sweperf-astropy-7336", "steps": 21},
+                {"template": "sweperf-django-11099", "steps": 15},
+            ],
+            "extra_setting": "abc",
+        }
+        raw = boomer_config.build_config_json(
+            ["--sweperf-num-cycles", "4"],
+            workload_config=workload_cfg,
+        )
+        parsed = json.loads(raw)
+        self.assertEqual(parsed["sweperf_num_cycles"], 4)
+        self.assertEqual(parsed["sweperf_tasks"], workload_cfg["sweperf_tasks"])
+        self.assertEqual(parsed["extra_setting"], "abc")
+
+        # Works when argv has no boomer flags at all.
+        raw_only = boomer_config.build_config_json([], workload_config=workload_cfg)
+        self.assertEqual(json.loads(raw_only), workload_cfg)
+
+    def test_payload_merges_workload_config(self):
+        workload_cfg = {"custom_key": [1, 2], "other": "val"}
+        opts = argparse.Namespace()
+        payload = boomer_config._payload(opts, workload_cfg)
+        self.assertEqual(payload["custom_key"], [1, 2])
+        self.assertEqual(payload["other"], "val")
+        self.assertNotIn("custom_key", boomer_config._payload(opts, {}))
 
 
 if __name__ == "__main__":

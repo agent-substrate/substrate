@@ -559,8 +559,11 @@ def job_name(name: str, commit: str) -> str:
 
 def render_template(path: str, subs: dict[str, Any], extra_args: Iterable[str] = ()) -> str:
     text = Path(path).read_text()
-    for k, v in subs.items():
-        text = text.replace("${" + k + "}", str(v))
+    text = re.sub(
+        r"\$\{([A-Za-z0-9_]+)\}",
+        lambda m: str(subs[m.group(1)]) if m.group(1) in subs else m.group(0),
+        text,
+    )
     if not extra_args:
         return text
     docs = list(yaml.safe_load_all(text))
@@ -847,6 +850,7 @@ def run_test(
     commit: str,
     run_ts: int,
     manifests_dir: str = MANIFESTS_DIR,
+    workload_config: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     name = test["name"]
     job = job_name(name, commit)
@@ -860,7 +864,7 @@ def run_test(
     }
     mod = TYPES[test_type(test)]
     tmpl = mod.job_tmpl(manifests_dir)
-    subs.update(mod.job_subs(test))
+    subs.update(mod.job_subs(test, workload_config))
     flags = list(test.get("flags", []))
     # Only the locust runner knows --metadata. It keeps only the last one it
     # is given, so a test's own --metadata is folded into a single merged
@@ -1103,7 +1107,7 @@ def run_tests(
             try:
                 deploy_substrate([*substrate_args(test), *cluster_args])
                 TYPES[ttype].pre_test(test)
-                TYPES[ttype].workloads(test)
+                workload_config = TYPES[ttype].workloads(test) or {}
                 try:
                     status, status_data = run_test(
                         test,
@@ -1112,6 +1116,7 @@ def run_tests(
                         tag,
                         run_ts,
                         args.manifests_dir,
+                        workload_config=workload_config,
                     )
                     if status != "complete":
                         failure_msg = f"Test finished with status: {status}"
