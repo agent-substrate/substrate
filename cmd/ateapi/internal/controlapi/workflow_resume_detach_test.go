@@ -301,10 +301,11 @@ func TestDetachFromNode(t *testing.T) {
 					cur, err := st.GetActor(ctx, actorRef)
 					if err != nil {
 						t.Errorf("GetActor: %v", err)
-					} else if _, err := st.UpdateActor(ctx, actorRef, store.PreconditionFrom(cur), func(a *ateapi.Actor) error {
-						a.Status.Snapshots[0].DurableSnapshot.State = ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED
-						return nil
-					}); err != nil {
+						return lookup(ctx, name)
+					}
+					replacement := proto.CloneOf(cur)
+					replacement.Status.Snapshots[0].DurableSnapshot.State = ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED
+					if _, err := st.UpdateActor(ctx, cur, replacement); err != nil {
 						t.Errorf("UpdateActor: %v", err)
 					}
 					return lookup(ctx, name)
@@ -322,10 +323,9 @@ func TestDetachFromNode(t *testing.T) {
 				if err != nil {
 					t.Fatalf("GetActor: %v", err)
 				}
-				if _, err := st.UpdateActor(ctx, actorRef, store.PreconditionFrom(cur), func(toUpdate *ateapi.Actor) error {
-					mutate(toUpdate)
-					return nil
-				}); err != nil {
+				replacement := proto.CloneOf(cur)
+				mutate(replacement)
+				if _, err := st.UpdateActor(ctx, cur, replacement); err != nil {
 					t.Fatalf("UpdateActor: %v", err)
 				}
 			}
@@ -534,10 +534,9 @@ func TestResumeActor_DetachesFromFullNode(t *testing.T) {
 				if err != nil {
 					t.Fatalf("GetActor: %v", err)
 				}
-				if _, err := st.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(toUpdate *ateapi.Actor) error {
-					toUpdate.WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{"zone": "b"}}
-					return nil
-				}); err != nil {
+				replacement := proto.CloneOf(actor)
+				replacement.WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{"zone": "b"}}
+				if _, err := st.UpdateActor(ctx, actor, replacement); err != nil {
 					t.Fatalf("UpdateActor: %v", err)
 				}
 			},
@@ -561,7 +560,7 @@ func TestResumeActor_DetachesFromFullNode(t *testing.T) {
 				if err != nil {
 					t.Fatalf("GetActor: %v", err)
 				}
-				if _, err := st.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(*ateapi.Actor) error { return nil }); err != nil {
+				if _, err := st.UpdateActor(ctx, actor, actor); err != nil {
 					t.Fatalf("UpdateActor: %v", err)
 				}
 				w1b, err := st.CreateWorker(ctx, newRuntimeWorker("pod-1b", "node-1", testSandboxRuntime()))
@@ -850,7 +849,7 @@ func TestDetachFromNode_VersionGuardAbortsOnNewerActor(t *testing.T) {
 	w, atelet := newDetachTestWorkflow(t, ctx, st)
 	atelet.detachState = detachedState(snap)
 
-	if _, err := st.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(*ateapi.Actor) error { return nil }); err != nil {
+	if _, err := st.UpdateActor(ctx, actor, actor); err != nil {
 		t.Fatalf("UpdateActor: %v", err)
 	}
 	guard := store.Precondition{Version: actor.GetMetadata().GetVersion()}
@@ -881,7 +880,7 @@ func TestDetachFromNode_ReentryRecordsAfterConflict(t *testing.T) {
 			t.Errorf("GetActor: %v", err)
 			return
 		}
-		if _, err := st.UpdateActor(ctx, actorRef, store.PreconditionFrom(cur), func(*ateapi.Actor) error { return nil }); err != nil {
+		if _, err := st.UpdateActor(ctx, cur, cur); err != nil {
 			t.Errorf("UpdateActor: %v", err)
 		}
 	}
