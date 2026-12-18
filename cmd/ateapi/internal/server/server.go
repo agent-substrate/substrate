@@ -102,6 +102,7 @@ type Server struct {
 	GRPC *grpc.Server
 
 	controlSrv                 *controlapi.RPCService
+	ateletDialer               *controlapi.AteletDialer
 	templateReconciler         *controlapi.ActorTemplateReconciler
 	workerAssignmentReconciler *controlapi.WorkerAssignmentReconciler
 }
@@ -218,6 +219,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 	return &Server{
 		GRPC:               mux,
 		controlSrv:         controlSrv,
+		ateletDialer:       ateletDialer,
 		templateReconciler: templateReconciler,
 		// Crash the Actors lost when a Worker's worker restarts.
 		workerAssignmentReconciler: controlapi.NewWorkerAssignmentReconciler(cfg.Store, workerCache, cfg.PreviewGates),
@@ -233,6 +235,7 @@ func (s *Server) StartReconcilers(ctx context.Context) {
 // Close releases resources held by the server after gRPC serving stops.
 func (s *Server) Close() {
 	s.controlSrv.Close()
+	s.ateletDialer.Close()
 }
 
 func requiredKubernetesCaches(ateletPods cache.SharedIndexInformer) map[string]cache.InformerSynced {

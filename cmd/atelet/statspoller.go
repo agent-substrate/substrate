@@ -109,10 +109,10 @@ type statsPoller struct {
 
 	// dial returns a stats client for one worker plus the closer that releases
 	// its connection; a connection lives exactly one probe. Deliberately NOT
-	// the lifecycle RPCs' cached WorkerDialer: at one probe per worker per
-	// minute over a local unix socket a cache saves nothing, and sweeping the
-	// node's stale sockets through a shared cache would let telemetry evict
-	// connections the lifecycle RPCs are using.
+	// the lifecycle RPCs' pooled WorkerDialer: at one probe per worker per
+	// minute over a local unix socket a pool saves nothing, and sweeping the
+	// node's stale sockets through a shared pool would let telemetry evict
+	// warm idle connections kept for lifecycle RPCs.
 	dial func(ctx context.Context, podUID string) (activeStatsClient, io.Closer, error)
 
 	// fetchWorkerPools is the raw fetch: one apiserver list mapping this
@@ -581,7 +581,7 @@ func (i *statsInstruments) addCPU(ctx context.Context, aggs map[templateKey]*tem
 //
 // The poller dials its own short-lived connection per probe (see
 // dialWorkerStats) and takes no WorkerDialer: the isolation from the lifecycle
-// RPCs' connection cache is structural, not just behavioral.
+// RPCs' connection pool is structural, not just behavioral.
 func startStatsPoller(ctx context.Context, interval time.Duration, inst *statsInstruments, k8sClient kubernetes.Interface, namespace string) {
 	poller := &statsPoller{
 		interval:   interval,
@@ -607,7 +607,7 @@ func startStatsPoller(ctx context.Context, interval time.Duration, inst *statsIn
 }
 
 // dialWorkerStats opens the poller's short-lived connection: one per probe,
-// closed by the caller, never the lifecycle RPCs' cached WorkerDialer.
+// closed by the caller, never the lifecycle RPCs' pooled WorkerDialer.
 // grpc.NewClient is lazy, so this cannot block; the caller's deadline bounds
 // the actual connect inside the RPC.
 func dialWorkerStats(podUID string) (*grpc.ClientConn, io.Closer, error) {

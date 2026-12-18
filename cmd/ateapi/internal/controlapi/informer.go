@@ -24,7 +24,19 @@ import (
 
 const (
 	byNode = "by-node"
+	byUID  = "by-uid"
 )
+
+func ateletPodIndexers() cache.Indexers {
+	return cache.Indexers{
+		byNode: func(obj any) ([]string, error) {
+			return []string{obj.(*corev1.Pod).Spec.NodeName}, nil
+		},
+		byUID: func(obj any) ([]string, error) {
+			return []string{string(obj.(*corev1.Pod).UID)}, nil
+		},
+	}
+}
 
 // AteletInformer creates a SharedInformerFactory and SharedIndexInformer for
 // Atelet pods in the given namespace.
@@ -36,11 +48,6 @@ func AteletInformer(kc kubernetes.Interface, ateletNamespace string) (informers.
 		}),
 	)
 	ateletInformer := factory.Core().V1().Pods().Informer()
-	ateletInformer.AddIndexers(cache.Indexers{
-		byNode: func(obj any) ([]string, error) {
-			pod := obj.(*corev1.Pod)
-			return []string{pod.Spec.NodeName}, nil
-		},
-	})
+	ateletInformer.AddIndexers(ateletPodIndexers())
 	return factory, ateletInformer
 }
