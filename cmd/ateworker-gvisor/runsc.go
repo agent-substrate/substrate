@@ -146,7 +146,10 @@ func (r *runsc) createArgs(containerName string, additionalArgs []string) []stri
 	return r.buildArgs("create", containerName, args...)
 }
 
-func (r *runsc) cmdCreate(ctx context.Context, out io.Writer, containerName string, additionalArgs []string) error {
+// cmdCreate writes the container's OCI spec and runs `runsc create`.
+// startupLogs is passed as fd 3, matching -debug-log=/dev/fd/3 in
+// internal_flags.json.
+func (r *runsc) cmdCreate(ctx context.Context, out io.Writer, startupLogs *os.File, containerName string, additionalArgs []string) error {
 	slog.InfoContext(ctx, "About to run runsc create", slog.String("container", containerName))
 
 	if err := r.writeSpec(containerName); err != nil {
@@ -154,6 +157,7 @@ func (r *runsc) cmdCreate(ctx context.Context, out io.Writer, containerName stri
 	}
 
 	cmd := r.command(ctx, r.createArgs(containerName, additionalArgs))
+	cmd.ExtraFiles = []*os.File{startupLogs}
 	cmd.Stdout = out
 	cmd.Stderr = out
 
@@ -165,10 +169,11 @@ func (r *runsc) cmdCreate(ctx context.Context, out io.Writer, containerName stri
 	return nil
 }
 
-func (r *runsc) cmdStart(ctx context.Context, out io.Writer, containerName string) error {
+func (r *runsc) cmdStart(ctx context.Context, out io.Writer, startupLogs *os.File, containerName string) error {
 	slog.InfoContext(ctx, "About to run runsc start", slog.String("container", containerName))
 
 	cmd := r.command(ctx, r.buildArgs("start", containerName))
+	cmd.ExtraFiles = []*os.File{startupLogs}
 	cmd.Stdout = out
 	cmd.Stderr = out
 
@@ -242,7 +247,7 @@ func (r *runsc) restoreArgs(containerName, checkpointPath string) []string {
 
 // We take a checkpoint only of the sandbox, but we need to call restore on each
 // container, using the same checkpoint.
-func (r *runsc) cmdRestore(ctx context.Context, out io.Writer, containerName, checkpointPath string) error {
+func (r *runsc) cmdRestore(ctx context.Context, out io.Writer, startupLogs *os.File, containerName, checkpointPath string) error {
 	slog.InfoContext(ctx, "About to run runsc restore", slog.String("container", containerName))
 
 	if err := r.writeSpec(containerName); err != nil {
@@ -250,6 +255,7 @@ func (r *runsc) cmdRestore(ctx context.Context, out io.Writer, containerName, ch
 	}
 
 	cmd := r.command(ctx, r.restoreArgs(containerName, checkpointPath))
+	cmd.ExtraFiles = []*os.File{startupLogs}
 	cmd.Stdout = out
 	cmd.Stderr = out
 	if err := cmd.Run(); err != nil {
