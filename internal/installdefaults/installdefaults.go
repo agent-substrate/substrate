@@ -52,6 +52,10 @@ const (
 	ControllerServiceAccount = "ate-controller"
 	APIServerServiceAccount  = "ate-api-server"
 
+	// ServiceDNSTrustBundle is the ClusterTrustBundle that verifies serving
+	// certificates issued by the in-tree service DNS signer.
+	ServiceDNSTrustBundle = "servicedns.podcert.ate.dev:identity:primary-bundle"
+
 	// TransferServiceAccountName is the default name of the Google service
 	// account snapshot transfers run as on GCS, which substrate-gke's
 	// tools/setup-gcp creates.

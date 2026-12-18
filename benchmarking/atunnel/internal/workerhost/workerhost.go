@@ -26,6 +26,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 
@@ -78,6 +80,10 @@ type actor struct {
 // Start starts atunnel from cfg, as a worker's main does, and hosts actors
 // actors whose egress tunnels to gatewayAddress.
 func Start(ctx context.Context, cfg atunnel.Config, actors int, gatewayAddress string) (*Host, error) {
+	egressTrustBundle, err := os.ReadFile(cfg.EgressTrustBundle)
+	if err != nil {
+		return nil, fmt.Errorf("reading egress trust bundle: %w", err)
+	}
 	t, err := atunnel.Start(ctx, cfg, actornet.ActorHTTPUpstream, noop.Meter{})
 	if err != nil {
 		return nil, err
@@ -89,11 +95,25 @@ func Start(ctx context.Context, cfg atunnel.Config, actors int, gatewayAddress s
 			Ref: resources.ActorRef{Atespace: Atespace, Name: name},
 			UID: fmt.Sprintf("00000000-0000-4000-8000-%012d", i),
 		}
+		if err := materializeEgressTrustBundle(attribution.UID, egressTrustBundle); err != nil {
+			return nil, errors.Join(fmt.Errorf("hosting %s: %w", name, err), h.Close(context.Background()))
+		}
 		if err := h.host(ctx, attribution, gatewayAddress); err != nil {
 			return nil, errors.Join(fmt.Errorf("hosting %s: %w", name, err), h.Close(context.Background()))
 		}
 	}
 	return h, nil
+}
+
+func materializeEgressTrustBundle(actorUID string, bundle []byte) error {
+	path := nodepath.ActorEgressGatewayTrustBundlePath(actorUID, "benchmark")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("creating benchmark egress trust directory: %w", err)
+	}
+	if err := os.WriteFile(path, bundle, 0o600); err != nil {
+		return fmt.Errorf("writing benchmark egress trust bundle: %w", err)
+	}
+	return nil
 }
 
 // host runs an actor's network as cmd/ateworker-gvisor's RunWorkload does:
@@ -103,7 +123,7 @@ func (h *Host) host(ctx context.Context, attribution resources.ActorAttribution,
 	if err := h.tunnel.Deactivate(ctx, attribution); err != nil {
 		return err
 	}
-	egress, err := h.tunnel.PrepareEgress(ctx, attribution, &ateworkerpb.EgressGateway{Address: gatewayAddress})
+	egress, err := h.tunnel.PrepareEgress(ctx, attribution, "benchmark", &ateworkerpb.EgressGateway{Address: gatewayAddress, TrustBundle: "benchmark"})
 	if err != nil {
 		return err
 	}

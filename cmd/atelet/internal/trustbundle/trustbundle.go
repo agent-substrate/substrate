@@ -12,8 +12,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 
-// Package trustbundle resolves the trust bundle names that actors may
-// project into system-info volumes to PEM certificate bundles.
+// Package trustbundle resolves system-info bundle names and exact
+// ClusterTrustBundle object names to PEM certificate bundles.
 package trustbundle
 
 import (
@@ -89,4 +89,16 @@ func (s *Source) Combined(names []string) ([]byte, error) {
 		all.WriteString("\n")
 	}
 	return pemutil.SanitizeCertificateBundle(all.Bytes(), s.shuffleSeed)
+}
+
+// ClusterTrustBundle returns the sanitized certificates in the named
+// Kubernetes ClusterTrustBundle.
+func (s *Source) ClusterTrustBundle(name string) ([]byte, error) {
+	bundle, err := s.getCTB(name)
+	if apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("ClusterTrustBundle %q not found", name)
+	} else if err != nil {
+		return nil, fmt.Errorf("while reading ClusterTrustBundle %q: %w", name, err)
+	}
+	return pemutil.SanitizeCertificateBundle([]byte(bundle.Spec.TrustBundle), s.shuffleSeed)
 }

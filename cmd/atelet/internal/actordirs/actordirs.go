@@ -27,6 +27,7 @@ import (
 	"go.ate.dev/substrate/cmd/atelet/internal/sparsefile"
 	"go.ate.dev/substrate/cmd/atelet/internal/trash"
 	"go.ate.dev/substrate/internal/imagecache"
+	"go.ate.dev/substrate/internal/nodepath"
 )
 
 // Manager resets and removes per-actor directories, retiring them through
@@ -122,6 +123,9 @@ func (m *Manager) ResetActorDirsKeepingVolumes(ctx context.Context, actorUID str
 	// World-readable (0o755): bind-mounted read-only into the actor, whose
 	// workload reads it through the gofer.
 	if err := m.resetDir(ctx, actorUID, "system-info volume roots dir", actorsTrash, ateletpath.SystemInfoVolumeRootsDir(actorUID), 0o755); err != nil {
+		return err
+	}
+	if err := ResetDir("egress gateway dir", nodepath.ActorEgressGatewayDir(actorUID), os.RemoveAll, 0o700); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(ateletpath.ExternalVolumeMountsDir(actorUID), 0o755); err != nil {
