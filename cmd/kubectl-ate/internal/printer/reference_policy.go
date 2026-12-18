@@ -15,8 +15,10 @@
 package printer
 
 import (
+	"cmp"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -51,13 +53,20 @@ func PrintReferencePolicyTo(out io.Writer, volumeRef resources.ExternalVolumeRef
 // PrintUsableExternalVolumesTo prints the external volume references returned
 // by ListUsableExternalVolumes.
 func PrintUsableExternalVolumesTo(out io.Writer, volumes []*ateapi.ListUsableExternalVolumesResponse_ExternalVolume, format string) error {
+	sorted := slices.Clone(volumes)
+	slices.SortFunc(sorted, func(a, b *ateapi.ListUsableExternalVolumesResponse_ExternalVolume) int {
+		if c := cmp.Compare(a.GetExternalVolume().GetAtespace(), b.GetExternalVolume().GetAtespace()); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.GetExternalVolume().GetName(), b.GetExternalVolume().GetName())
+	})
 	switch format {
 	case "json", "yaml":
-		return printProto(out, &ateapi.ListUsableExternalVolumesResponse{ExternalVolumes: volumes}, format)
+		return printProto(out, &ateapi.ListUsableExternalVolumesResponse{ExternalVolumes: sorted}, format)
 	case "table":
 		w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
 		fmt.Fprintln(w, "ATESPACE\tNAME")
-		for _, entry := range volumes {
+		for _, entry := range sorted {
 			ref := entry.GetExternalVolume()
 			fmt.Fprintf(w, "%s\t%s\n", ref.GetAtespace(), ref.GetName())
 		}

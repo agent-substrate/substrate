@@ -40,7 +40,7 @@ var referencePolicyFlags struct {
 
 const referencePolicyManifestHelp = `The manifest is a YAML or JSON ReferencePolicy, as printed by
 "kubectl ate get reference-policy -a <atespace> --external-volume <name> -o yaml".
-Its metadata may be omitted. Set either atespaces or allAtespaces:
+Set either atespaces or allAtespaces:
 
   atespaces:
   - name: team-b
@@ -50,7 +50,7 @@ var getReferencePolicyCmd = &cobra.Command{
 	Use:     "reference-policy -a <atespace> --external-volume <name>",
 	Aliases: []string{"reference-policies", "referencepolicy", "referencepolicies"},
 	Short:   "Get the reference policy of an external volume",
-	Args:    cobra.NoArgs,
+	Args:    noArgs("", "atespace", "external-volume"),
 	RunE:    runGetReferencePolicy,
 }
 
@@ -58,8 +58,8 @@ var createReferencePolicyCmd = &cobra.Command{
 	Use:     "reference-policy -a <atespace> --external-volume <name> -f <manifest>",
 	Aliases: []string{"reference-policies", "referencepolicy", "referencepolicies"},
 	Short:   "Create a reference policy from a manifest",
-	Long:    "Create the reference policy of an external volume.\n\n" + referencePolicyManifestHelp,
-	Args:    cobra.NoArgs,
+	Long:    "Create the reference policy of an external volume.\n\n" + referencePolicyManifestHelp + "\n\nIts metadata may be omitted.",
+	Args:    noArgs("", "atespace", "external-volume", "filename"),
 	RunE:    runCreateReferencePolicy,
 }
 
@@ -71,7 +71,7 @@ var updateReferencePolicyCmd = &cobra.Command{
 
 Its metadata.uid and metadata.version are required preconditions; the server
 rejects the update when they no longer match those of the stored policy.`,
-	Args: cobra.NoArgs,
+	Args: noArgs("", "atespace", "external-volume", "filename"),
 	RunE: runUpdateReferencePolicy,
 }
 
@@ -79,7 +79,7 @@ var deleteReferencePolicyCmd = &cobra.Command{
 	Use:     "reference-policy -a <atespace> --external-volume <name>",
 	Aliases: []string{"reference-policies", "referencepolicy", "referencepolicies"},
 	Short:   "Delete the reference policy of an external volume",
-	Args:    cobra.NoArgs,
+	Args:    noArgs("", "atespace", "external-volume"),
 	RunE:    runDeleteReferencePolicy,
 }
 
@@ -301,7 +301,7 @@ func runUpdateReferencePolicy(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	// Checked before dialing, so an unusable manifest costs no connection.
-	if policy.GetMetadata().GetUid() == "" || policy.GetMetadata().GetVersion() == 0 {
+	if policy.GetMetadata().GetUid() == "" || policy.GetMetadata().GetVersion() <= 0 {
 		return fmt.Errorf(`manifest for external volume %s reference policy lacks the metadata.uid and metadata.version preconditions that "get reference-policy -o yaml" prints`, volumeRef)
 	}
 	runner, closeFn, err := newReferencePolicyRunner(cmd, volumeRef)
@@ -324,7 +324,7 @@ func runDeleteReferencePolicy(cmd *cobra.Command, _ []string) error {
 		version:    referencePolicyFlags.version,
 	})
 	if err != nil {
-		return err
+		return wrapUsageError(err)
 	}
 	runner, closeFn, err := newReferencePolicyRunner(cmd, volumeRef)
 	if err != nil {
@@ -337,13 +337,10 @@ func runDeleteReferencePolicy(cmd *cobra.Command, _ []string) error {
 func init() {
 	for _, c := range []*cobra.Command{getReferencePolicyCmd, createReferencePolicyCmd, updateReferencePolicyCmd, deleteReferencePolicyCmd} {
 		c.Flags().StringVarP(&referencePolicyFlags.atespace, "atespace", "a", "", "Atespace of the external volume (required)")
-		_ = c.MarkFlagRequired("atespace")
 		c.Flags().StringVar(&referencePolicyFlags.externalVolume, "external-volume", "", "Name of the external volume (required)")
-		_ = c.MarkFlagRequired("external-volume")
 	}
 	for _, c := range []*cobra.Command{createReferencePolicyCmd, updateReferencePolicyCmd} {
 		c.Flags().StringVarP(&referencePolicyFlags.filename, "filename", "f", "", "Manifest file holding one ReferencePolicy; use - for stdin (required)")
-		_ = c.MarkFlagRequired("filename")
 	}
 	deleteReferencePolicyCmd.Flags().StringVar(&referencePolicyFlags.uid, "uid", "", "Delete only if the policy's metadata.uid matches; from get -o yaml")
 	deleteReferencePolicyCmd.Flags().Int64Var(&referencePolicyFlags.version, "version", 0, "Delete only if the policy's metadata.version matches; from get -o yaml")

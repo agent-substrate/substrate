@@ -111,34 +111,46 @@ func TestPrintReferencePolicyTo(t *testing.T) {
 
 func TestPrintUsableExternalVolumesTo(t *testing.T) {
 	t.Parallel()
+	// Unsorted input verifies deterministic ordering by (atespace, name).
 	volumes := []*ateapi.ListUsableExternalVolumesResponse_ExternalVolume{
-		{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "shared"}},
 		{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-b", Name: "owned"}},
+		{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "shared"}},
+		{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "alpha"}},
 	}
 
 	tests := []struct {
 		name    string
+		input   []*ateapi.ListUsableExternalVolumesResponse_ExternalVolume
 		format  string
 		want    []string
 		wantErr bool
 	}{
 		{
 			name:   "table",
+			input:  volumes,
 			format: "table",
-			want:   []string{"ATESPACE", "NAME", "team-a", "shared", "team-b", "owned"},
+			want:   []string{"ATESPACE", "NAME", "team-a", "alpha", "shared", "team-b", "owned"},
+		},
+		{
+			name:   "table empty",
+			format: "table",
+			want:   []string{"ATESPACE", "NAME"},
 		},
 		{
 			name:   "yaml",
+			input:  volumes,
 			format: "yaml",
-			want:   []string{"externalVolumes:", "atespace: team-a", "name: shared", "atespace: team-b", "name: owned"},
+			want:   []string{"externalVolumes:", "atespace: team-a", "name: alpha", "name: shared", "atespace: team-b", "name: owned"},
 		},
 		{
 			name:   "json",
+			input:  volumes,
 			format: "json",
 			want:   []string{`"externalVolumes"`, `"atespace": "team-a"`, `"name": "shared"`},
 		},
 		{
 			name:    "unsupported",
+			input:   volumes,
 			format:  "xml",
 			wantErr: true,
 		},
@@ -148,7 +160,7 @@ func TestPrintUsableExternalVolumesTo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var out bytes.Buffer
-			err := PrintUsableExternalVolumesTo(&out, volumes, tc.format)
+			err := PrintUsableExternalVolumesTo(&out, tc.input, tc.format)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("PrintUsableExternalVolumesTo() succeeded, want an error")
@@ -158,9 +170,18 @@ func TestPrintUsableExternalVolumesTo(t *testing.T) {
 			if err != nil {
 				t.Fatalf("PrintUsableExternalVolumesTo() error = %v", err)
 			}
+			got := out.String()
 			for _, sub := range tc.want {
-				if !strings.Contains(out.String(), sub) {
-					t.Errorf("output missing %q:\n%s", sub, out.String())
+				if !strings.Contains(got, sub) {
+					t.Errorf("output missing %q:\n%s", sub, got)
+				}
+			}
+			if tc.name == "table" {
+				iAlpha := strings.Index(got, "alpha")
+				iShared := strings.Index(got, "shared")
+				iOwned := strings.Index(got, "owned")
+				if !(iAlpha < iShared && iShared < iOwned) {
+					t.Errorf("table rows not sorted by (atespace, name):\n%s", got)
 				}
 			}
 		})

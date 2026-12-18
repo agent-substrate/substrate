@@ -17,6 +17,9 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -100,6 +103,7 @@ type fakeReferencePolicyClient struct {
 
 	lastMethod string
 	lastVol    *ateapi.ObjectRef
+	lastName   string
 	lastPolicy *ateapi.ReferencePolicy
 	lastOpts   *ateapi.DeleteOptions
 }
@@ -115,7 +119,7 @@ func (f *fakeReferencePolicyClient) GetExternalVolume(_ context.Context, req *at
 }
 
 func (f *fakeReferencePolicyClient) GetExternalVolumeReferencePolicy(_ context.Context, req *ateapi.GetExternalVolumeReferencePolicyRequest, _ ...grpc.CallOption) (*ateapi.ReferencePolicy, error) {
-	f.lastMethod, f.lastVol = "get", req.GetExternalVolume()
+	f.lastMethod, f.lastVol, f.lastName = "get", req.GetExternalVolume(), req.GetName()
 	return f.policy, f.err
 }
 
@@ -130,7 +134,7 @@ func (f *fakeReferencePolicyClient) UpdateExternalVolumeReferencePolicy(_ contex
 }
 
 func (f *fakeReferencePolicyClient) DeleteExternalVolumeReferencePolicy(_ context.Context, req *ateapi.DeleteExternalVolumeReferencePolicyRequest, _ ...grpc.CallOption) (*ateapi.ReferencePolicy, error) {
-	f.lastMethod, f.lastVol, f.lastOpts = "delete", req.GetExternalVolume(), req.GetOptions()
+	f.lastMethod, f.lastVol, f.lastName, f.lastOpts = "delete", req.GetExternalVolume(), req.GetName(), req.GetOptions()
 	return f.policy, f.err
 }
 
@@ -147,11 +151,11 @@ func TestReferencePolicyRunner(t *testing.T) {
 		client := &fakeReferencePolicyClient{policy: sample}
 		var out, errOut bytes.Buffer
 		r := &referencePolicyRunner{client: client, volumeRef: volRef, outputFmt: "table", stdout: &out, stderr: &errOut}
-		if err := r.get(context.Background()); err != nil {
+		if err := r.get(t.Context()); err != nil {
 			t.Fatalf("get() error = %v", err)
 		}
-		if client.lastMethod != "get" || client.lastVol.GetAtespace() != "team-a" || client.lastVol.GetName() != "shared" {
-			t.Errorf("unexpected call: %s %v", client.lastMethod, client.lastVol)
+		if client.lastMethod != "get" || client.lastVol.GetAtespace() != "team-a" || client.lastVol.GetName() != "shared" || client.lastName != resources.SingletonName {
+			t.Errorf("unexpected call: %s %v name=%q", client.lastMethod, client.lastVol, client.lastName)
 		}
 		if !strings.Contains(out.String(), "team-b") {
 			t.Errorf("stdout missing team-b:\n%s", out.String())
@@ -163,7 +167,7 @@ func TestReferencePolicyRunner(t *testing.T) {
 		client := &fakeReferencePolicyClient{err: status.Error(codes.NotFound, "missing")}
 		var out, errOut bytes.Buffer
 		r := &referencePolicyRunner{client: client, volumeRef: volRef, outputFmt: "table", stdout: &out, stderr: &errOut}
-		if err := r.get(context.Background()); err != nil {
+		if err := r.get(t.Context()); err != nil {
 			t.Fatalf("get() error = %v, want nil", err)
 		}
 		if out.Len() != 0 || !strings.Contains(errOut.String(), "has no reference policy") {
@@ -179,8 +183,27 @@ func TestReferencePolicyRunner(t *testing.T) {
 		}
 		var out, errOut bytes.Buffer
 		r := &referencePolicyRunner{client: client, volumeRef: volRef, outputFmt: "table", stdout: &out, stderr: &errOut}
-		if err := r.get(context.Background()); err == nil || !strings.Contains(err.Error(), "not found") {
+		if err := r.get(t.Context()); err == nil || !strings.Contains(err.Error(), "not found") {
 			t.Fatalf("get() error = %v, want volume not found", err)
+		}
+	})
+
+	t.Run("create", func(t *testing.T) {
+		t.Parallel()
+		client := &fakeReferencePolicyClient{policy: sample}
+		var out, errOut bytes.Buffer
+		r := &referencePolicyRunner{client: client, volumeRef: volRef, outputFmt: "table", stdout: &out, stderr: &errOut}
+		if err := r.create(t.Context(), sample); err != nil {
+			t.Fatalf("create() error = %v", err)
+		}
+		if client.lastMethod != "create" || client.lastVol.GetAtespace() != "team-a" || client.lastVol.GetName() != "shared" {
+			t.Errorf("unexpected call: %s %v", client.lastMethod, client.lastVol)
+		}
+		if diff := cmp.Diff(sample, client.lastPolicy, protocmp.Transform()); diff != "" {
+			t.Errorf("sent policy (-want +got):\n%s", diff)
+		}
+		if !strings.Contains(out.String(), "team-b") {
+			t.Errorf("stdout missing team-b:\n%s", out.String())
 		}
 	})
 
@@ -189,8 +212,27 @@ func TestReferencePolicyRunner(t *testing.T) {
 		client := &fakeReferencePolicyClient{err: status.Error(codes.AlreadyExists, "exists")}
 		var out, errOut bytes.Buffer
 		r := &referencePolicyRunner{client: client, volumeRef: volRef, outputFmt: "table", stdout: &out, stderr: &errOut}
-		if err := r.create(context.Background(), sample); err == nil || !strings.Contains(err.Error(), "kubectl ate update reference-policy") {
+		if err := r.create(t.Context(), sample); err == nil || !strings.Contains(err.Error(), "kubectl ate update reference-policy") {
 			t.Fatalf("create() error = %v, want update hint", err)
+		}
+	})
+
+	t.Run("update", func(t *testing.T) {
+		t.Parallel()
+		client := &fakeReferencePolicyClient{policy: sample}
+		var out, errOut bytes.Buffer
+		r := &referencePolicyRunner{client: client, volumeRef: volRef, outputFmt: "table", stdout: &out, stderr: &errOut}
+		if err := r.update(t.Context(), sample); err != nil {
+			t.Fatalf("update() error = %v", err)
+		}
+		if client.lastMethod != "update" || client.lastVol.GetAtespace() != "team-a" || client.lastVol.GetName() != "shared" {
+			t.Errorf("unexpected call: %s %v", client.lastMethod, client.lastVol)
+		}
+		if diff := cmp.Diff(sample, client.lastPolicy, protocmp.Transform()); diff != "" {
+			t.Errorf("sent policy (-want +got):\n%s", diff)
+		}
+		if !strings.Contains(out.String(), "team-b") {
+			t.Errorf("stdout missing team-b:\n%s", out.String())
 		}
 	})
 
@@ -199,7 +241,7 @@ func TestReferencePolicyRunner(t *testing.T) {
 		client := &fakeReferencePolicyClient{err: status.Error(codes.NotFound, "missing")}
 		var out, errOut bytes.Buffer
 		r := &referencePolicyRunner{client: client, volumeRef: volRef, outputFmt: "table", stdout: &out, stderr: &errOut}
-		if err := r.update(context.Background(), sample); err == nil || !strings.Contains(err.Error(), "kubectl ate create reference-policy") {
+		if err := r.update(t.Context(), sample); err == nil || !strings.Contains(err.Error(), "kubectl ate create reference-policy") {
 			t.Fatalf("update() error = %v, want create hint", err)
 		}
 	})
@@ -209,7 +251,7 @@ func TestReferencePolicyRunner(t *testing.T) {
 		client := &fakeReferencePolicyClient{err: status.Error(codes.Aborted, "conflict")}
 		var out, errOut bytes.Buffer
 		r := &referencePolicyRunner{client: client, volumeRef: volRef, outputFmt: "table", stdout: &out, stderr: &errOut}
-		if err := r.update(context.Background(), sample); err == nil || !strings.Contains(err.Error(), "get reference-policy -o yaml") {
+		if err := r.update(t.Context(), sample); err == nil || !strings.Contains(err.Error(), "get reference-policy -o yaml") {
 			t.Fatalf("update() error = %v, want re-read hint", err)
 		}
 	})
@@ -220,8 +262,11 @@ func TestReferencePolicyRunner(t *testing.T) {
 		var out, errOut bytes.Buffer
 		r := &referencePolicyRunner{client: client, volumeRef: volRef, outputFmt: "table", stdout: &out, stderr: &errOut}
 		opts := &ateapi.DeleteOptions{Uid: "u-1", Version: 2}
-		if err := r.delete(context.Background(), opts); err != nil {
+		if err := r.delete(t.Context(), opts); err != nil {
 			t.Fatalf("delete() error = %v", err)
+		}
+		if client.lastName != resources.SingletonName {
+			t.Errorf("delete name = %q, want %q", client.lastName, resources.SingletonName)
 		}
 		if diff := cmp.Diff(opts, client.lastOpts, protocmp.Transform()); diff != "" {
 			t.Errorf("delete options (-want +got):\n%s", diff)
@@ -230,6 +275,102 @@ func TestReferencePolicyRunner(t *testing.T) {
 			t.Errorf("stdout = %q, want deleted", out.String())
 		}
 	})
+
+	t.Run("delete missing policy returns error", func(t *testing.T) {
+		t.Parallel()
+		client := &fakeReferencePolicyClient{err: status.Error(codes.NotFound, "missing")}
+		var out, errOut bytes.Buffer
+		r := &referencePolicyRunner{client: client, volumeRef: volRef, outputFmt: "table", stdout: &out, stderr: &errOut}
+		if err := r.delete(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "has no reference policy") {
+			t.Fatalf("delete() error = %v, want no reference policy", err)
+		}
+	})
+
+	t.Run("delete missing volume returns error", func(t *testing.T) {
+		t.Parallel()
+		client := &fakeReferencePolicyClient{
+			err:       status.Error(codes.NotFound, "missing"),
+			volumeErr: status.Error(codes.NotFound, "no volume"),
+		}
+		var out, errOut bytes.Buffer
+		r := &referencePolicyRunner{client: client, volumeRef: volRef, outputFmt: "table", stdout: &out, stderr: &errOut}
+		if err := r.delete(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Fatalf("delete() error = %v, want volume not found", err)
+		}
+	})
+}
+
+func TestReferencePolicyCLIValidation(t *testing.T) {
+	dir := t.TempDir()
+	noPreconditions := filepath.Join(dir, "no-preconditions.yaml")
+	if err := os.WriteFile(noPreconditions, []byte("atespaces:\n- name: team-b\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	negVersion := filepath.Join(dir, "neg-version.yaml")
+	if err := os.WriteFile(negVersion, []byte("metadata:\n  uid: u-1\n  version: \"-1\"\natespaces:\n- name: team-b\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	tests := []struct {
+		name      string
+		args      []string
+		wantErr   string
+		wantUsage bool
+	}{
+		{
+			name:      "get missing required flags",
+			args:      []string{"get", "reference-policy"},
+			wantErr:   "missing",
+			wantUsage: true,
+		},
+		{
+			name:      "get swallowed flag",
+			args:      []string{"get", "reference-policy", "-a", "--external-volume", "shared"},
+			wantErr:   "requires a value",
+			wantUsage: true,
+		},
+		{
+			name:      "get unexpected positional arg",
+			args:      []string{"get", "reference-policy", "extra", "-a", "team-a", "--external-volume", "shared"},
+			wantErr:   "takes no positional arguments",
+			wantUsage: true,
+		},
+		{
+			name:      "delete invalid version",
+			args:      []string{"delete", "reference-policy", "-a", "team-a", "--external-volume", "shared", "--version", "0"},
+			wantErr:   "--version must be at least 1",
+			wantUsage: true,
+		},
+		{
+			name:      "delete empty uid",
+			args:      []string{"delete", "reference-policy", "-a", "team-a", "--external-volume", "shared", "--uid", ""},
+			wantErr:   "--uid must not be empty",
+			wantUsage: true,
+		},
+		{
+			name:    "update missing preconditions",
+			args:    []string{"update", "reference-policy", "-a", "team-a", "--external-volume", "shared", "-f", noPreconditions},
+			wantErr: "lacks the metadata.uid and metadata.version preconditions",
+		},
+		{
+			name:    "update negative version",
+			args:    []string{"update", "reference-policy", "-a", "team-a", "--external-volume", "shared", "-f", negVersion},
+			wantErr: "lacks the metadata.uid and metadata.version preconditions",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, stderr, err := runRootCLI(t, tc.args...)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("runRootCLI(%v) error = %v (stderr = %q), want %q", tc.args, err, stderr, tc.wantErr)
+			}
+			var ue *usageError
+			if gotUsage := errors.As(err, &ue); gotUsage != tc.wantUsage {
+				t.Errorf("runRootCLI(%v) usageError = %t, want %t (err = %v)", tc.args, gotUsage, tc.wantUsage, err)
+			}
+		})
+	}
 }
 
 func TestValidateGetExternalVolumeFlags(t *testing.T) {
@@ -293,35 +434,63 @@ func (f *fakeExternalVolumeClient) ListUsableExternalVolumes(_ context.Context, 
 
 func TestRunGetExternalVolumes_UsableBy(t *testing.T) {
 	t.Parallel()
-	client := &fakeExternalVolumeClient{
-		usablePages: []*ateapi.ListUsableExternalVolumesResponse{
-			{
-				ExternalVolumes: []*ateapi.ListUsableExternalVolumesResponse_ExternalVolume{
-					{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "shared"}},
+	t.Run("paginated", func(t *testing.T) {
+		t.Parallel()
+		client := &fakeExternalVolumeClient{
+			usablePages: []*ateapi.ListUsableExternalVolumesResponse{
+				{
+					ExternalVolumes: []*ateapi.ListUsableExternalVolumesResponse_ExternalVolume{
+						{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "shared"}},
+					},
+					NextPageToken: "page-2",
 				},
-				NextPageToken: "page-2",
-			},
-			{
-				ExternalVolumes: []*ateapi.ListUsableExternalVolumesResponse_ExternalVolume{
-					{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-b", Name: "owned"}},
+				{
+					ExternalVolumes: []*ateapi.ListUsableExternalVolumesResponse_ExternalVolume{
+						{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-b", Name: "owned"}},
+					},
 				},
 			},
-		},
-	}
-
-	var out bytes.Buffer
-	if err := runGetExternalVolumes(context.Background(), client, &out, "table", "", "team-b", nil); err != nil {
-		t.Fatalf("runGetExternalVolumes() error = %v", err)
-	}
-	if len(client.usableReqs) != 2 {
-		t.Fatalf("ListUsableExternalVolumes calls = %d, want 2", len(client.usableReqs))
-	}
-	if client.usableReqs[0].GetAtespace().GetName() != "team-b" || client.usableReqs[1].GetOptions().GetPageToken() != "page-2" {
-		t.Errorf("unexpected requests: %v", client.usableReqs)
-	}
-	for _, want := range []string{"ATESPACE", "NAME", "team-a", "shared", "team-b", "owned"} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("output missing %q:\n%s", want, out.String())
 		}
-	}
+
+		var out bytes.Buffer
+		if err := runGetExternalVolumes(t.Context(), client, &out, "table", "", "team-b", nil); err != nil {
+			t.Fatalf("runGetExternalVolumes() error = %v", err)
+		}
+		if len(client.usableReqs) != 2 {
+			t.Fatalf("ListUsableExternalVolumes calls = %d, want 2", len(client.usableReqs))
+		}
+		if client.usableReqs[0].GetAtespace().GetName() != "team-b" || client.usableReqs[1].GetOptions().GetPageToken() != "page-2" {
+			t.Errorf("unexpected requests: %v", client.usableReqs)
+		}
+		for _, want := range []string{"ATESPACE", "NAME", "team-a", "shared", "team-b", "owned"} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("output missing %q:\n%s", want, out.String())
+			}
+		}
+	})
+
+	t.Run("empty", func(t *testing.T) {
+		t.Parallel()
+		client := &fakeExternalVolumeClient{
+			usablePages: []*ateapi.ListUsableExternalVolumesResponse{{}},
+		}
+		var out bytes.Buffer
+		if err := runGetExternalVolumes(t.Context(), client, &out, "table", "", "team-b", nil); err != nil {
+			t.Fatalf("runGetExternalVolumes() error = %v", err)
+		}
+		if !strings.Contains(out.String(), "ATESPACE") {
+			t.Errorf("output missing header:\n%s", out.String())
+		}
+	})
+
+	t.Run("rpc error", func(t *testing.T) {
+		t.Parallel()
+		client := &fakeExternalVolumeClient{
+			usableErr: status.Error(codes.PermissionDenied, "denied"),
+		}
+		var out bytes.Buffer
+		if err := runGetExternalVolumes(t.Context(), client, &out, "table", "", "team-b", nil); err == nil || !strings.Contains(err.Error(), "denied") {
+			t.Fatalf("runGetExternalVolumes() error = %v, want permission denied", err)
+		}
+	})
 }
