@@ -485,7 +485,7 @@ install creates.
 The gateway verifies token exchange endpoints against the system roots. For
 an endpoint with a private certificate, create a `ClusterTrustBundle` named
 `atenet-token-exchange-ca` holding its PEM CA certificates (on the Envoy
-dataplane):
+dataplane, or on agentgateway installed from the Helm chart):
 
 ```yaml
 apiVersion: certificates.k8s.io/v1beta1
@@ -502,10 +502,18 @@ spec:
 The egress gateway unconditionally mounts `atenet-token-exchange-ca` as an
 optional projected volume and trusts these certificates in addition to the
 system roots for every token exchange endpoint across all atespaces. When the
-bundle is absent, the gateway uses the system roots alone. Prefer a dedicated
-CA with X.509 Name Constraints scoped to your private STS domain over a broad
-corporate or cluster root CA. The gateway reads the bundle at startup, so
-restart `atenet-egress` (`kubectl -n ate-system rollout restart
+bundle is absent, the gateway uses the system roots alone.
+
+The Helm chart's agentgateway install reads the same bundle. Its
+`atenetEgress.tokenExchangeCABundle` values change the bundle's name and can
+add a ConfigMap in the release namespace. There the certificates join
+agentgateway's system roots, so every connection that uses those roots trusts
+them, not only token exchange endpoints. HTTPS origins do not. The kustomize
+agentgateway install does not mount the bundle.
+
+Prefer a dedicated CA with X.509 Name Constraints scoped to your private STS
+domain over a broad corporate or cluster root CA. The gateway reads the bundle
+at startup, so restart `atenet-egress` (`kubectl -n ate-system rollout restart
 deployment/atenet-egress`) after creating or updating it.
 
 ### Verify

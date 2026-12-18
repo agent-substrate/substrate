@@ -23,15 +23,15 @@ ARCH="$(go env GOARCH)"
 CACHE_DIR="${ROOT}/bin/gvisor-assets/${ARCH}"
 
 kubectl --context="${KUBECTL_CONTEXT}" -n ate-system wait \
-  --for=condition=complete job/rustfs-bucket-init --timeout=120s
+  --for=condition=complete job -l app=rustfs-bucket-init --timeout=120s
 
 node="$(kubectl --context="${KUBECTL_CONTEXT}" -n ate-system get pod \
   -l app=rustfs --field-selector=status.phase=Running \
   -o jsonpath='{.items[0].spec.nodeName}')"
 cluster_ip="$(kubectl --context="${KUBECTL_CONTEXT}" -n ate-system get service rustfs \
   -o jsonpath='{.spec.clusterIP}')"
-aws_image="$(kubectl --context="${KUBECTL_CONTEXT}" -n ate-system get job rustfs-bucket-init \
-  -o jsonpath='{.spec.template.spec.containers[0].image}')"
+aws_image="$(kubectl --context="${KUBECTL_CONTEXT}" -n ate-system get job -l app=rustfs-bucket-init \
+  -o jsonpath='{.items[0].spec.template.spec.containers[0].image}')"
 
 endpoint="http://${cluster_ip}:9000"
 if [[ "${cluster_ip}" == *:* ]]; then

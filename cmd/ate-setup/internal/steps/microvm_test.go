@@ -724,7 +724,7 @@ func TestStageMicroVMAssetsToRustfs(t *testing.T) {
 			},
 		},
 		&batchv1.Job{
-			ObjectMeta: metav1.ObjectMeta{Name: "rustfs-bucket-init", Namespace: "ate-system"},
+			ObjectMeta: metav1.ObjectMeta{Name: "rustfs-bucket-init", Namespace: "ate-system", Labels: map[string]string{"app": "rustfs-bucket-init"}},
 			Status: batchv1.JobStatus{
 				Conditions: []batchv1.JobCondition{{
 					Type:   batchv1.JobComplete,

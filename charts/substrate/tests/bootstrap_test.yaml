@@ -1,0 +1,170 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+suite: Bootstrap Job
+templates:
+- bootstrap.yaml
+- sandboxconfigs.yaml
+release:
+  name: substrate
+  namespace: ate-system
+tests:
+- it: applies only the SandboxConfigs by default, without Secret permissions
+  template: bootstrap.yaml
+  asserts:
+  - containsDocument:
+      kind: Role
+      apiVersion: rbac.authorization.k8s.io/v1
+    any: true
+    not: true
+  - equal:
+      path: rules[1].verbs
+      value: [create]
+    documentSelector:
+      path: kind
+      value: ClusterRole
+  - equal:
+      path: spec.template.spec.containers[0].args
+      value:
+      - --namespace=ate-system
+      - --sandbox-configs-dir=/etc/sandboxconfigs
+      - --sandbox-config-mode=createIfMissing
+    documentSelector:
+      path: kind
+      value: Job
+- it: names the Job after a hash of its inputs, within 63 characters
+  template: bootstrap.yaml
+  release:
+    name: a-release-name-that-is-long-enough-to-need-truncation
+  documentSelector:
+    path: kind
+    value: Job
+  asserts:
+  - matchRegex:
+      path: metadata.name
+      pattern: ^[a-z0-9-]{1,54}-[0-9a-f]{8}$
+- it: runs a plain Job that is not a Helm hook
+  template: bootstrap.yaml
+  documentSelector:
+    path: kind
+    value: Job
+  asserts:
+  - notExists:
+      path: metadata.annotations["helm.sh/hook"]
+  - equal:
+      path: spec.template.spec.restartPolicy
+      value: OnFailure
+  - equal:
+      path: spec.template.spec.containers[0].image
+      value: ghcr.io/agent-substrate/substrate/ate-bootstrap:0.1.0
+- it: renders nothing when every task is off
+  template: bootstrap.yaml
+  set:
+    bootstrap.applySandboxConfigs: false
+  asserts:
+  - hasDocuments:
+      count: 0
+- it: creates the key pools in both namespaces when asked
+  template: bootstrap.yaml
+  set:
+    bootstrap.createKeyPools: true
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --create-key-pools
+    documentSelector:
+      path: kind
+      value: Job
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --podcert-namespace=podcertificate-controller-system
+    documentSelector:
+      path: kind
+      value: Job
+  - equal:
+      path: rules[1].resourceNames
+      value: [actor-id-jwt-pool, actor-id-ca-pool, actor-id-ca-certs, egress-mitm-ca-pool]
+    documentSelector:
+      path: rules[1].resourceNames[0]
+      value: actor-id-jwt-pool
+  - equal:
+      path: metadata.namespace
+      value: podcertificate-controller-system
+    documentSelector:
+      path: rules[1].resourceNames[0]
+      value: service-dns-ca-pool
+- it: leaves out the CA pools of a disabled certificate controller
+  template: bootstrap.yaml
+  set:
+    bootstrap.createKeyPools: true
+    podcertificateController.enabled: false
+  asserts:
+  - notContains:
+      path: spec.template.spec.containers[0].args
+      content: --create-podcert-cas
+    documentSelector:
+      path: kind
+      value: Job
+  - containsDocument:
+      kind: Role
+      apiVersion: rbac.authorization.k8s.io/v1
+      name: ate-bootstrap-podcert
+    any: true
+    not: true
+- it: creates the authentication config for the API Service of the release
+  template: bootstrap.yaml
+  release:
+    name: custom
+    namespace: custom-system
+  set:
+    bootstrap.createAuthConfig: true
+    bootstrap.serviceAccountIssuer: https://issuer.example
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --api-audience=custom-api.custom-system.svc
+    documentSelector:
+      path: kind
+      value: Job
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --service-account-issuer=https://issuer.example
+    documentSelector:
+      path: kind
+      value: Job
+  - contains:
+      path: rules
+      content:
+        nonResourceURLs: [/.well-known/openid-configuration]
+        verbs: [get]
+    documentSelector:
+      path: kind
+      value: ClusterRole
+- it: may patch SandboxConfigs only in apply mode
+  template: bootstrap.yaml
+  set:
+    bootstrap.sandboxConfigMode: apply
+  documentSelector:
+    path: kind
+    value: ClusterRole
+  asserts:
+  - equal:
+      path: rules[1].verbs
+      value: [create, patch]
+- it: rejects an unknown SandboxConfig mode
+  template: bootstrap.yaml
+  set:
+    bootstrap.sandboxConfigMode: replace
+  asserts:
+  - failedTemplate:
+      errorMessage: bootstrap.sandboxConfigMode must be createIfMissing or apply, got "replace"

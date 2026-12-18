@@ -661,7 +661,7 @@ func (e *Env) stageMicroVMAssetsToRustfs(ctx context.Context, bucket string, dig
 	if err := e.Kube.RolloutStatus(ctx, kube.KindDeployment, ns, "rustfs", timeout); err != nil {
 		return err
 	}
-	if err := e.Kube.WaitJobComplete(ctx, ns, "rustfs-bucket-init", timeout); err != nil {
+	if err := e.Kube.WaitJobsComplete(ctx, ns, "app=rustfs-bucket-init", timeout); err != nil {
 		return err
 	}
 

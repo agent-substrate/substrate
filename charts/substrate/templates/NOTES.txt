@@ -1,0 +1,19 @@
+substrate {{ .Chart.AppVersion }} installed in {{ .Release.Namespace }}
+{{- if .Values.podcertificateController.enabled }}, with podcertificate-controller in {{ include "substrate.podcertNamespace" . }}{{ end }}
+
+REQUIRED Kubernetes feature gates:
+  - ClusterTrustBundle
+  - ClusterTrustBundleProjection
+  - PodCertificateRequest
+The certificates.k8s.io/v1beta1 API must also be enabled.
+{{- if not .Values.bootstrap.createKeyPools }}
+
+The pods start when the key pool Secrets exist. Create them with ate-setup
+create (see the chart README), or set bootstrap.createKeyPools=true.
+{{- end }}
+{{- if and .Values.ateApi.enabled (not .Values.bootstrap.createAuthConfig) (not .Values.ateApi.authentication) }}
+
+ate-api-server starts when the ConfigMap ate-api-authentication exists in
+{{ .Release.Namespace }}. Create it, set ateApi.authentication, or set
+bootstrap.createAuthConfig=true.
+{{- end }}

@@ -1,0 +1,83 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+suite: Component toggles
+templates:
+- ate-api-config.yaml
+- ate-api-server-envvars.yaml
+- ate-api-server.yaml
+- ate-client.yaml
+- ate-idp-server.yaml
+- ate-controller.yaml
+- atelet.yaml
+- pod-certificate-controller.yaml
+- networkpolicies.yaml
+release:
+  name: substrate
+  namespace: ate-system
+set:
+  ateApi.snapshotLocation: gs://snapshots/
+  objectStorePlugin.transferServiceAccount: snapshot-transfer@example.iam.gserviceaccount.com
+tests:
+- it: leaves out the API server, its config, its client and its policies
+  set:
+    ateApi.enabled: false
+  templates:
+  - ate-api-config.yaml
+  - ate-api-server-envvars.yaml
+  - ate-api-server.yaml
+  - ate-client.yaml
+  asserts:
+  - hasDocuments:
+      count: 0
+- it: keeps only the default deny and the observability policy when every component is off
+  set:
+    ateApi.enabled: false
+    ateIdpServer.enabled: false
+    atelet.enabled: false
+    atenetRouter.enabled: false
+    atenetEgress.enabled: false
+    credentialProvider.enabled: false
+  template: networkpolicies.yaml
+  asserts:
+  - hasDocuments:
+      count: 2
+  - equal:
+      path: metadata.name
+      value: default-deny-ingress
+    documentIndex: 0
+  - equal:
+      path: metadata.name
+      value: ate-system-observability
+    documentIndex: 1
+- it: leaves out the IdP server
+  set:
+    ateIdpServer.enabled: false
+  template: ate-idp-server.yaml
+  asserts:
+  - hasDocuments:
+      count: 0
+- it: leaves out the controller
+  set:
+    ateController.enabled: false
+  template: ate-controller.yaml
+  asserts:
+  - hasDocuments:
+      count: 0
+- it: leaves out atelet
+  set:
+    atelet.enabled: false
+  template: atelet.yaml
+  asserts:
+  - hasDocuments:
+      count: 0

@@ -1,0 +1,67 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+suite: SandboxConfigs
+templates:
+- sandboxconfigs.yaml
+release:
+  name: substrate
+  namespace: ate-system
+tests:
+- it: puts only the gVisor SandboxConfig in the ConfigMap by default
+  asserts:
+  - equal:
+      path: metadata.name
+      value: default-sandboxconfigs
+  - matchRegex:
+      path: data["gvisor-default.yaml"]
+      pattern: '(?m)^kind: SandboxConfig\n(.*\n)*  name: gvisor-default\n  annotations:\n    sandboxconfig.ate.dev/is-class-default: "true"\nspec:\n  sandboxClass: gvisor$'
+  - notExists:
+      path: data["microvm.yaml"]
+- it: renders no ConfigMap when every SandboxConfig is off
+  set:
+    sandboxConfigs.gvisor.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 0
+- it: points the microVM assets at the asset bucket
+  set:
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: gs://example-assets
+  asserts:
+  - matchRegex:
+      path: data["microvm.yaml"]
+      pattern: '(?m)^  name: microvm$'
+  - matchRegex:
+      path: data["microvm.yaml"]
+      pattern: '(?m)^  sandboxClass: microvm$'
+  - matchRegex:
+      path: data["microvm.yaml"]
+      pattern: 'url: "?gs://example-assets/microvm-assets/amd64/[0-9a-f]{64}"?'
+  - matchRegex:
+      path: data["microvm.yaml"]
+      pattern: 'sandboxconfig.ate.dev/is-class-default: "true"'
+- it: requires the asset bucket for microVM
+  set:
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: example-assets
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket>, with a valid bucket name, when sandboxConfigs.microvm.enabled
+- it: rejects an asset bucket name that would break the quoted YAML
+  set:
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: 'gs://assets"x'
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket>, with a valid bucket name, when sandboxConfigs.microvm.enabled
