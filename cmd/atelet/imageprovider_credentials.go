@@ -163,7 +163,9 @@ func (s *Atelet) runProviderAuthRefresh(ctx context.Context, socket, actorsDir s
 		case <-ticker.C:
 		case <-kick:
 		}
-		if providerclient.IsSocketAvailable(socket) {
+		if avail, err := providerclient.IsSocketAvailable(socket); err != nil {
+			slog.WarnContext(ctx, "Image provider socket check failed", slog.String("socket", socket), slog.Any("err", err))
+		} else if avail {
 			s.refreshProviderAuth(ctx, actorsDir)
 		}
 	}

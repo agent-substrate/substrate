@@ -70,6 +70,13 @@ type OverlaySpec struct {
 	// protect the image while the bundle exists; consumers ignore it.
 	// Optional: older specs lack it.
 	ImageDigest string `json:"imageDigest,omitempty"`
+	// ImageRef is the image reference the bundle was built from, so atelet
+	// can report the image provider plugin's holder for it after a restart.
+	// Optional: older specs lack it.
+	ImageRef string `json:"imageRef,omitempty"`
+	// HolderID names the image provider plugin's holder on LowerDirs, which
+	// atelet removes on checkpoint and terminate.
+	HolderID string `json:"holderID,omitempty"`
 	// LowerDirs are the image's overlayfs lowerdirs, bottom-most layer first,
 	// the order the image manifest lists them. Consumers reverse this into
 	// overlayfs's top-first lowerdir and use each as it is.
@@ -99,8 +106,10 @@ type ImageVolumeOverlay struct {
 	// same form and for the same reason as OverlaySpec.ImageDigest: the GC's
 	// root-set scan protects an image by digest.
 	ImageDigest string `json:"imageDigest,omitempty"`
-	// LowerDirs and StoreLayers mean what they do in OverlaySpec, for the
-	// volume's image.
+	// ImageRef, HolderID, LowerDirs and StoreLayers mean what they do in
+	// OverlaySpec, for the volume's image.
+	ImageRef    string   `json:"imageRef,omitempty"`
+	HolderID    string   `json:"holderID,omitempty"`
 	LowerDirs   []string `json:"lowerDirs,omitempty"`
 	StoreLayers []string `json:"layers,omitempty"`
 }

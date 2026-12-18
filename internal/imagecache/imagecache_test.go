@@ -465,16 +465,21 @@ func TestRewriteLocalRegistry(t *testing.T) {
 		{ref: "kind-registry:5000/foo", want: "kind-registry:5000/foo"},
 		{ref: "my-registry.local/foo", want: "my-registry.local/foo"},
 		{ref: "gcr.io/foo", want: "gcr.io/foo"},
+		{ref: "localhost", want: "localhost"},
 		{ref: "foo", want: "foo"},
 		{ref: "", want: ""},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.ref, func(t *testing.T) {
-			got := s.rewriteLocalRegistry(tt.ref)
-			if got != tt.want {
-				t.Errorf("rewriteLocalRegistry(%q) = %q; want %q", tt.ref, got, tt.want)
+			if got := s.RewriteRef(tt.ref); got != tt.want {
+				t.Errorf("RewriteRef(%q) = %q; want %q", tt.ref, got, tt.want)
 			}
 		})
+	}
+
+	unset := &Store{}
+	if got := unset.RewriteRef("localhost:5001/foo"); got != "localhost:5001/foo" {
+		t.Errorf("RewriteRef with empty replacement = %q; want unchanged", got)
 	}
 }

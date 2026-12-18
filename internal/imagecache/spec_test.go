@@ -89,20 +89,25 @@ func TestImageVolumeMountPathEscapesOnTraversal(t *testing.T) {
 func TestOverlaySpecRoundTrip(t *testing.T) {
 	for name, in := range map[string]*OverlaySpec{
 		"store images, version 1": {
+			ImageRef:    "registry.example/app:1",
 			LowerDirs:   []string{"/cache/layers/sha256/aaa/fs", "/cache/layers/sha256/bbb/fs"},
 			StoreLayers: []string{"/cache/layers/sha256/aaa", "/cache/layers/sha256/bbb"},
 			ExtraDirs:   []string{"/run/ate"},
 			ImageVolumes: []ImageVolumeOverlay{{
 				Name:        "models",
+				ImageRef:    "registry.example/models:1",
 				LowerDirs:   []string{"/cache/layers/sha256/ccc/fs"},
 				StoreLayers: []string{"/cache/layers/sha256/ccc"},
 			}},
 		},
 		"provider image, version 2": {
+			ImageRef:  "registry.example/app:1",
+			HolderID:  "actor-1/app",
 			LowerDirs: []string{"/var/lib/ate/image-provider/nydus/app"},
 			ExtraDirs: []string{"/run/ate"},
 			ImageVolumes: []ImageVolumeOverlay{{
 				Name:        "models",
+				ImageRef:    "registry.example/models:1",
 				LowerDirs:   []string{"/cache/layers/sha256/ccc/fs"},
 				StoreLayers: []string{"/cache/layers/sha256/ccc"},
 			}},

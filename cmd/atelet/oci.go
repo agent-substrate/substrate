@@ -163,7 +163,7 @@ func isCredentialError(err error) bool {
 func (s imageSource) prepare(ctx context.Context, ref, holderID string) (*imagecache.Image, time.Duration, error) {
 	start := time.Now()
 	canCtx, cancel := context.WithTimeout(ctx, providerCanProvideTimeout)
-	ok, err := s.provider.CanProvide(canCtx, &providerclient.PrepareRequest{ImageRef: ref})
+	ok, err := s.provider.CanProvide(canCtx, &providerclient.CanProvideRequest{ImageRef: ref})
 	cancel()
 	if err != nil {
 		return nil, time.Since(start), err
@@ -280,7 +280,7 @@ func (s imageSource) setCredentials(ctx context.Context, ref string, fresh bool)
 // streamedImage converts the provider's result for ref, held by holderID. It
 // rejects a digest that differs from the one ref pins.
 func streamedImage(res *providerclient.PrepareResult, ref, holderID string) (*imagecache.Image, error) {
-	if res.Rootfs == "" {
+	if res.Rootfs == nil || res.Rootfs.Dir == "" {
 		return nil, errors.New("the image provider plugin returned no rootfs")
 	}
 	if res.Config == nil {
@@ -293,7 +293,7 @@ func streamedImage(res *providerclient.PrepareResult, ref, holderID string) (*im
 	if pinned, err := name.NewDigest(ref); err == nil && pinned.DigestStr() != digest.String() {
 		return nil, fmt.Errorf("the image provider plugin returned digest %s for %s", digest, ref)
 	}
-	return &imagecache.Image{Digest: digest, Config: *res.Config, ProviderRootfs: res.Rootfs, HolderID: holderID}, nil
+	return &imagecache.Image{Digest: digest, Config: *res.Config, ProviderRootfs: res.Rootfs.Dir, HolderID: holderID}, nil
 }
 
 // release removes the provider holder holderID. A failed release is logged.
