@@ -371,10 +371,16 @@ def prepare_evaluations(
             raise ImportError(error)
 
         return _missing_evaluate
+    if args.dest:
+        run_of = rundir.same_invocation(uri, tmp)
+    else:
+        def run_of(test: str) -> "evaluate.BenchmarkRunContext":
+            raise LookupError(f"no run of {test}: from_test needs --dest")
+
     run = evaluate.BenchmarkRunContext(
         rundir.identity_from_uri(uri),
         evaluate.LocalArtifacts(artifacts_dir),
-        run_of=rundir.same_invocation(uri, tmp),
+        run_of=run_of,
     )
     try:
         return evaluate.prepare(evaluations, run).evaluate
@@ -724,6 +730,9 @@ def main(work_root: Path = Path("/tmp")) -> None:
     # Hive partition values for the GCS layout, from the orchestrator's
     # --run-ts, which every run of one invocation shares.
     stored_at = now if args.run_ts is None else datetime.fromtimestamp(args.run_ts, timezone.utc)
+    # Without --dest nothing is uploaded, but evaluations still parse the
+    # test name and tag from this Hive run layout (rundir.identity_from_uri)
+    # so their stats.jsonl rows carry them (evaluator.py).
     dest_root = args.dest.rstrip("/") if args.dest else "no-dest"
     prefix = (
         f"{dest_root}/runs/{args.name}"

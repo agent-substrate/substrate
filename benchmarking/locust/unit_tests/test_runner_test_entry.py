@@ -315,7 +315,8 @@ class StoredArtifactsTest(unittest.TestCase):
             report = json.loads(eval_files[0].read_text())
             self.assertEqual(report["summary"]["status"], "invalid")
             reason = report["evaluations"][0]["variables"][0]["invalid_reason"]
-            self.assertTrue(reason.startswith("input 'one_user': no run of t1 at "), reason)
+            self.assertEqual(reason, "input 'one_user': no run of t1: from_test needs --dest")
+            self.assertNotIn("no-dest", cm_calls[0][2] or "")
             self.assertEqual(json.loads(cm_calls[0][1])["alerts"], [])
 
 
