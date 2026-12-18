@@ -351,7 +351,7 @@ func captureDefaultLog(t *testing.T) *bytes.Buffer {
 	return &log
 }
 
-func TestServerUnaryInterceptorRequestLogMasksEnvValues(t *testing.T) {
+func TestRPCAuditRequestLogMasksEnvValues(t *testing.T) {
 	log := captureDefaultLog(t)
 
 	req := &ateletpb.RunRequest{
@@ -368,11 +368,11 @@ func TestServerUnaryInterceptorRequestLogMasksEnvValues(t *testing.T) {
 		},
 	}
 
-	_, err := ServerUnaryInterceptor(context.Background(), req, &grpc.UnaryServerInfo{FullMethod: "/atelet.Atelet/Run"}, func(ctx context.Context, req interface{}) (interface{}, error) {
+	_, err := RPCAudit(nil)(context.Background(), req, &grpc.UnaryServerInfo{FullMethod: "/atelet.Atelet/Run"}, func(ctx context.Context, req interface{}) (interface{}, error) {
 		return &ateletpb.RunResponse{}, nil
 	})
 	if err != nil {
-		t.Fatalf("ServerUnaryInterceptor failed: %v", err)
+		t.Fatalf("RPCAudit failed: %v", err)
 	}
 
 	gotLog := log.String()
@@ -392,17 +392,17 @@ func TestServerUnaryInterceptorRequestLogMasksEnvValues(t *testing.T) {
 	}
 }
 
-func TestServerUnaryInterceptorResponseLogMasksActorJWT(t *testing.T) {
+func TestRPCAuditResponseLogMasksActorJWT(t *testing.T) {
 	log := captureDefaultLog(t)
 
 	const token = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhY3RvciJ9.c2lnbmF0dXJl"
 	resp := &ateapi.MintActorJwtResponse{ActorJwt: token}
 
-	got, err := ServerUnaryInterceptor(context.Background(), &ateapi.MintActorJwtRequest{}, &grpc.UnaryServerInfo{FullMethod: "/substrate.ateapi.v1.Control/MintActorJwt"}, func(ctx context.Context, req interface{}) (interface{}, error) {
+	got, err := RPCAudit(nil)(context.Background(), &ateapi.MintActorJwtRequest{}, &grpc.UnaryServerInfo{FullMethod: "/substrate.ateapi.v1.Control/MintActorJwt"}, func(ctx context.Context, req interface{}) (interface{}, error) {
 		return resp, nil
 	})
 	if err != nil {
-		t.Fatalf("ServerUnaryInterceptor failed: %v", err)
+		t.Fatalf("RPCAudit failed: %v", err)
 	}
 
 	gotLog := log.String()
@@ -443,7 +443,7 @@ func TestInternalServerUnaryInterceptorLogMasksBytesFields(t *testing.T) {
 	}
 }
 
-func TestServerUnaryInterceptorLogsNilResponseOnHandlerError(t *testing.T) {
+func TestRPCAuditLogsNilResponseOnHandlerError(t *testing.T) {
 	tests := []struct {
 		name   string
 		method string
@@ -457,8 +457,11 @@ func TestServerUnaryInterceptorLogsNilResponseOnHandlerError(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			log := captureDefaultLog(t)
-			_, err := ServerUnaryInterceptor(context.Background(), "request", &grpc.UnaryServerInfo{FullMethod: tt.method}, func(ctx context.Context, req interface{}) (interface{}, error) {
-				return tt.resp, apierror.PermissionDenied("no")
+			normalizer := ServerUnaryInterceptor
+			_, err := RPCAudit(nil)(context.Background(), "request", &grpc.UnaryServerInfo{FullMethod: tt.method}, func(ctx context.Context, req interface{}) (interface{}, error) {
+				return normalizer(ctx, req, &grpc.UnaryServerInfo{FullMethod: tt.method}, func(ctx context.Context, req interface{}) (interface{}, error) {
+					return tt.resp, apierror.PermissionDenied("no")
+				})
 			})
 			if status.Code(err) != codes.PermissionDenied {
 				t.Fatalf("err = %v", err)
@@ -470,15 +473,15 @@ func TestServerUnaryInterceptorLogsNilResponseOnHandlerError(t *testing.T) {
 	}
 }
 
-func TestServerUnaryInterceptorElidesListResponses(t *testing.T) {
+func TestRPCAuditElidesListResponses(t *testing.T) {
 	log := captureDefaultLog(t)
 
 	resp := &ateapi.ListActorsResponse{Actors: []*ateapi.Actor{{Metadata: &ateapi.ResourceMetadata{Name: "gym-0123456789ab"}}}}
-	got, err := ServerUnaryInterceptor(context.Background(), &ateapi.ListActorsRequest{Atespace: "nemo-gym"}, &grpc.UnaryServerInfo{FullMethod: "/substrate.ateapi.v1.Control/ListActors"}, func(ctx context.Context, req interface{}) (interface{}, error) {
+	got, err := RPCAudit(nil)(context.Background(), &ateapi.ListActorsRequest{Atespace: "nemo-gym"}, &grpc.UnaryServerInfo{FullMethod: "/substrate.ateapi.v1.Control/ListActors"}, func(ctx context.Context, req interface{}) (interface{}, error) {
 		return resp, nil
 	})
 	if err != nil {
-		t.Fatalf("ServerUnaryInterceptor failed: %v", err)
+		t.Fatalf("RPCAudit failed: %v", err)
 	}
 	if gotLog := log.String(); strings.Contains(gotLog, "gym-0123456789ab") || !strings.Contains(gotLog, "ListActors response elided") {
 		t.Fatalf("list response not elided from the log: %s", gotLog)
@@ -560,9 +563,13 @@ func TestServerUnaryInterceptorDebugInfo(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			logBuf := captureDefaultLog(t)
 
+			// The audit interceptor runs outside the normalizer in the real
+			// chain, so the log asserts run against the same shape.
 			interceptor := NewServerUnaryInterceptor(tt.includeDebugInfo)
-			_, err := interceptor(context.Background(), "request", &grpc.UnaryServerInfo{FullMethod: "/test.Service/Method"}, func(ctx context.Context, req any) (any, error) {
-				return nil, tt.handlerErr
+			_, err := RPCAudit(nil)(context.Background(), "request", &grpc.UnaryServerInfo{FullMethod: "/test.Service/Method"}, func(ctx context.Context, req any) (any, error) {
+				return interceptor(ctx, req, &grpc.UnaryServerInfo{FullMethod: "/test.Service/Method"}, func(ctx context.Context, req any) (any, error) {
+					return nil, tt.handlerErr
+				})
 			})
 			if err == nil {
 				t.Fatal("expected error, got nil")
