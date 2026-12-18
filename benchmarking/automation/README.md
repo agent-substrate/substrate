@@ -68,9 +68,9 @@ To run the cold resume tests from your workstation instead, see
    - Polls until complete/failed/timeout; tails logs; reads `status.json` and
      optional `stats.jsonl` from the `<job-name>` ConfigMap in `benchmarking`,
      and deletes the Job and the ConfigMap.
+   - Saves `status.json` and `stats.jsonl` locally when `--out` is set.
    - Uninstalls the test's workloads, sweeping every workload if that
      fails, then tears down workloads + substrate.
-   - Saves `status.json` and `stats.jsonl` locally when `--out` is set.
    - Dispatches fired alerts from `status.json` matching `--context` via
      `alerts/` (see [Alerts](#alerts)).
    - If not the last test, redeploys them so the next run starts clean.

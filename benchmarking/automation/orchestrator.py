@@ -32,14 +32,14 @@ contract). The flow, with the type hooks marked:
         [hook: workloads].
      c. Sweep leftover runner ConfigMaps, render the type's Job template
         [hooks: job_tmpl, job_subs], submit it, wait, tail logs, read
-        status.json and optional stats.jsonl from the Job's ConfigMap, and
-        delete the Job and ConfigMap.
+        status.json and optional stats.jsonl from the Job's ConfigMap,
+        delete the Job and ConfigMap, and save status.json and
+        stats.jsonl under --out when set.
      d. Uninstall the test's workloads [hook: uninstall_workloads], then
         tear substrate + workloads down again [hook:
-        teardown_workloads] so tests don't pollute each other, save
-        status.json and stats.jsonl under --out when set, dispatch matching
-        alerts from status.json, and drop the copied env file so the next
-        test can't inherit this one's cluster.
+        teardown_workloads] so tests don't pollute each other, dispatch
+        matching alerts from status.json, and drop the copied env file so
+        the next test can't inherit this one's cluster.
   4. Print a one-line status per test, then per-test details (out/uri
      paths, plus stats.jsonl rows when --dest is unset), optional JUnit
      XML, and exit non-zero if any test didn't complete.
@@ -1184,6 +1184,8 @@ def run_tests(
             failure_msg = None
             cm_data: ConfigMapData | None = None
             ran = False
+            out_failure = None
+            written_out_dir = None
             start_time = time.time()
             try:
                 deploy_substrate([*substrate_args(test), *cluster_args])
@@ -1204,6 +1206,14 @@ def run_tests(
                     elif cm_data is None:
                         status = "missing-status"
                         failure_msg = "Runner completed without writing results ConfigMap"
+                    if args.out and cm_data is not None:
+                        run_out_dir = Path(args.out) / run_relpath(test["name"], run_ts, tag)
+                        try:
+                            write_run_output(run_out_dir, cm_data)
+                            written_out_dir = str(run_out_dir)
+                        except OSError as e:
+                            print(f"Failed to write output for {test['name']}: {e}", flush=True)
+                            out_failure = f"writing output failed: {e}"
                 except Exception as e:
                     print(f"Test {test['name']} crashed: {e}", flush=True)
                     failure_msg = str(e)
@@ -1220,17 +1230,6 @@ def run_tests(
                     sweep_all_workloads()
                 teardown_failures = teardown_test_workloads([ttype])
                 teardown_substrate(cluster_args)
-
-            out_failure = None
-            written_out_dir = None
-            if args.out and cm_data is not None:
-                run_out_dir = Path(args.out) / run_relpath(test["name"], run_ts, tag)
-                try:
-                    write_run_output(run_out_dir, cm_data)
-                    written_out_dir = str(run_out_dir)
-                except OSError as e:
-                    print(f"Failed to write output for {test['name']}: {e}", flush=True)
-                    out_failure = f"writing output failed: {e}"
 
             # A failed uninstall or teardown can leave state behind, such as
             # templates and their snapshots. A failed --out write leaves local

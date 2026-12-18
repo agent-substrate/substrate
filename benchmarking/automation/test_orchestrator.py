@@ -1731,10 +1731,19 @@ class AlertingIntegrationTest(unittest.TestCase):
                 alarm_bells=[],
             )
             orig_dispatch = orchestrator.dispatch_alerts
+            orig_write_run_output = orchestrator.write_run_output
 
             def tracked_dispatch(*a, **kw):
                 order.append("dispatch")
                 return orig_dispatch(*a, **kw)
+
+            def tracked_write_run_output(*a, **kw):
+                order.append("write_out")
+                if write_run_output_side_effect is not None:
+                    if isinstance(write_run_output_side_effect, BaseException):
+                        raise write_run_output_side_effect
+                    return write_run_output_side_effect(*a, **kw)
+                return orig_write_run_output(*a, **kw)
 
             cm_val = _cm(status_data) if isinstance(status_data, dict) else status_data
             run_test_kwargs = (
@@ -1767,15 +1776,12 @@ class AlertingIntegrationTest(unittest.TestCase):
                 mock.patch("orchestrator.teardown_test_workloads", side_effect=lambda *_: order.append("teardown_wl") or []),
                 mock.patch("orchestrator.teardown_substrate", side_effect=lambda *_: order.append("teardown_sub")),
                 mock.patch("orchestrator.run_test", **run_test_kwargs),
+                mock.patch("orchestrator.write_run_output", side_effect=tracked_write_run_output),
                 mock.patch("orchestrator.dispatch_alerts", side_effect=tracked_dispatch),
                 contextlib.ExitStack() as stack,
                 contextlib.redirect_stdout(out),
                 self.assertRaises(SystemExit) as exit_,
             ):
-                if write_run_output_side_effect is not None:
-                    stack.enter_context(
-                        mock.patch("orchestrator.write_run_output", side_effect=write_run_output_side_effect)
-                    )
                 for tt in {orchestrator.test_type(e) for e in entries}:
                     tmod = orchestrator.TYPES[tt]
                     stack.enter_context(mock.patch.object(tmod, "check_workloads"))
@@ -2065,8 +2071,9 @@ class AlertingIntegrationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "out"
             with mock.patch("orchestrator.time.time", return_value=1791763199):
-                code, _, _, _ = self._run_main(cm, out_dir=str(out_dir), dest=None)
+                code, _, order, _ = self._run_main(cm, out_dir=str(out_dir), dest=None)
             self.assertEqual(code, 0)
+            self.assertEqual(order[-4:], ["write_out", "teardown_wl", "teardown_sub", "dispatch"])
             run_dir = out_dir / "runs/t1/run_date=2026-10-11/run_ts=1791763199/run_tag=abc1234"
             self.assertEqual(sorted(p.name for p in run_dir.iterdir()), ["stats.jsonl", "status.json"])
             self.assertEqual((run_dir / "status.json").read_bytes(), raw_status.encode("utf-8"))
