@@ -16,7 +16,7 @@
 // versions:
 // - protoc-gen-go-grpc v1.6.2
 // - protoc             v4.25.3
-// source: api/imageprovider/v1/imageprovider.proto
+// source: api/imageprovider/v1preview/imageprovider.proto
 
 package imageprovider
 
@@ -33,12 +33,12 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ImageProviderPlugin_GetPluginInfo_FullMethodName   = "/substrate.imageprovider.v1.ImageProviderPlugin/GetPluginInfo"
-	ImageProviderPlugin_CanProvide_FullMethodName      = "/substrate.imageprovider.v1.ImageProviderPlugin/CanProvide"
-	ImageProviderPlugin_PrepareImage_FullMethodName    = "/substrate.imageprovider.v1.ImageProviderPlugin/PrepareImage"
-	ImageProviderPlugin_ReleaseImage_FullMethodName    = "/substrate.imageprovider.v1.ImageProviderPlugin/ReleaseImage"
-	ImageProviderPlugin_ReconcileImages_FullMethodName = "/substrate.imageprovider.v1.ImageProviderPlugin/ReconcileImages"
-	ImageProviderPlugin_SetCredentials_FullMethodName  = "/substrate.imageprovider.v1.ImageProviderPlugin/SetCredentials"
+	ImageProviderPlugin_GetPluginInfo_FullMethodName   = "/substrate.imageprovider.v1preview.ImageProviderPlugin/GetPluginInfo"
+	ImageProviderPlugin_CanProvide_FullMethodName      = "/substrate.imageprovider.v1preview.ImageProviderPlugin/CanProvide"
+	ImageProviderPlugin_PrepareImage_FullMethodName    = "/substrate.imageprovider.v1preview.ImageProviderPlugin/PrepareImage"
+	ImageProviderPlugin_ReleaseImage_FullMethodName    = "/substrate.imageprovider.v1preview.ImageProviderPlugin/ReleaseImage"
+	ImageProviderPlugin_ReconcileImages_FullMethodName = "/substrate.imageprovider.v1preview.ImageProviderPlugin/ReconcileImages"
+	ImageProviderPlugin_SetCredentials_FullMethodName  = "/substrate.imageprovider.v1preview.ImageProviderPlugin/SetCredentials"
 )
 
 // ImageProviderPluginClient is the client API for ImageProviderPlugin service.
@@ -542,7 +542,7 @@ func _ImageProviderPlugin_SetCredentials_Handler(srv interface{}, ctx context.Co
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
 var ImageProviderPlugin_ServiceDesc = grpc.ServiceDesc{
-	ServiceName: "substrate.imageprovider.v1.ImageProviderPlugin",
+	ServiceName: "substrate.imageprovider.v1preview.ImageProviderPlugin",
 	HandlerType: (*ImageProviderPluginServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{
@@ -571,5 +571,5 @@ var ImageProviderPlugin_ServiceDesc = grpc.ServiceDesc{
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
-	Metadata: "api/imageprovider/v1/imageprovider.proto",
+	Metadata: "api/imageprovider/v1preview/imageprovider.proto",
 }

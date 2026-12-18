@@ -14,11 +14,11 @@
 
 syntax = "proto3";
 
-package substrate.imageprovider.v1;
+package substrate.imageprovider.v1preview;
 
 import "google/protobuf/any.proto";
 
-option go_package = "go.ate.dev/substrate/api/imageprovider/v1;imageprovider";
+option go_package = "go.ate.dev/substrate/api/imageprovider/v1preview;imageprovider";
 
 // ImageProviderPlugin is a node-local gRPC service that an image provider
 // plugin serves on a Unix domain socket, for example to stream images with
@@ -161,7 +161,7 @@ service ImageProviderPlugin {
 // ErrorReason is the reason in the google.rpc.ErrorInfo of a credential
 // error. ErrorInfo.reason is the value's name, for example
 // "ERROR_REASON_CREDENTIALS_REQUIRED", and ErrorInfo.domain is
-// "substrate.imageprovider.v1". ErrorInfo.metadata["auth_key"] is the auth_key.
+// "substrate.imageprovider.v1preview". ErrorInfo.metadata["auth_key"] is the auth_key.
 enum ErrorReason {
   // ERROR_REASON_UNSPECIFIED is not used.
   ERROR_REASON_UNSPECIFIED = 0;

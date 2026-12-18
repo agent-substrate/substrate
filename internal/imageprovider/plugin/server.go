@@ -30,7 +30,7 @@ import (
 	"syscall"
 	"time"
 
-	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
+	imageprovider "go.ate.dev/substrate/api/imageprovider/v1preview"
 	"go.ate.dev/substrate/internal/imageprovider/client"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"

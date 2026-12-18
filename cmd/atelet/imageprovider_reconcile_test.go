@@ -28,7 +28,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
-	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
+	imageprovider "go.ate.dev/substrate/api/imageprovider/v1preview"
 	providerclient "go.ate.dev/substrate/internal/imageprovider/client"
 	providermock "go.ate.dev/substrate/internal/imageprovider/client/mock"
 	"go.opentelemetry.io/otel/attribute"

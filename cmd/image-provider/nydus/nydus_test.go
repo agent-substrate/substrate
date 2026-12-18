@@ -41,7 +41,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
-	imageproviderpb "go.ate.dev/substrate/api/imageprovider/v1"
+	imageproviderpb "go.ate.dev/substrate/api/imageprovider/v1preview"
 	"go.ate.dev/substrate/internal/imageprovider/client"
 	"go.ate.dev/substrate/internal/imageprovider/plugin"
 	"google.golang.org/grpc"

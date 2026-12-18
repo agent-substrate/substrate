@@ -33,7 +33,7 @@ import (
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
-	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
+	imageprovider "go.ate.dev/substrate/api/imageprovider/v1preview"
 	"go.ate.dev/substrate/internal/imageprovider/client"
 )
 

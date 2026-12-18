@@ -2,7 +2,7 @@
 
 This document describes how clients such as atelet and an image provider
 plugin built on `plugin.Driver` work together on a node. The API comments in
-`api/imageprovider/v1alpha1/image_provider.proto` are the contract.
+`api/imageprovider/v1preview/imageprovider.proto` are the contract.
 
 ## Deployment
 

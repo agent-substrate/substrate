@@ -25,6 +25,9 @@ modules:
 breaking:
   use:
     - PACKAGE
+  ignore:
+    # Preview APIs may change before graduating to v1.
+    - api/imageprovider/v1preview
   # TODO(#4323): remove ignore_only once proto-breaking.sh can exempt single
   # findings.
   ignore_only:

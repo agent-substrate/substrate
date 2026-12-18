@@ -24,7 +24,7 @@ import (
 	"slices"
 	"time"
 
-	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
+	imageprovider "go.ate.dev/substrate/api/imageprovider/v1preview"
 	"go.ate.dev/substrate/internal/imageprovider/client"
 )
 

@@ -20,7 +20,7 @@ import (
 	"strings"
 	"testing"
 
-	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
+	imageprovider "go.ate.dev/substrate/api/imageprovider/v1preview"
 )
 
 func TestMountInfoOvermountAndWhitespace(t *testing.T) {

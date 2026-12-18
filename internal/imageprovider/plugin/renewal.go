@@ -22,7 +22,7 @@ import (
 	"slices"
 	"time"
 
-	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
+	imageprovider "go.ate.dev/substrate/api/imageprovider/v1preview"
 )
 
 // DefaultSelfRenewalInterval is how often a self-renewing driver renews the

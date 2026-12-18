@@ -32,7 +32,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
-	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
+	imageprovider "go.ate.dev/substrate/api/imageprovider/v1preview"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
@@ -48,7 +48,7 @@ const DefaultSocketPath = "/run/ate/image-provider/plugin.sock"
 
 // ErrorDomain is the google.rpc.ErrorInfo domain of the plugin's credential
 // errors.
-const ErrorDomain = "substrate.imageprovider.v1"
+const ErrorDomain = "substrate.imageprovider.v1preview"
 
 // rollbackReleaseTimeout bounds the rollback ReleaseImage call when
 // PrepareImage rejects an unusable response.
