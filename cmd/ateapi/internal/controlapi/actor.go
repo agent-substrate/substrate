@@ -521,8 +521,9 @@ func (s *RPCService) SuspendActor(ctx context.Context, req *ateapi.SuspendActorR
 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())
 	setSpanActorRefAttributes(ctx, actorRef)
 
-	precondition := toPreconditions(req.GetOptions())
-	actor, err := s.actorWorkflow.SuspendActor(ctx, actorRef, precondition, suspendModeFromOptions(req.GetOptions()))
+	opts := req.GetOptions()
+	precondition := toPreconditions(opts)
+	actor, err := s.actorWorkflow.SuspendActor(ctx, actorRef, precondition, opts.GetActorActivationUid(), suspendModeFromOptions(opts))
 	if err != nil {
 		return nil, actorWriteError(actorRef, precondition.UID, err)
 	}

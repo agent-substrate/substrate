@@ -1107,10 +1107,22 @@ func TestValidateSuspendActorRequest(t *testing.T) {
 	}, {
 		"valid options guards",
 		&ateapi.SuspendActorRequest{
-			Actor:   &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
-			Options: &ateapi.SuspendOptions{Mode: ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS, Uid: someActorUID, Version: 3},
+			Actor: &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options: &ateapi.SuspendOptions{
+				Mode:               ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS,
+				Uid:                someActorUID,
+				Version:            3,
+				ActorActivationUid: "89a2bbd3-87a5-4f5a-a5f5-825c60ec41c9",
+			},
 		},
 		nil,
+	}, {
+		"invalid options.actor_activation_uid",
+		&ateapi.SuspendActorRequest{
+			Actor:   &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options: &ateapi.SuspendOptions{ActorActivationUid: "not-a-uuid"},
+		},
+		field.ErrorList{field.Invalid(field.NewPath("options", "actor_activation_uid"), nil, "").WithOrigin("format=k8s-uuid")},
 	}, {
 		"invalid options.uid",
 		&ateapi.SuspendActorRequest{

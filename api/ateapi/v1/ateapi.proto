@@ -2615,6 +2615,17 @@ message SuspendOptions {
   // +k8s:optional
   // +k8s:format=k8s-uuid
   string uid = 3;
+
+  // Suspend only the activation identified by
+  // `status.worker_assignment.actor_activation_uid`. The server checks this
+  // guard in `RUNNING` and `SUSPENDING`. Empty skips the check.
+  //
+  // An older API server rejects this field with `INVALID_ARGUMENT`.
+  // Do not retry without the guard.
+  //
+  // +k8s:optional
+  // +k8s:format=k8s-uuid
+  string actor_activation_uid = 4;
 }
 
 // DurabilityMode selects when a suspend is acknowledged relative to its

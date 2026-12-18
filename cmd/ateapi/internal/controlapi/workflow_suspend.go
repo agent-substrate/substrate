@@ -74,8 +74,9 @@ func (m suspendMode) uploadMode() ateletpb.UploadMode {
 // is returned as it is, whatever the mode. Idempotent: a re-entered workflow
 // fast-forwards past the steps a previous attempt completed, deriving
 // progress from the persisted actor alone.
-// Fails with ABORTED if the actor does not match precondition.
-func (w *ActorWorkflow) SuspendActor(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition, mode suspendMode) (_ *ateapi.Actor, err error) {
+// Fails with ABORTED if a supplied guard does not match. A SUSPENDED actor
+// skips only the activation check.
+func (w *ActorWorkflow) SuspendActor(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition, activationUID string, mode suspendMode) (_ *ateapi.Actor, err error) {
 	ctx = preview.ContextWithOptIn(ctx)
 	start := time.Now()
 	var actor *ateapi.Actor
@@ -103,7 +104,7 @@ func (w *ActorWorkflow) SuspendActor(ctx context.Context, actorRef resources.Act
 
 	// The load checks precondition before the SUSPENDED shortcut, which would
 	// otherwise report success for a different actor under the same name.
-	actor, actorTemplate, err = w.loadActorForSuspend(leaseCtx, actorRef, precondition)
+	actor, actorTemplate, err = w.loadActorForSuspend(leaseCtx, actorRef, precondition, activationUID)
 	if err != nil {
 		return nil, err
 	}
@@ -139,9 +140,8 @@ func (w *ActorWorkflow) SuspendActor(ctx context.Context, actorRef resources.Act
 	return actor, nil
 }
 
-// loadActorForSuspend fetches the current actor record, checks it against
-// precondition, and fetches its template.
-func (w *ActorWorkflow) loadActorForSuspend(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition) (_ *ateapi.Actor, _ *ateapi.ActorTemplate, err error) {
+// loadActorForSuspend checks the caller's guards before fetching the template.
+func (w *ActorWorkflow) loadActorForSuspend(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition, activationUID string) (_ *ateapi.Actor, _ *ateapi.ActorTemplate, err error) {
 	ctx, done := stepSpan(ctx, "LoadActorForSuspend")
 	defer func() { err = done(err) }()
 
@@ -151,6 +151,12 @@ func (w *ActorWorkflow) loadActorForSuspend(ctx context.Context, actorRef resour
 	}
 	if err := checkActorPreconditions(actorRef, precondition, actor); err != nil {
 		return nil, nil, err
+	}
+	switch actor.GetStatus().GetState() {
+	case ateapi.ActorState_ACTOR_STATE_RUNNING, ateapi.ActorState_ACTOR_STATE_SUSPENDING:
+		if actual := actor.GetStatus().GetWorkerAssignment().GetActorActivationUid(); activationUID != "" && activationUID != actual {
+			return nil, nil, apierror.Aborted("Actor %s activation UID mismatch: expected %q, got %q", actorRef, activationUID, actual)
+		}
 	}
 	actorTemplate, err := resolveActorTemplate(ctx, w.store, actor)
 	if err != nil {

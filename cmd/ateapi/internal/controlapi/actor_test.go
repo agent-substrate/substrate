@@ -1135,16 +1135,17 @@ func TestActorCustomMethods_Preconditions(t *testing.T) {
 		call  func(ctx context.Context, svc *RPCService, p store.Precondition) error
 	}{
 		{
-			// SUSPENDED takes the shortcut that reports success without writing.
+			// SUSPENDED skips only the activation check.
 			name:  "SuspendActor",
 			state: ateapi.ActorState_ACTOR_STATE_SUSPENDED,
 			call: func(ctx context.Context, svc *RPCService, p store.Precondition) error {
 				_, err := svc.SuspendActor(ctx, &ateapi.SuspendActorRequest{
 					Actor: ref,
 					Options: &ateapi.SuspendOptions{
-						Mode:    ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS,
-						Uid:     p.UID,
-						Version: p.Version,
+						Mode:               ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS,
+						Uid:                p.UID,
+						Version:            p.Version,
+						ActorActivationUid: "89a2bbd3-87a5-4f5a-a5f5-825c60ec41c9",
 					},
 				})
 				return err
