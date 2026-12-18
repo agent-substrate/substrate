@@ -57,7 +57,8 @@ func run(ctx context.Context, cfg config) error {
 	}
 
 	m, err := newMinter(pool, minterOptions{
-		TTL: cfg.LeafCertTTL,
+		TTL:     cfg.LeafCertTTL,
+		P384Key: cfg.P384Keys,
 	})
 	if err != nil {
 		return fmt.Errorf("building minter: %w", err)

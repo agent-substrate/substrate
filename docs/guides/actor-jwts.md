@@ -51,7 +51,7 @@ cannot overload ate-idp-server.
 | Field | Value |
 |-------|-------|
 | `typ` | `JWT` |
-| `alg` | The signing key's algorithm: `ES256`, or `RS256` |
+| `alg` | The signing key's algorithm: `ES384`, `ES256`, or `RS256` |
 | `kid` | The signing key's ID. Treat it as an opaque string that matches one key in the key set |
 
 ### Claims
@@ -163,9 +163,9 @@ flow.
 
 The key set, at `<issuer>/openid/v1/jwks`, is `{"keys": [...]}` with one
 entry per key in the pool, sorted by `kid`. Each entry has `kty`, `kid`,
-`use` (`sig`), `alg`, and the public key: `crv` (`P-256`), `x`, and `y` for
-an ES256 key, or `n` and `e` for an RS256 key. The set includes keys that are
-not signing, so tokens signed by an older key keep verifying during a
+`use` (`sig`), `alg`, and the public key: `crv` (`P-256` or `P-384`), `x`,
+and `y` for an ES256 or ES384 key, or `n` and `e` for an RS256 key. The set
+includes keys that are not signing, so tokens signed by an older key keep verifying during a
 rotation.
 
 Both documents are built from the signing pool on every request.
@@ -194,11 +194,11 @@ The signing keys live in the `actor-id-jwt-pool` Secret. One key signs at a
 time, and the key set publishes all of them.
 
 The installer creates the pool with one ES256 key. Set `actorJWT.algorithm`
-(`ACTOR_JWT_ALGORITHM`) to `RS256` for a 4096-bit RSA key instead, for
+(`ACTOR_JWT_ALGORITHM`) to `ES384`, or to `RS256` for a 4096-bit RSA key, for
 relying parties that don't support ES256; the setting only affects a pool the
-installer creates. A key's ID defaults to the base64url SHA-256 of its public
-key's PKIX encoding, without padding. Keys created with an explicit ID keep
-it.
+installer creates. Versions before 1.1 can't read ES384 keys. A key's ID
+defaults to the base64url SHA-256 of its public key's PKIX encoding, without
+padding. Keys created with an explicit ID keep it.
 
 Rotate with the `kubectl ate admin` commands, against the pool Secret
 (`--name actor-id-jwt-pool --secret-namespace ate-system`):

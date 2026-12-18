@@ -25,13 +25,13 @@ import (
 	"fmt"
 )
 
-// Thumbprint returns the SHA-256 of an RSA or P-256 EC public key's PKIX
+// Thumbprint returns the SHA-256 of an RSA, P-256 or P-384 EC public key's PKIX
 // (SubjectPublicKeyInfo) DER encoding, base64url-encoded without padding.
 func Thumbprint(pub crypto.PublicKey) (string, error) {
 	switch k := pub.(type) {
 	case *rsa.PublicKey:
 	case *ecdsa.PublicKey:
-		if k.Curve != elliptic.P256() {
+		if k.Curve != elliptic.P256() && k.Curve != elliptic.P384() {
 			return "", fmt.Errorf("unsupported EC curve %s", k.Curve.Params().Name)
 		}
 	default:

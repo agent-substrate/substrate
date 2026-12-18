@@ -86,6 +86,14 @@ Keep `old.yaml` as it is, for rollback. With prebuilt images, `new.yaml` now nam
 > [!CAUTION]
 > Do not run `ate-setup setup csi` or `ate-setup delete` during the upgrade, or `ate-setup deploy ate-system` before step 4e. They change components out of upgrade order.
 
+### The `P384Keys` preview gate
+
+Don't turn on `P384Keys`, directly or through `--preview=ALL`, while you upgrade from 1.0. Upgrade with it off, then turn it on in a later `ate-setup deploy`.
+
+With the gate on, workers request P-384 serving certificates. The 1.0 `atenet-router` connects to workers over TLS 1.2, and Envoy's TLS 1.2 client rejects a P-384 server certificate. Step 4b moves every pool to the new worker pod template before step 4c upgrades `atenet-router`, so requests to actors fail between the two steps.
+
+Rolling back has the same problem in reverse. Before you [roll back step 4](#roll-back-step-4), remove `P384Keys` from `new.yaml`, rerun [step 4b](#4b-crds-and-ate-controller), and wait until every pool is done rolling.
+
 ## Upgrade
 
 ### Step 1. Upgrade podcertificate-controller

@@ -55,5 +55,5 @@ func Execute() {
 func init() {
 	rootCmd.PersistentFlags().StringSliceVar(&previewFlags, "preview", nil, "Preview gates to enable.")
 	rootCmd.AddCommand(router.NewRouterCmd(func() *preview.Gates { return previewGates }))
-	rootCmd.AddCommand(sdsmint.NewSdsmintCmd())
+	rootCmd.AddCommand(sdsmint.NewSdsmintCmd(func() *preview.Gates { return previewGates }))
 }

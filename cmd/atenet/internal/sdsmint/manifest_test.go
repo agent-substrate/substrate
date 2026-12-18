@@ -53,7 +53,7 @@ func TestManifestKeepsTheCAOffTheDataPlane(t *testing.T) {
 func sdsmintCAPoolPath(t *testing.T, pod *corev1.PodSpec) string {
 	t.Helper()
 	args := container(t, pod, sdsmintContainerName).Args
-	cmd := NewSdsmintCmd()
+	cmd := NewSdsmintCmd(nil)
 	if len(args) == 0 || args[0] != cmd.Name() {
 		t.Fatalf("the %s container's args are %v; they should invoke the %q subcommand", sdsmintContainerName, args, cmd.Name())
 	}

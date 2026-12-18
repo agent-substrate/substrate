@@ -92,6 +92,14 @@ Caches `<atespace>/<actor>` to worker IP bindings in `atenet-router` (`--atenet-
 - Version: introduced in v1.1 (off by default).
 - Docs: [Envoy Substrate Ingress Cache](../../cmd/dataplane/envoy/dynamic-modules/ingress-cache/README.md)
 
+### `P384Keys`
+
+Uses P-384 keys instead of P-256 ones for the pod certificates of Substrate components (including `atenet-router` and `atenet-egress`) and workers, worker-for-actor certificates, and egress MITM leaves.
+
+- Enable: `--preview=P384Keys` on the server (no client opt-in required).
+- Version: introduced in v1.1 (off by default).
+- Docs: [Authentication](../guides/authentication.md), [Upgrade runbook](../guides/upgrade.md#the-p384keys-preview-gate)
+
 ### `PerTemplateSnapshotLocation`
 
 Lets each `ActorTemplate` store actor snapshots under its own object-storage URI prefix (`snapshot_config.storage_location`) instead of `ate-api-server`'s cluster-wide `--snapshot-location`.

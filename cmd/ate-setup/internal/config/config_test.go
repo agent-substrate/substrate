@@ -1011,6 +1011,7 @@ func TestLoadActorJWTAlgorithm(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "unset", env: "", want: "ES256"},
+		{name: "ES384", env: "ES384", want: "ES384"},
 		{name: "RS256", env: "RS256", want: "RS256"},
 		{name: "unsupported", env: "HS256", wantErr: true},
 	} {
