@@ -55,7 +55,7 @@ class RenderTestSummaryTest(unittest.TestCase):
 
         cases = [
             (
-                "locust row with strings and None, with out and uri",
+                "locust row with strings and None, with out and uri, stats enabled",
                 summary.TestSummary(
                     name="locust_smoke",
                     status="complete",
@@ -65,13 +65,34 @@ class RenderTestSummaryTest(unittest.TestCase):
                     out_dir="/tmp/out/runs/locust_smoke/run_date=2026-10-11/run_ts=1/run_tag=abc1234",
                     uri="gs://b/p/runs/locust_smoke/run_date=2026-10-11/run_ts=1/run_tag=abc1234",
                 ),
+                "  locust_smoke: complete (12.50s) tag=abc1234",
+                True,
                 [
-                    "  locust_smoke: complete (12.50s) tag=abc1234",
+                    "  locust_smoke:",
                     "    out: /tmp/out/runs/locust_smoke/run_date=2026-10-11/run_ts=1/run_tag=abc1234",
                     "    uri: gs://b/p/runs/locust_smoke/run_date=2026-10-11/run_ts=1/run_tag=abc1234",
                     "    server_summary",
                     "      request_count: 42",
                     "      p50: 12",
+                ],
+            ),
+            (
+                "stats disabled omits stats.jsonl rows while keeping out and uri",
+                summary.TestSummary(
+                    name="locust_with_dest",
+                    status="complete",
+                    duration=12.5,
+                    tag="abc1234",
+                    stats_jsonl=locust_row + "\n",
+                    out_dir="/tmp/out/runs/locust_with_dest/run_date=2026-10-11/run_ts=1/run_tag=abc1234",
+                    uri="gs://b/p/runs/locust_with_dest/run_date=2026-10-11/run_ts=1/run_tag=abc1234",
+                ),
+                "  locust_with_dest: complete (12.50s) tag=abc1234",
+                False,
+                [
+                    "  locust_with_dest:",
+                    "    out: /tmp/out/runs/locust_with_dest/run_date=2026-10-11/run_ts=1/run_tag=abc1234",
+                    "    uri: gs://b/p/runs/locust_with_dest/run_date=2026-10-11/run_ts=1/run_tag=abc1234",
                 ],
             ),
             (
@@ -83,8 +104,10 @@ class RenderTestSummaryTest(unittest.TestCase):
                     tag="abc1234",
                     stats_jsonl=nh_row + "\n",
                 ),
+                "  nh_cap: complete (30.00s) tag=abc1234",
+                True,
                 [
-                    "  nh_cap: complete (30.00s) tag=abc1234",
+                    "  nh_cap:",
                     "    nighthawk_testing",
                     "      duration_s: 10.0",
                     "      per_worker_rps: 250",
@@ -101,8 +124,10 @@ class RenderTestSummaryTest(unittest.TestCase):
                     tag="abc1234",
                     stats_jsonl=None,
                 ),
+                "  oversize_or_failed: complete (5.00s) tag=abc1234",
+                True,
                 [
-                    "  oversize_or_failed: complete (5.00s) tag=abc1234",
+                    "  oversize_or_failed:",
                     "    stats.jsonl not returned",
                 ],
             ),
@@ -115,8 +140,10 @@ class RenderTestSummaryTest(unittest.TestCase):
                     tag="abc1234",
                     stats_jsonl="",
                 ),
+                "  empty_stats: complete (5.00s) tag=abc1234",
+                True,
                 [
-                    "  empty_stats: complete (5.00s) tag=abc1234",
+                    "  empty_stats:",
                     "    stats.jsonl is empty",
                 ],
             ),
@@ -129,8 +156,10 @@ class RenderTestSummaryTest(unittest.TestCase):
                     tag="abc1234",
                     stats_jsonl=f"{{not json\n{bad_measurements_row}\n{locust_row}\n",
                 ),
+                "  bad_lines: complete (4.00s) tag=abc1234",
+                True,
                 [
-                    "  bad_lines: complete (4.00s) tag=abc1234",
+                    "  bad_lines:",
                     "    warning: stats.jsonl line 1 is not valid JSON",
                     "    warning: stats.jsonl line 2 measurements is not a JSON object",
                     "    server_summary",
@@ -149,8 +178,10 @@ class RenderTestSummaryTest(unittest.TestCase):
                     stats_jsonl=None,
                     uri="gs://b/p/runs/nh_fail/run_date=2026-10-11/run_ts=1/run_tag=abc1234",
                 ),
+                "  nh_fail: failed (9.25s) tag=abc1234: Test finished with status: failed",
+                True,
                 [
-                    "  nh_fail: failed (9.25s) tag=abc1234: Test finished with status: failed",
+                    "  nh_fail:",
                     "    uri: gs://b/p/runs/nh_fail/run_date=2026-10-11/run_ts=1/run_tag=abc1234 (files may be incomplete)",
                     "    stats.jsonl not returned",
                 ],
@@ -166,15 +197,16 @@ class RenderTestSummaryTest(unittest.TestCase):
                     uri="gs://b/p/runs/nh_sweep/run_date=2026-10-11/run_ts=1/run_tag=abc1234",
                     ran=False,
                 ),
-                [
-                    "  nh_sweep: sweep-error (0.00s) tag=abc1234: not run; sweep failed",
-                ],
+                "  nh_sweep: sweep-error (0.00s) tag=abc1234: not run; sweep failed",
+                True,
+                [],
             ),
         ]
 
-        for label, item, want in cases:
+        for label, item, want_status, stats, want_details in cases:
             with self.subTest(label=label):
-                self.assertEqual(summary.render_test_summary(item), want)
+                self.assertEqual(summary.render_status_line(item), want_status)
+                self.assertEqual(summary.render_test_details(item, stats=stats), want_details)
 
 
 if __name__ == "__main__":

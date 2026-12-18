@@ -1944,16 +1944,25 @@ class AlertingIntegrationTest(unittest.TestCase):
                 "config": {},
             }],
         }
-        code, xml_text, _, summary = self._run_main(
+        code, xml_text, _, summary_out = self._run_main(
             entries=entries,
-            run_test_side_effect=[("complete", _cm(fired)), ("complete", _cm({"alerts": []}))],
+            dest=None,
+            run_test_side_effect=[
+                ("complete", _cm(fired, stats_jsonl='{"metric": "m1", "measurements": {"v": 1}}\n')),
+                ("complete", _cm({"alerts": []}, stats_jsonl='{"metric": "m2", "measurements": {"v": 2}}\n')),
+            ],
         )
         root = ET.fromstring(xml_text)
 
         self.assertEqual(code, 1)
-        self.assertIn("t1: alert-failed", summary)
-        self.assertIn("Alerts failed: ev/c1 (exit_err): t1 boom", summary)
-        self.assertIn("t2: complete", summary)
+        self.assertIn("=== summary ===", summary_out)
+        self.assertIn("=== details ===", summary_out)
+        details_idx = summary_out.index("=== details ===")
+        self.assertLess(summary_out.index("t1: alert-failed"), details_idx)
+        self.assertLess(summary_out.index("Alerts failed: ev/c1 (exit_err): t1 boom"), details_idx)
+        self.assertLess(summary_out.index("t2: complete"), details_idx)
+        self.assertGreater(summary_out.index("m1"), details_idx)
+        self.assertGreater(summary_out.index("m2"), details_idx)
         cases = {tc.attrib["name"]: tc for tc in root.findall("./testcase")}
         self.assertEqual(set(cases), {"t1", "t2"})
         self.assertIsNotNone(cases["t1"].find("failure"))
@@ -2119,16 +2128,23 @@ class AlertingIntegrationTest(unittest.TestCase):
             '{"metric": "nighthawk_testing", "measurements": {"slo_max_rps": 750.0, "dropped": null}}\n'
         )
         cm = _cm({"alerts": []}, stats_jsonl=stats)
-        code, xml_text, _, out = self._run_main(cm, out_dir=None, dest="gs://b/p/")
+        code, xml_text, _, out = self._run_main(cm, out_dir=None, dest=None)
         self.assertEqual(code, 0)
+        self.assertIn("=== summary ===", out)
+        self.assertIn("=== details ===", out)
         self.assertIn("t1: complete", out)
         self.assertIn("tag=abc1234", out)
-        self.assertIn("uri: gs://b/p/runs/t1/", out)
         self.assertIn("warning: stats.jsonl line 1 is not valid JSON", out)
         self.assertIn("nighthawk_testing", out)
         self.assertIn("slo_max_rps: 750.0", out)
         self.assertNotIn("dropped", out)
         self.assertIsNotNone(ET.fromstring(xml_text).find("./testcase"))
+
+        code_dest, _, _, out_dest = self._run_main(cm, out_dir=None, dest="gs://b/p/")
+        self.assertEqual(code_dest, 0)
+        self.assertIn("=== details ===", out_dest)
+        self.assertIn("uri: gs://b/p/runs/t1/", out_dest)
+        self.assertNotIn("nighthawk_testing", out_dest)
 
     def test_main_pre_run_failure_omits_uri_and_stats_not_returned(self):
         code, _, _, out = self._run_main(

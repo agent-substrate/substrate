@@ -40,8 +40,9 @@ contract). The flow, with the type hooks marked:
         status.json and stats.jsonl under --out when set, dispatch matching
         alerts from status.json, and drop the copied env file so the next
         test can't inherit this one's cluster.
-  4. Print each test's post-run summary (and optional JUnit XML), and exit
-     non-zero if any test didn't complete.
+  4. Print a one-line status per test, then per-test details (out/uri
+     paths, plus stats.jsonl rows when --dest is unset), optional JUnit
+     XML, and exit non-zero if any test didn't complete.
 """
 
 import argparse
@@ -112,7 +113,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--dest",
         default=None,
-        help="Root destination for results (passed through to runner.py --dest); omit to skip uploads",
+        help="Root destination for results (passed through to runner.py --dest); omit to skip uploads and print each test's stats.jsonl rows",
     )
     p.add_argument(
         "--out",
@@ -1068,10 +1069,19 @@ def main() -> None:
     print("\n=== summary ===", flush=True)
     failed = 0
     for item in results:
-        for line in summary.render_test_summary(item):
-            print(line, flush=True)
+        print(summary.render_status_line(item), flush=True)
         if item.status != "complete":
             failed += 1
+    detail_blocks = [
+        lines
+        for item in results
+        if (lines := summary.render_test_details(item, stats=not args.dest))
+    ]
+    if detail_blocks:
+        print("\n=== details ===", flush=True)
+        for lines in detail_blocks:
+            for line in lines:
+                print(line, flush=True)
 
     if args.junit_output:
         print(f"Writing JUnit XML report to {args.junit_output}", flush=True)

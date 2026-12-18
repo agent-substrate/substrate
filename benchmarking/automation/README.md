@@ -74,8 +74,9 @@ To run the cold resume tests from your workstation instead, see
    - Dispatches fired alerts from `status.json` matching `--context` via
      `alerts/` (see [Alerts](#alerts)).
    - If not the last test, redeploys them so the next run starts clean.
-7. Prints each test's `stats.jsonl` summary (and run URI when `--dest` is set),
-   writes `--junit-output` if requested, and exits non-zero if any test failed.
+7. Prints a one-line status per test, then per-test details (`out:`/`uri:`
+   paths, and `stats.jsonl` rows when `--dest` is unset), writes
+   `--junit-output` if requested, and exits non-zero if any test failed.
 
 ## Choosing a sandbox class
 
@@ -163,8 +164,8 @@ still need `--dest`). Pass `--out DIR` to save each test's `status.json` and
 `stats.jsonl` locally under `runs/<name>/run_date=.../run_ts=.../run_tag=...`;
 a directory inside the checkout must be gitignored, or the next run sees a
 dirty working tree and gets a `-dirty-` tag. At the end of the run, the
-orchestrator prints each test's `stats.jsonl` summary (and run URI when
-`--dest` is set).
+orchestrator prints a one-line status per test, then per-test paths and
+(when `--dest` is unset) `stats.jsonl` rows.
 
 [ateapi-cold-resume.md](ateapi-cold-resume.md) walks through a complete run
 of the cold resume tests this way. [baselines/](baselines/README.md) runs the dataplane

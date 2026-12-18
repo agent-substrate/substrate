@@ -73,16 +73,24 @@ def _render_stats_lines(stats_jsonl: str | None) -> list[str]:
     return lines
 
 
-def render_test_summary(item: TestSummary) -> list[str]:
-    """Render one test's summary header, paths, and stats.jsonl rows into lines."""
+def render_status_line(item: TestSummary) -> str:
+    """Render one test's single-line status, duration, tag, and failure summary."""
     detail = f": {item.failure_msg}" if item.failure_msg else ""
-    lines = [f"  {item.name}: {item.status} ({item.duration:.2f}s) tag={item.tag}{detail}"]
+    return f"  {item.name}: {item.status} ({item.duration:.2f}s) tag={item.tag}{detail}"
+
+
+def render_test_details(item: TestSummary, *, stats: bool) -> list[str]:
+    """Render one test's paths and (when stats is true) stats.jsonl rows into lines."""
     if not item.ran:
-        return lines
+        return []
+    body: list[str] = []
     if item.out_dir:
-        lines.append(f"    out: {item.out_dir}")
+        body.append(f"    out: {item.out_dir}")
     if item.uri:
         suffix = "" if item.status == "complete" else " (files may be incomplete)"
-        lines.append(f"    uri: {item.uri}{suffix}")
-    lines.extend(_render_stats_lines(item.stats_jsonl))
-    return lines
+        body.append(f"    uri: {item.uri}{suffix}")
+    if stats:
+        body.extend(_render_stats_lines(item.stats_jsonl))
+    if not body:
+        return []
+    return [f"  {item.name}:", *body]
