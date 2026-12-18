@@ -557,9 +557,14 @@ func TestReleaseProviderHolders(t *testing.T) {
 		t.Errorf("released %v, want %v", released, want)
 	}
 
+	s.drain = newDrainSuspender(nil, nil, nil)
+	s.drain.actors[actorUID] = &drainSuspend{asked: true}
 	s.releaseProviderHolders(t.Context(), actorUID)
 	if got := len(provider.ReleaseCalls); got != 2 {
 		t.Errorf("ReleaseImage calls = %d after a second release, want 2", got)
+	}
+	if _, ok := s.drain.actors[actorUID]; ok {
+		t.Errorf("releaseProviderHolders kept drain state for %s", actorUID)
 	}
 
 	// The spec with holders is gone. The cache-only spec still roots its

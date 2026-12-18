@@ -119,7 +119,7 @@ var (
 	imageCredentialProviderBinDir = pflag.String("image-credential-provider-bin-dir", "", "Directory holding the credential provider executables named by --image-credential-provider-config. Required when that flag is set.")
 
 	localhostRegistryReplacement = pflag.String("localhost-registry-replacement", "", "The replacement registry endpoint for localhost and/or loopback IP addresses, useful for local development. for example kind-registry:5000")
-	imageProviderSocket          = pflag.String("image-provider-socket", providerclient.DefaultSocketPath, "Absolute path of the node's image provider plugin socket. With the ImageProviderPlugin preview gate on, while the socket exists, atelet asks the plugin to prepare each image, and pulls into the image cache when the plugin declines or fails. With the gate off, atelet uses the plugin only to remove, reconcile and refresh the holders left from when the gate was on. Empty disables the plugin.")
+	imageProviderSocket          = pflag.String("image-provider-socket", providerclient.DefaultSocketPath, "Absolute path of the node's image provider plugin socket. With the ImageProviderPlugin preview gate on, while the socket exists, atelet asks the plugin to prepare each image, and pulls into the image cache when the plugin declines or fails. With the gate off, atelet uses the plugin only to remove, reconcile and refresh the holders left from when the gate was on, and to suspend their actors when the plugin drains or loses them. Empty disables the plugin.")
 	imageCacheDir                = pflag.String("image-cache-dir", ateletpath.ImageCacheDir, "Directory for the node-local OCI image layer cache. Must be on the volume shared with the worker pods (the cached layers are their overlay lowerdirs), and on a disk sized for both capacity and IOPS: unpack throughput is gated by the volume's IOPS.")
 
 	showVersion  = pflag.Bool("version", false, "Print version and exit.")
@@ -500,7 +500,7 @@ func main() {
 	store.s = wmService
 	trashReaper.Start(ateletpath.ActorsTrashDir(), ateletpath.SnapshotsTrashDir())
 	if imageProvider != nil {
-		go wmService.monitorImageProvider(ctx, *imageProviderSocket, nodepath.ActorsDir)
+		go wmService.monitorImageProvider(ctx, *imageProviderSocket, nodepath.ActorsDir, nodepath.WorkersDir())
 	}
 	snapshots.Start()
 	go systemInfoVolumes.run(ctx)
@@ -779,6 +779,11 @@ type Atelet struct {
 	// providerAuth is what the plugin reported in auth_refresh for each
 	// auth key.
 	providerAuth providerAuthModes
+	// drain suspends the actors with provider holders while the plugin
+	// drains, and those whose holders the plugin lost.
+	drain *drainSuspender
+	// workers is the control plane's WorkerService.
+	workers ateapi.WorkerServiceClient
 	// sandboxAssetCache holds every sandbox asset on the node once; actors get hard
 	// links into their own directories (see ensureSandboxAssets).
 	sandboxAssetCache *filecache.Store
@@ -887,6 +892,8 @@ func NewService(
 		systemInfoVolumes:  systemInfoVolumes,
 		snapshots:          snapshots,
 		actorDirs:          actordirs.New(trashReaper),
+		drain:              newDrainSuspender(workers, clock.RealClock{}, instruments),
+		workers:            workers,
 		workerActorJWTs:    newWorkerActorJWTs(workers),
 		bootID:             bootID,
 		checkpointTimeout:  defaultCheckpointTimeout,
@@ -2408,14 +2415,15 @@ func (s *Atelet) prepareOCIBundles(
 }
 
 // releaseProviderHolders removes the image provider holders that the overlay
-// specs of actorUID's bundles record. It removes each such spec before it
-// removes the spec's holders, so a second call removes nothing. Specs
-// without a holder stay, since they root the image cache. The actor's
-// workload must no longer use its rootfs.
+// specs of actorUID's bundles record, and forgets any prior drain suspend state
+// for actorUID. It removes each such spec before it removes the spec's holders,
+// so a second call removes nothing. Specs without a holder stay, since they
+// root the image cache. The actor's workload must no longer use its rootfs.
 func (s *Atelet) releaseProviderHolders(ctx context.Context, actorUID string) {
 	if s.imageProvider == nil {
 		return
 	}
+	defer s.drain.forgetActor(actorUID)
 	bundlesDir := ateletpath.OCIBundleDir(actorUID)
 	entries, err := os.ReadDir(bundlesDir)
 	if errors.Is(err, os.ErrNotExist) {

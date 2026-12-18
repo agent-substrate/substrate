@@ -649,6 +649,36 @@ groups:
               stability: development
               value: error
               brief: The plugin failed, or atelet rejected its answer.
+      - id: ate.imageprovider.suspend.reason
+        stability: development
+        brief: Why atelet asked to suspend an actor with image provider holders.
+        type:
+          members:
+            - id: draining
+              stability: development
+              value: draining
+              brief: The plugin reports PLUGIN_STATE_DRAINING.
+            - id: lost
+              stability: development
+              value: lost
+              brief: The plugin lost a holder of the actor.
+      - id: ate.imageprovider.suspend.result
+        stability: development
+        brief: The control plane's answer to a request to suspend an actor.
+        type:
+          members:
+            - id: accepted
+              stability: development
+              value: accepted
+              brief: The control plane accepted the request.
+            - id: not_hosted
+              stability: development
+              value: not_hosted
+              brief: The control plane says the actor is not hosted on the node.
+            - id: failed
+              stability: development
+              value: failed
+              brief: The request failed; atelet retries it with a backoff.
       - id: ate.imageprovider.provider
         stability: development
         brief: >
@@ -1891,6 +1921,33 @@ groups:
       - ref: ate.imageprovider.provider
         requirement_level: required
       - ref: error.type
+        requirement_level: required
+
+  - id: metric.ate.imageprovider.suspends
+    type: metric
+    metric_name: ate.imageprovider.suspends
+    instrument: counter
+    unit: "{suspend}"
+    stability: development
+    brief: >
+      The number of requests atelet sent to suspend actors with image provider
+      holders on the node, by reason and result.
+    note: >
+      atelet asks the control plane to suspend the actors with holders while
+      the plugin drains, and the actors whose holders the plugin lost. A
+      failed request is retried with a backoff up to a minute, so a steady
+      failed rate means an actor keeps running on a plugin that cannot serve
+      it.
+    annotations:
+      substrate:
+        emitted_by: [atelet]
+        golden_signals: [traffic, errors]
+        code_anchor: cmd/atelet/metrics.go
+        cuj: Did the image provider plugin rollout drain its actors?
+    attributes:
+      - ref: ate.imageprovider.suspend.reason
+        requirement_level: required
+      - ref: ate.imageprovider.suspend.result
         requirement_level: required
 
   - id: metric.ate.filecache.size

@@ -32,6 +32,7 @@ const (
 	imageProviderRequestsMetric               = "ate.imageprovider.requests"
 	imageProviderDurationMetric               = "ate.imageprovider.duration"
 	imageProviderReconcileFailuresMetric      = "ate.imageprovider.reconcile.failures"
+	imageProviderSuspendsMetric               = "ate.imageprovider.suspends"
 	imageProviderSetCredentialsFailuresMetric = "ate.imageprovider.set_credentials.failures"
 )
 
@@ -48,6 +49,7 @@ type Instruments struct {
 	imageProviderRequests               metric.Int64Counter
 	imageProviderDuration               metric.Float64Histogram
 	imageProviderReconcileFailures      metric.Int64Counter
+	imageProviderSuspends               metric.Int64Counter
 	imageProviderSetCredentialsFailures metric.Int64Counter
 }
 
@@ -109,12 +111,22 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 		return nil, fmt.Errorf("create %s counter: %w", imageProviderReconcileFailuresMetric, err)
 	}
 
+	imageProviderSuspends, err := meter.Int64Counter(
+		imageProviderSuspendsMetric,
+		metric.WithUnit("{suspend}"),
+		metric.WithDescription("Number of requests to suspend actors with image provider holders on the node, by reason and result."),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create %s counter: %w", imageProviderSuspendsMetric, err)
+	}
+
 	return &Instruments{
 		restoreDuration:                     restoreDuration,
 		checkpointDuration:                  checkpointDuration,
 		imageProviderRequests:               imageProviderRequests,
 		imageProviderDuration:               imageProviderDuration,
 		imageProviderReconcileFailures:      imageProviderReconcileFailures,
+		imageProviderSuspends:               imageProviderSuspends,
 		imageProviderSetCredentialsFailures: imageProviderSetCredentialsFailures,
 	}, nil
 }
@@ -155,6 +167,16 @@ func (i *Instruments) recordImageProviderReconcileFailure(ctx context.Context, p
 	}
 	i.imageProviderReconcileFailures.Add(ctx, 1, metric.WithAttributes(
 		ateattr.ImageProviderKey.String(provider), ateattr.ErrorTypeKey.String(errorType)))
+}
+
+// recordImageProviderSuspend records one request to suspend an actor with
+// image provider holders.
+func (i *Instruments) recordImageProviderSuspend(ctx context.Context, reason, result string) {
+	if i == nil {
+		return
+	}
+	i.imageProviderSuspends.Add(ctx, 1, metric.WithAttributes(
+		ateattr.ImageProviderSuspendReasonKey.String(reason), ateattr.ImageProviderSuspendResultKey.String(result)))
 }
 
 // snapshotOp is the dimension set shared by every phase of one restore or

@@ -49,13 +49,13 @@ at version 2 for plugin images, which older workers reject.
 With the gate off, atelet pulls every image into the image cache. It creates no
 plugin client at startup unless an overlay spec still records a holder from
 when the gate was on. Then it removes, reconciles and refreshes those holders,
-but adds no new ones. atelet decides at startup, so it keeps the client until
-it restarts. Once atelet restarts with no holders left, the remaining
-differences from a release without the plugin are the `--image-provider-socket`
-flag, the read-only `/run/ate/image-provider` mount, and idle metric
-instruments. ate-setup passes `ATE_PREVIEW` to the worker pods too, so changing
-it rolls every WorkerPool. Actors that resume after the roll use the image
-cache.
+and suspends their actors when the plugin drains or loses them, but adds no new
+ones. atelet decides at startup, so it keeps the client until it restarts. Once
+atelet restarts with no holders left, the remaining differences from a release
+without the plugin are the `--image-provider-socket` flag, the read-only
+`/run/ate/image-provider` mount, and idle metric instruments. ate-setup passes
+`ATE_PREVIEW` to the worker pods too, so changing it rolls every WorkerPool.
+Actors that resume after the roll use the image cache.
 
 Before you roll atelet back to a release without the gate, turn the gate off
 and wait until no actor holds a plugin image. Keep `--image-provider-socket`
@@ -102,10 +102,11 @@ specs on the node record and those it is adding. It also sends a sequence it
 took before it listed them, and `PrepareImage` sends a later one, so the plugin
 keeps the holders added while the reconcile runs. The plugin drops atelet's
 other holders and leaves other clients' holders alone. When the plugin reports
-a holder lost, atelet logs it. A plugin that cannot tell yet whether it can
-restore a holder fails with `UNAVAILABLE` and changes no holders. atelet
-retries a failed reconcile with a backoff from 2 seconds to a minute, and
-counts it on `ate.imageprovider.reconcile.failures`. A restarted plugin
+a holder lost, atelet logs it and asks the control plane to suspend the
+holder's actor. A plugin that cannot tell yet whether it can restore a holder
+fails with `UNAVAILABLE` and changes no holders. atelet then suspends nothing.
+atelet retries a failed reconcile with a backoff from 2 seconds to a minute,
+and counts it on `ate.imageprovider.reconcile.failures`. A restarted plugin
 restores its holders from disk before it serves, so activations do not wait for
 the reconcile.
 
@@ -118,3 +119,11 @@ refreshes right away the auth keys that `GetPluginInfo` returns in
 skips an auth key it finds no credentials for, such as a public repository, and
 tries again on the next refresh. It counts the other failures on
 `ate.imageprovider.set_credentials.failures`.
+
+## Draining the plugin
+
+A stopping plugin reports `PLUGIN_STATE_DRAINING` from `GetPluginInfo` and
+serves no new images, so new activations use the image cache. While it drains,
+atelet asks the control plane to suspend each running actor on the node that
+has a holder. The actor resumes later from its snapshot. atelet counts each
+request on `ate.imageprovider.suspends` by reason and result.

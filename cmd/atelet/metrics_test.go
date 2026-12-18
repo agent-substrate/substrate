@@ -488,6 +488,15 @@ func TestRecordImageProviderCounters(t *testing.T) {
 			},
 			want: attribute.NewSet(ateattr.ImageProviderKey.String("riptide"), ateattr.ErrorTypeKey.String("overlay_spec")),
 		},
+		{
+			name: imageProviderSuspendsMetric,
+			record: func(i *Instruments) {
+				i.recordImageProviderSuspend(context.Background(), ateattr.ImageProviderSuspendReasonLost, ateattr.ImageProviderSuspendResultFailed)
+			},
+			want: attribute.NewSet(
+				ateattr.ImageProviderSuspendReasonKey.String(ateattr.ImageProviderSuspendReasonLost),
+				ateattr.ImageProviderSuspendResultKey.String(ateattr.ImageProviderSuspendResultFailed)),
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inst, reader := newTestInstruments(t)
