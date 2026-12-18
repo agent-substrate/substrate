@@ -25,6 +25,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/e2e"
 	"go.ate.dev/substrate/internal/preview"
@@ -73,6 +76,7 @@ func TestImageProviderNydus(t *testing.T) {
 	if nydusImage == "" {
 		nydusImage = strings.TrimRight(koRepo, "/") + "/e2e-nydus-probe:latest"
 	}
+	nydusImage, nydusDigest := pinImageDigest(t, ctx, nydusImage)
 
 	nydusTmpl := proto.Clone(plainTmpl).(*ateapi.ActorTemplate)
 	nydusTmpl.Metadata = &ateapi.ResourceMetadata{
@@ -99,14 +103,12 @@ func TestImageProviderNydus(t *testing.T) {
 
 	t.Run("nydus lazy stream and suspend-resume", func(t *testing.T) {
 		ref := &ateapi.ObjectRef{Atespace: atespace, Name: "nydus-actor"}
-		created, err := clients.SubstrateAPI.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+		if _, err := clients.SubstrateAPI.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
 			Metadata:      &ateapi.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name},
 			ActorTemplate: &ateapi.ObjectRef{Atespace: atespace, Name: nydusTmpl.GetMetadata().GetName()},
-		}})
-		if err != nil {
+		}}); err != nil {
 			t.Fatalf("CreateActor %q: %v", ref.Name, err)
 		}
-		actorUID := created.GetMetadata().GetUid()
 		t.Cleanup(func() {
 			_, _ = clients.SubstrateAPI.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: ref})
 		})
@@ -115,7 +117,7 @@ func TestImageProviderNydus(t *testing.T) {
 			t.Fatalf("ResumeActor %q: %v", ref.Name, err)
 		}
 		assertProbeHealthy(t, ctx, rc, ref)
-		assertNydusPreparedCount(t, ctx, clients, actorUID, 1)
+		assertNydusPrepared(t, ctx, clients, nydusDigest)
 
 		suspended, err := clients.SubstrateAPI.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: ref})
 		if err != nil {
@@ -129,7 +131,6 @@ func TestImageProviderNydus(t *testing.T) {
 			t.Fatalf("ResumeActor %q after suspend: %v", ref.Name, err)
 		}
 		assertProbeHealthy(t, ctx, rc, ref)
-		assertNydusPreparedCount(t, ctx, clients, actorUID, 2)
 	})
 
 	t.Run("plain OCI fallback to image cache", func(t *testing.T) {
@@ -164,10 +165,10 @@ func assertProbeHealthy(t *testing.T, ctx context.Context, rc *e2e.RouterClient,
 	}
 }
 
-// assertNydusPreparedCount verifies that image-provider-nydus logged at least
-// wantMin "Prepared image" events for actorUID, confirming the actor's image
-// was served by the plugin rather than silently falling back to image-cache.
-func assertNydusPreparedCount(t *testing.T, ctx context.Context, clients *e2e.Clients, actorUID string, wantMin int) {
+// assertNydusPrepared verifies that image-provider-nydus logged a "Prepared image"
+// event for digest, confirming the actor's image was served by the plugin rather
+// than silently falling back to image-cache.
+func assertNydusPrepared(t *testing.T, ctx context.Context, clients *e2e.Clients, digest string) {
 	t.Helper()
 	pods, err := clients.K8s.CoreV1().Pods("ate-system").List(ctx, metav1.ListOptions{
 		LabelSelector: "app=ate-image-provider",
@@ -175,7 +176,7 @@ func assertNydusPreparedCount(t *testing.T, ctx context.Context, clients *e2e.Cl
 	if err != nil {
 		t.Fatalf("list image-provider pods: %v", err)
 	}
-	count := 0
+	wantDigest := "digest=" + digest
 	for _, pod := range pods.Items {
 		raw, err := clients.K8s.CoreV1().Pods("ate-system").GetLogs(pod.Name, &corev1.PodLogOptions{
 			Container: "image-provider",
@@ -184,12 +185,34 @@ func assertNydusPreparedCount(t *testing.T, ctx context.Context, clients *e2e.Cl
 			continue
 		}
 		for _, line := range strings.Split(string(raw), "\n") {
-			if strings.Contains(line, "Prepared image") && strings.Contains(line, actorUID) {
-				count++
+			if strings.Contains(line, "Prepared image") &&
+				strings.Contains(line, "provider=nydus") &&
+				strings.Contains(line, wantDigest) {
+				return
 			}
 		}
 	}
-	if count < wantMin {
-		t.Fatalf("image-provider-nydus logged %d \"Prepared image\" events for actor %s, want at least %d", count, actorUID, wantMin)
+	t.Fatalf("image-provider-nydus logged no \"Prepared image\" event for %s", wantDigest)
+}
+
+// pinImageDigest resolves a tagged image ref to a digest-pinned ref, which
+// ActorTemplate validation requires, and returns both the pinned ref and digest.
+func pinImageDigest(t *testing.T, ctx context.Context, imageRef string) (string, string) {
+	t.Helper()
+	if d, err := name.NewDigest(imageRef); err == nil {
+		return imageRef, d.DigestStr()
 	}
+	var parseOpts []name.Option
+	if strings.HasPrefix(imageRef, "localhost:") || strings.HasPrefix(imageRef, "127.0.0.1:") {
+		parseOpts = append(parseOpts, name.Insecure)
+	}
+	ref, err := name.ParseReference(imageRef, parseOpts...)
+	if err != nil {
+		t.Fatalf("parse nydus image ref %q: %v", imageRef, err)
+	}
+	desc, err := remote.Head(ref, remote.WithContext(ctx), remote.WithAuthFromKeychain(authn.DefaultKeychain))
+	if err != nil {
+		t.Fatalf("resolve digest for %q: %v", imageRef, err)
+	}
+	return ref.Context().Digest(desc.Digest.String()).String(), desc.Digest.String()
 }

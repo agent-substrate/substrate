@@ -46,7 +46,7 @@ cd "${ROOT}"
 
 export KO_DOCKER_REPO="${ko_repo}"
 export KO_DEFAULTPLATFORMS="linux/${nydus_arch}"
-"${ROOT}/hack/run-tool.sh" kustomize build "${overlay}" \
+kubectl kustomize "${overlay}" \
   | "${ROOT}/hack/run-tool.sh" ko resolve --insecure-registry -f - \
   | kubectl --context "${context}" apply -f -
 
@@ -55,7 +55,7 @@ kubectl --context "${context}" -n ate-system rollout status \
 
 # Build the e2e probe image and convert a copy to Nydus RAFS v6 for
 # internal/e2e/suites/imageprovider.
-probe_image="$("${ROOT}/hack/run-tool.sh" ko build --insecure-registry --bare \
+probe_image="$("${ROOT}/hack/run-tool.sh" ko build --insecure-registry \
   go.ate.dev/substrate/internal/e2e/fixtures/probe)"
 nydus_target="${E2E_NYDUS_IMAGE:-${ko_repo}/e2e-nydus-probe:latest}"
 

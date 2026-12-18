@@ -33,6 +33,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/moby/sys/user"
+	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
 	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/imagecache"
@@ -163,7 +164,10 @@ func isCredentialError(err error) bool {
 func (s imageSource) prepare(ctx context.Context, ref, holderID string) (*imagecache.Image, time.Duration, error) {
 	start := time.Now()
 	canCtx, cancel := context.WithTimeout(ctx, providerCanProvideTimeout)
-	ok, err := s.provider.CanProvide(canCtx, &providerclient.CanProvideRequest{ImageRef: ref})
+	ok, err := s.provider.CanProvide(canCtx, &providerclient.CanProvideRequest{
+		ImageRef: ref,
+		Form:     imageprovider.ImageForm_IMAGE_FORM_ROOTFS,
+	})
 	cancel()
 	if err != nil {
 		return nil, time.Since(start), err
@@ -213,7 +217,12 @@ func (s imageSource) prepareImage(ctx context.Context, ref, holderID, authKey st
 	// reconcile either lists it or snapshots an earlier sequence.
 	s.holders.take(holderID)
 	prepCtx, cancel := context.WithTimeout(ctx, providerPrepareTimeout)
-	res, err := s.provider.PrepareImage(prepCtx, &providerclient.PrepareRequest{ImageRef: ref, HolderID: holderID, AuthKey: authKey})
+	res, err := s.provider.PrepareImage(prepCtx, &providerclient.PrepareRequest{
+		ImageRef: ref,
+		Form:     imageprovider.ImageForm_IMAGE_FORM_ROOTFS,
+		HolderID: holderID,
+		AuthKey:  authKey,
+	})
 	cancel()
 	if err != nil {
 		// The plugin may have added the holder before the call failed, for
