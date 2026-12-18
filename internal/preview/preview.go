@@ -66,6 +66,10 @@ type GateInfo struct {
 // Gates should always be named in UpperCamelCase.  Please keep this list
 // sorted alphabetically by value.
 const (
+	// GateAPIActorHooks controls whether ate-api-server invokes validating
+	// API actor hooks configured in APIConfig.
+	GateAPIActorHooks Gate = "APIActorHooks"
+
 	// GateActorActivationUIDMetadata controls whether an ActorTemplate may
 	// project ACTOR_METADATA_FIELD_ACTIVATION_UID.
 	GateActorActivationUIDMetadata Gate = "ActorActivationUIDMetadata"
@@ -107,6 +111,11 @@ const All = "ALL"
 // hack/update/codegen.sh after changing this map to update
 // docs/reference/preview-gates.md.
 var realGates = map[Gate]GateInfo{
+	GateAPIActorHooks: {
+		IntroducedIn: "v1.2",
+		ClientOptIn:  false,
+		Description:  "Enables validating API actor hooks (`OnCreateActor`, `OnUpdateActor`, `OnDeleteActor`) configured via `api_actor_hooks` in `APIConfig`.",
+	},
 	GateActorActivationUIDMetadata: {
 		IntroducedIn: "v1.2",
 		ClientOptIn:  true,
