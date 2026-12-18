@@ -36,6 +36,13 @@ Using a gated feature in the Control API requires enabling the gate on the serve
 <!-- BEGIN GENERATED: preview-gates -->
 <!-- Do not edit this section by hand. Edit internal/preview/preview.go and run hack/update/codegen.sh. -->
 
+### `APIActorHooks`
+
+Enables validating API actor hooks (`OnCreateActor`, `OnUpdateActor`, `OnDeleteActor`) configured via `api_actor_hooks` in `APIConfig`.
+
+- Enable: `--preview=APIActorHooks` on the server (no client opt-in required).
+- Version: introduced in v1.2 (off by default).
+
 ### `ActorActivationUIDMetadata`
 
 Lets a systemInfo volume's `actorMetadata` data source project `ACTOR_METADATA_FIELD_ACTIVATION_UID`, which identifies the actor's current run or restore.
