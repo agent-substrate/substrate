@@ -18,6 +18,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -172,6 +173,15 @@ func readSparseZstd(dst *os.File, src io.Reader, parallel bool) (logical int64, 
 			return 0, fmt.Errorf("reading extent offset: %w", err)
 		}
 		if off == sparseEndOffset {
+			// Read to the end, so the last frame's checksum is verified and the
+			// decoder finishes.
+			var b [1]byte
+			if _, err := io.ReadFull(zr, b[:]); err != io.EOF {
+				if err == nil {
+					err = errors.New("data after the end of the stream")
+				}
+				return 0, fmt.Errorf("after the last extent: %w", err)
+			}
 			break
 		}
 		var length int64

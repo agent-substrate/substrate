@@ -137,6 +137,17 @@ func TestSparseZstdRoundTrip(t *testing.T) {
 // craftSparseStream builds a sparse-extent stream (after the magic) with arbitrary
 // header values, so tests can feed malformed input to readSparseZstd. Each frame is
 // (off, len) followed by len zero bytes; an end sentinel is appended when asked.
+// appendZstdFrame appends a zstd frame of data to stream.
+func appendZstdFrame(t *testing.T, stream, data []byte) []byte {
+	t.Helper()
+	zw, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zw.Close()
+	return zw.EncodeAll(data, stream)
+}
+
 func craftSparseStream(t *testing.T, version uint32, size int64, frames [][2]int64, sentinel bool) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -198,6 +209,11 @@ func TestReadSparseZstdRejectsMalformed(t *testing.T) {
 			name:   "negative extent offset (not sentinel)",
 			stream: craftSparseStream(t, sparseVersion, 100, [][2]int64{{-5, 1}}, true),
 			want:   "out of range",
+		},
+		{
+			name:   "data after the end sentinel",
+			stream: appendZstdFrame(t, craftSparseStream(t, sparseVersion, 100, nil, true), []byte("x")),
+			want:   "data after the end of the stream",
 		},
 	}
 	for _, tc := range cases {
