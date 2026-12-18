@@ -540,6 +540,22 @@ func TestReconcileOne(t *testing.T) {
 			wantCreates:      1,
 		},
 		{
+			name:             "create PermissionDenied fails the template terminally",
+			template:         testTemplate(),
+			control:          &fakeGoldenControl{createErr: apierror.PermissionDenied("denied by hook")},
+			wantFailedReason: reasonGoldenActorDenied,
+			wantMessage:      "creating golden actor",
+			wantCreates:      1,
+		},
+		{
+			name:             "create ResourceExhausted fails the template terminally",
+			template:         testTemplate(),
+			control:          &fakeGoldenControl{createErr: apierror.ResourceExhausted("quota exceeded")},
+			wantFailedReason: reasonGoldenActorDenied,
+			wantMessage:      "creating golden actor",
+			wantCreates:      1,
+		},
+		{
 			name:             "create missing external_volume_class fails the template",
 			template:         testTemplate(),
 			control:          &fakeGoldenControl{createErr: apierror.FailedPrecondition("external volume template is %w", errMissingExternalVolumeClass)},

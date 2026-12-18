@@ -36,6 +36,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	objectstorev1 "go.ate.dev/substrate/api/objectstore/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/actorhook"
 	"go.ate.dev/substrate/cmd/ateapi/internal/authz"
 	"go.ate.dev/substrate/cmd/ateapi/internal/controlapi"
 	"go.ate.dev/substrate/cmd/ateapi/internal/server"
@@ -69,11 +70,14 @@ type Harness struct {
 	ObjectStore *ObjectStore
 	// Volumes is the CSI driver behind its ExternalVolumeClass and CsiDriver.
 	Volumes *Volumes
+	// ActorHooks is the fake APIActorHook server configured by WithActorHooks.
+	ActorHooks *ActorHooks
 
 	// preview makes the harness's Control clients opt in to preview features.
 	preview bool
 	// previewGates are the preview gates enabled in ate-api.
 	previewGates []string
+	hookSpec     *actorHookSpec
 
 	t        *testing.T
 	ctx      context.Context
@@ -121,6 +125,7 @@ func New(t *testing.T, opts ...Option) *Harness {
 	h := &Harness{
 		ObjectStore:           newObjectStore(),
 		Volumes:               newVolumes("volumes.harness.ate.dev", "harness-volumes"),
+		ActorHooks:            newActorHooks(),
 		t:                     t,
 		ctx:                   ctx,
 		nodesByTestName:       map[string]*Node{},
@@ -140,6 +145,10 @@ func New(t *testing.T, opts ...Option) *Harness {
 	persistence := storetest.SetupPostgresPersistenceWithoutAuthz(t)
 	// Before ate-api starts, so Postgres holds the driver's CsiDriver from the start.
 	h.serveVolumes(persistence)
+	var hookClient actorhook.Hooks
+	if h.hookSpec != nil {
+		hookClient = h.startActorHooks()
+	}
 	fgaServer, err := authz.NewOpenFGAServer(persistence.Pool())
 	if err != nil {
 		t.Fatalf("creating the OpenFGA server: %v", err)
@@ -175,6 +184,7 @@ func New(t *testing.T, opts ...Option) *Harness {
 
 	srv, err := server.New(ctx, ctx, server.Config{
 		Store:           persistence,
+		ActorHooks:      hookClient,
 		KubeClient:      h.k8s,
 		AteletNamespace: ns,
 		AteletSPIFFEID:  installdefaults.AteletSPIFFEID(ns),
