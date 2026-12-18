@@ -764,18 +764,18 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 	if err := s.tunnel.ActivateEgress(attribution, egress); err != nil {
 		return nil, err
 	}
-	// Attribute the sandbox's runsc CLI output to the actor.
-	pw, err := s.actorLogger.StartJSONLogPipe(attribution, ocispec.SandboxID)
+	// Keep runsc startup diagnostics separate from application stdout/stderr.
+	sandboxLogs, err := s.actorLogger.StartJSONLogPipe(attribution, ocispec.SandboxID)
 	if err != nil {
 		return nil, fmt.Errorf("while starting sandbox log pipe: %w", err)
 	}
-	defer pw.Close()
-	if err := rcmd.cmdCreate(ctx, pw, ocispec.SandboxID, nil); err != nil {
+	defer sandboxLogs.Close()
+	if err := rcmd.cmdCreate(ctx, sandboxLogs, sandboxLogs, ocispec.SandboxID, nil); err != nil {
 		return nil, fmt.Errorf("while creating the sandbox: %w", err)
 	}
 	s.pinSandbox(ctx, hosted, req.GetActorDirs())
 	s.throttleSandboxMemory(ctx, hosted)
-	if err := rcmd.cmdStart(ctx, pw, ocispec.SandboxID); err != nil {
+	if err := rcmd.cmdStart(ctx, sandboxLogs, sandboxLogs, ocispec.SandboxID); err != nil {
 		return nil, fmt.Errorf("while starting the sandbox: %w", err)
 	}
 
@@ -794,10 +794,10 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		if err := setupAppRootfs(req.GetActorDirs(), ac.GetName()); err != nil {
 			return nil, fmt.Errorf("while composing %q rootfs: %w", ac.GetName(), err)
 		}
-		if err := rcmd.cmdCreate(ctx, pw, ac.GetName(), nil); err != nil {
+		if err := rcmd.cmdCreate(ctx, pw, sandboxLogs, ac.GetName(), nil); err != nil {
 			return nil, fmt.Errorf("while creating %q application container: %w", ac.GetName(), err)
 		}
-		if err := rcmd.cmdStart(ctx, pw, ac.GetName()); err != nil {
+		if err := rcmd.cmdStart(ctx, pw, sandboxLogs, ac.GetName()); err != nil {
 			return nil, fmt.Errorf("while starting %q application container: %w", ac.GetName(), err)
 		}
 	}
@@ -1212,37 +1212,38 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 		return nil, err
 	}
 
-	// Attribute the sandbox's runsc CLI output to the actor.
-	pw, err := s.actorLogger.StartJSONLogPipe(attribution, ocispec.SandboxID)
+	// Keep runsc startup diagnostics separate from application stdout/stderr.
+	sandboxLogs, err := s.actorLogger.StartJSONLogPipe(attribution, ocispec.SandboxID)
 	if err != nil {
 		return nil, fmt.Errorf("while starting sandbox log pipe: %w", err)
 	}
-	defer pw.Close()
+	defer sandboxLogs.Close()
+
 	switch fidelity {
 	case ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES, ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS:
 		// Create and start the sandbox (cold boot with filesystem checkpoint bundles restored)
-		err := rcmd.cmdCreate(ctx, pw, ocispec.SandboxID, restoreArgs)
+		err := rcmd.cmdCreate(ctx, sandboxLogs, sandboxLogs, ocispec.SandboxID, restoreArgs)
 		timing.sandboxCreate = lap(&tLast)
 		if err != nil {
 			return nil, fmt.Errorf("while creating the sandbox: %w", err)
 		}
 		s.pinSandbox(ctx, hosted, req.GetActorDirs())
 		s.throttleSandboxMemory(ctx, hosted)
-		err = rcmd.cmdStart(ctx, pw, ocispec.SandboxID)
+		err = rcmd.cmdStart(ctx, sandboxLogs, sandboxLogs, ocispec.SandboxID)
 		timing.sandboxRestore = lap(&tLast)
 		if err != nil {
 			return nil, fmt.Errorf("while starting the sandbox: %w", err)
 		}
 	case ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY:
 		// Create and restore the sandbox (restores process state and filesystem checkpoint bundles)
-		err := rcmd.cmdCreate(ctx, pw, ocispec.SandboxID, restoreArgs)
+		err := rcmd.cmdCreate(ctx, sandboxLogs, sandboxLogs, ocispec.SandboxID, restoreArgs)
 		timing.sandboxCreate = lap(&tLast)
 		if err != nil {
 			return nil, fmt.Errorf("while creating the sandbox: %w", err)
 		}
 		s.pinSandbox(ctx, hosted, req.GetActorDirs())
 		s.throttleSandboxMemory(ctx, hosted)
-		err = rcmd.cmdRestore(ctx, pw, ocispec.SandboxID, checkpointDir)
+		err = rcmd.cmdRestore(ctx, sandboxLogs, sandboxLogs, ocispec.SandboxID, checkpointDir)
 		timing.sandboxRestore = lap(&tLast)
 		if err != nil {
 			return nil, fmt.Errorf("while restoring the sandbox: %w", err)
@@ -1264,20 +1265,20 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 		if err != nil {
 			return nil, fmt.Errorf("while composing %q rootfs: %w", ac.GetName(), err)
 		}
-		err = rcmd.cmdCreate(ctx, pw, ac.GetName(), nil)
+		err = rcmd.cmdCreate(ctx, pw, sandboxLogs, ac.GetName(), nil)
 		timing.appCreate += lap(&tLast)
 		if err != nil {
 			return nil, fmt.Errorf("while creating %q application container: %w", ac.GetName(), err)
 		}
 		switch fidelity {
 		case ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES, ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS:
-			err = rcmd.cmdStart(ctx, pw, ac.GetName())
+			err = rcmd.cmdStart(ctx, pw, sandboxLogs, ac.GetName())
 			timing.appRestore += lap(&tLast)
 			if err != nil {
 				return nil, fmt.Errorf("while starting %q application container: %w", ac.GetName(), err)
 			}
 		case ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY:
-			err = rcmd.cmdRestore(ctx, pw, ac.GetName(), checkpointDir)
+			err = rcmd.cmdRestore(ctx, pw, sandboxLogs, ac.GetName(), checkpointDir)
 			timing.appRestore += lap(&tLast)
 			if err != nil {
 				return nil, fmt.Errorf("while restoring %q application container: %w", ac.GetName(), err)
