@@ -123,9 +123,9 @@ func (p *process) waitHTTP(ctx context.Context, url string, client *http.Client,
 	if err != nil {
 		suffix := formatOutput(p.output.String())
 		if lastProbe != "" {
-			return fmt.Errorf("%s did not become ready at %s (%s): %w%s", p.name, url, lastProbe, waitCtx.Err(), suffix)
+			return fmt.Errorf("%s did not become ready at %s (%s): %w%s", p.name, url, lastProbe, err, suffix)
 		}
-		return fmt.Errorf("%s did not become ready at %s: %w%s", p.name, url, waitCtx.Err(), suffix)
+		return fmt.Errorf("%s did not become ready at %s: %w%s", p.name, url, err, suffix)
 	}
 	return nil
 }

@@ -29,6 +29,9 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"k8s.io/client-go/util/cert"
+	"k8s.io/client-go/util/keyutil"
 )
 
 type certBundle struct {
@@ -45,10 +48,19 @@ type certBundle struct {
 }
 
 func generatePKI(certDir string) (*certBundle, error) {
-	ca, caKey, caPEM, err := newCA("testenv-ca")
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, fmt.Errorf("CA: %w", err)
+		return nil, fmt.Errorf("CA key: %w", err)
 	}
+	ca, err := cert.NewSelfSignedCACert(cert.Config{
+		CommonName: "testenv-ca",
+		NotBefore:  time.Now().Add(-time.Minute),
+	}, caKey)
+	if err != nil {
+		return nil, fmt.Errorf("CA cert: %w", err)
+	}
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw})
+
 	servingCertPEM, servingKeyPEM, err := issueCert(ca, caKey, &x509.Certificate{
 		Subject:     pkix.Name{CommonName: "testenv-server"},
 		DNSNames:    []string{"localhost"},
@@ -78,7 +90,7 @@ func generatePKI(certDir string) (*certBundle, error) {
 		return nil, fmt.Errorf("marshal service account public key: %w", err)
 	}
 	saPubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: saPubDER})
-	saKeyPEM, err := marshalPrivateKeyPEM(saKey)
+	saKeyPEM, err := keyutil.MarshalPrivateKeyToPEM(saKey)
 	if err != nil {
 		return nil, fmt.Errorf("marshal service account private key: %w", err)
 	}
@@ -122,7 +134,7 @@ func (p *certBundle) httpClient() (*http.Client, error) {
 	if !roots.AppendCertsFromPEM(p.caPEM) {
 		return nil, errors.New("invalid CA PEM")
 	}
-	cert, err := tls.X509KeyPair(p.adminCertPEM, p.adminKeyPEM)
+	clientCert, err := tls.X509KeyPair(p.adminCertPEM, p.adminKeyPEM)
 	if err != nil {
 		return nil, err
 	}
@@ -131,37 +143,12 @@ func (p *certBundle) httpClient() (*http.Client, error) {
 			DisableKeepAlives: true,
 			TLSClientConfig: &tls.Config{
 				RootCAs:      roots,
-				Certificates: []tls.Certificate{cert},
+				Certificates: []tls.Certificate{clientCert},
 				MinVersion:   tls.VersionTLS12,
 			},
 		},
 		Timeout: 2 * time.Second,
 	}, nil
-}
-
-func newCA(commonName string) (*x509.Certificate, *ecdsa.PrivateKey, []byte, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	now := time.Now()
-	tmpl := &x509.Certificate{
-		Subject:               pkix.Name{CommonName: commonName},
-		NotBefore:             now.Add(-time.Minute),
-		NotAfter:              now.Add(24 * time.Hour),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return cert, key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
 }
 
 func issueCert(ca *x509.Certificate, caKey *ecdsa.PrivateKey, tmpl *x509.Certificate) ([]byte, []byte, error) {
@@ -180,17 +167,9 @@ func issueCert(ca *x509.Certificate, caKey *ecdsa.PrivateKey, tmpl *x509.Certifi
 	if err != nil {
 		return nil, nil, err
 	}
-	keyPEM, err := marshalPrivateKeyPEM(key)
+	keyPEM, err := keyutil.MarshalPrivateKeyToPEM(key)
 	if err != nil {
 		return nil, nil, err
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), keyPEM, nil
-}
-
-func marshalPrivateKeyPEM(key *ecdsa.PrivateKey) ([]byte, error) {
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		return nil, err
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
 }
