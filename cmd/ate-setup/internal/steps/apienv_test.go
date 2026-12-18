@@ -837,6 +837,16 @@ spec:
 				"--egress-gateway-spiffe-id=",
 			},
 		},
+		{
+			name:     "no atenet-router keeps the address",
+			address:  "atenet-egress.ate-system.svc:443",
+			noRouter: true,
+			want: []string{
+				"--authz-bootstrap-owners=" + owners,
+				"--ingress-router-spiffe-id=",
+				"--default-egress-gateway-address=atenet-egress.ate-system.svc:443",
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kc, dc := fakeDeleteKube(t, nil, nil)

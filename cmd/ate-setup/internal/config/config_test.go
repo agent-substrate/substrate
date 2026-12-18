@@ -459,27 +459,23 @@ func TestLoadEgressGatewayExtraSPIFFEIDs(t *testing.T) {
 func TestLoadDefaultEgressGatewayAddress(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		set     bool
-		env     string
-		skip    bool
+		env     map[string]string
 		want    string
 		wantErr string
 	}{
 		{name: "unset", want: "atenet-egress.ate-system.svc:443"},
-		{name: "set is used as given", set: true, env: "egress.example.svc:8443", want: "egress.example.svc:8443"},
-		{name: "set to empty stays empty", set: true, want: ""},
-		{name: "unset without atenet-egress is empty", skip: true, want: ""},
-		{name: "set without atenet-egress is used as given", skip: true, set: true, env: "egress.example.svc:8443", want: "egress.example.svc:8443"},
-		{name: "no port", set: true, env: "egress.example.svc", wantErr: `ateapi.defaultEgressGatewayAddress: Invalid value: "egress.example.svc": must be host:port (from ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS)`},
-		{name: "port out of range", set: true, env: "egress.example.svc:99999", wantErr: "port must be a number between 1 and 65535"},
+		{name: "unset without atenet-router keeps the default", env: map[string]string{"ATE_INSTALL_NO_ATENET_ROUTER": "true"}, want: "atenet-egress.ate-system.svc:443"},
+		{name: "set is used as given", env: map[string]string{"ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS": "egress.example.svc:8443"}, want: "egress.example.svc:8443"},
+		{name: "set to empty stays empty", env: map[string]string{"ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS": ""}, want: ""},
+		{name: "unset without atenet-egress is empty", env: map[string]string{"ATE_INSTALL_NO_ATENET_EGRESS": "true"}, want: ""},
+		{name: "set without atenet-egress is used as given", env: map[string]string{"ATE_INSTALL_NO_ATENET_EGRESS": "true", "ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS": "egress.example.svc:8443"}, want: "egress.example.svc:8443"},
+		{name: "no port", env: map[string]string{"ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS": "egress.example.svc"}, wantErr: `ateapi.defaultEgressGatewayAddress: Invalid value: "egress.example.svc": must be host:port (from ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS)`},
+		{name: "port out of range", env: map[string]string{"ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS": "egress.example.svc:99999"}, wantErr: "port must be a number between 1 and 65535"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			loadEnv(t)
-			if tc.set {
-				t.Setenv("ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS", tc.env)
-			}
-			if tc.skip {
-				t.Setenv("ATE_INSTALL_NO_ATENET_EGRESS", "true")
+			for name, value := range tc.env {
+				t.Setenv(name, value)
 			}
 			cfg, err := Load(Options{})
 			if tc.wantErr != "" {
