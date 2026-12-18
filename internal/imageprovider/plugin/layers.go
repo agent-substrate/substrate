@@ -18,9 +18,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"runtime"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"go.ate.dev/substrate/internal/imageprovider/client"
 )
@@ -85,7 +87,10 @@ func CanonicalImageRef(imageRef, digest string) string {
 // credentials, without falling back to keychain), else with keychain when
 // non-nil, and anonymously when both are nil.
 func RemoteOptions(ctx context.Context, keychain authn.Keychain, authConfig *client.AuthConfig) []remote.Option {
-	opts := []remote.Option{remote.WithContext(ctx)}
+	opts := []remote.Option{
+		remote.WithContext(ctx),
+		remote.WithPlatform(v1.Platform{OS: runtime.GOOS, Architecture: runtime.GOARCH}),
+	}
 	if authConfig != nil {
 		if auth := authenticator(authConfig); auth != nil {
 			return append(opts, remote.WithAuth(auth))

@@ -254,9 +254,8 @@ func TestBackendProbeNeedsSocket(t *testing.T) {
 		t.Fatalf("NewDriver: %v", err)
 	}
 	defer func() { _ = d.Close() }()
-	ok, err := d.CanProvide(t.Context(), root, &client.CanProvideRequest{ImageRef: "example.com/app:v1"})
-	if err != nil || ok {
-		t.Errorf("CanProvide without snapshotter socket = (%v, %v), want (false, nil)", ok, err)
+	if err := b.Probe(t.Context()); err == nil {
+		t.Errorf("Probe without snapshotter socket = nil, want error")
 	}
 }
 

@@ -61,11 +61,10 @@ const (
 	// PrepareImage, so a hung plugin delays the cache pull less. The periodic reconcile drops a holder
 	// whose release does not finish.
 	providerFailedReleaseTimeout = 5 * time.Second
-	// providerCanProvideTimeout, providerSetCredentialsTimeout and
-	// providerPrepareTimeout bound the plugin calls that prepare an image, so
-	// a hung plugin leaves the image cache the rest of the caller's time to
-	// pull it. providerSetCredentialsTimeout includes the credential lookup.
-	providerCanProvideTimeout     = 5 * time.Second
+	// providerSetCredentialsTimeout and providerPrepareTimeout bound the plugin
+	// calls that prepare an image, so a hung plugin leaves the image cache the
+	// rest of the caller's time to pull it. providerSetCredentialsTimeout
+	// includes the credential lookup.
 	providerSetCredentialsTimeout = 10 * time.Second
 	providerPrepareTimeout        = time.Minute
 )
@@ -163,18 +162,6 @@ func isCredentialError(err error) bool {
 // serve ref, and providerclient.ErrNoPlugin if no plugin socket exists.
 func (s imageSource) prepare(ctx context.Context, ref, holderID string) (*imagecache.Image, time.Duration, error) {
 	start := time.Now()
-	canCtx, cancel := context.WithTimeout(ctx, providerCanProvideTimeout)
-	ok, err := s.provider.CanProvide(canCtx, &providerclient.CanProvideRequest{
-		ImageRef: ref,
-		Form:     imageprovider.ImageForm_IMAGE_FORM_ROOTFS,
-	})
-	cancel()
-	if err != nil {
-		return nil, time.Since(start), err
-	}
-	if !ok {
-		return nil, time.Since(start), errProviderDeclined
-	}
 	var res *providerclient.PrepareResult
 	authKey, err := s.setCredentials(ctx, ref, false)
 	if err == nil {

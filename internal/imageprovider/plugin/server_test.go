@@ -95,12 +95,8 @@ func TestServerHolderLifecycle(t *testing.T) {
 	snap.declinePrep = false
 	snap.mu.Unlock()
 
-	ok, err := c.CanProvide(ctx, &client.CanProvideRequest{ImageRef: ref, Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS})
-	if err != nil || !ok {
-		t.Fatalf("CanProvide = %v, %v; want true", ok, err)
-	}
-	if info, err := c.Info(ctx); err != nil || info.State != imageprovider.PluginState_PLUGIN_STATE_SERVING || info.InstanceID == "" || c.Name() != "test-provider" {
-		t.Errorf("Info = %+v, %v from %q; want SERVING with an instance ID from test-provider", info, err, c.Name())
+	if info, err := c.Info(ctx); err != nil || info.State != imageprovider.PluginState_PLUGIN_STATE_SERVING || info.InstanceID == "" || c.Name() != "test-provider" || !slices.Contains(info.SupportedForms, imageprovider.ImageForm_IMAGE_FORM_ROOTFS) {
+		t.Errorf("Info = %+v, %v from %q; want SERVING with IMAGE_FORM_ROOTFS and instance ID from test-provider", info, err, c.Name())
 	}
 	// The ErrorInfo of a credential error reaches the client.
 	if _, err := c.PrepareImage(ctx, &client.PrepareRequest{ImageRef: ref, Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS, HolderID: "a", AuthKey: "unset"}); !errors.Is(err, client.ErrCredentialsRequired) {
@@ -335,29 +331,27 @@ func TestServerHolderErrors(t *testing.T) {
 	}
 }
 
-func TestServerCanProvide(t *testing.T) {
+func TestServerGetPluginInfoMountRoot(t *testing.T) {
 	d, _ := newTestDriver(t)
 	s := NewServer(d)
 	for _, tc := range []struct {
 		name      string
 		mountRoot string
-		form      imageprovider.ImageForm
-		want      bool
 		wantCode  codes.Code
 	}{
-		{name: "rootfs", mountRoot: rootA(d), form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS, want: true},
-		{name: "unknown form", mountRoot: rootA(d), form: imageprovider.ImageForm(99)},
-		{name: "mount root not served", mountRoot: "/not/served", form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS},
-		{name: "unspecified form", mountRoot: rootA(d), wantCode: codes.InvalidArgument},
-		{name: "no mount root", form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS, wantCode: codes.InvalidArgument},
+		{name: "served mount root", mountRoot: rootA(d), wantCode: codes.OK},
+		{name: "empty mount root for readiness", mountRoot: "", wantCode: codes.OK},
+		{name: "mount root not served", mountRoot: "/not/served", wantCode: codes.FailedPrecondition},
+		{name: "uncleaned mount root trailing slash", mountRoot: rootA(d) + "/", wantCode: codes.InvalidArgument},
+		{name: "relative mount root", mountRoot: "relative/path", wantCode: codes.InvalidArgument},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res, err := s.CanProvide(t.Context(), &imageprovider.CanProvideRequest{ImageRef: "example.com/app:v1", MountRoot: tc.mountRoot, Form: tc.form})
+			res, err := s.GetPluginInfo(t.Context(), &imageprovider.GetPluginInfoRequest{MountRoot: tc.mountRoot})
 			if got := status.Code(err); got != tc.wantCode {
-				t.Fatalf("CanProvide code = %v, want %v", got, tc.wantCode)
+				t.Fatalf("GetPluginInfo code = %v, want %v", got, tc.wantCode)
 			}
-			if err == nil && res.GetCanProvide() != tc.want {
-				t.Errorf("CanProvide = %v, want %v", res.GetCanProvide(), tc.want)
+			if err == nil && !slices.Contains(res.GetSupportedForms(), imageprovider.ImageForm_IMAGE_FORM_ROOTFS) {
+				t.Errorf("SupportedForms = %v, want IMAGE_FORM_ROOTFS", res.GetSupportedForms())
 			}
 		})
 	}
@@ -414,8 +408,8 @@ func TestServerDrainsOnShutdown(t *testing.T) {
 	if info, err := c.Info(ctx); err != nil || info.State != imageprovider.PluginState_PLUGIN_STATE_DRAINING {
 		t.Errorf("Info = %+v, %v; want DRAINING", info, err)
 	}
-	if ok, err := c.CanProvide(ctx, &client.CanProvideRequest{ImageRef: ref, Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS}); err != nil || ok {
-		t.Errorf("CanProvide while draining = %v, %v; want false", ok, err)
+	if _, err := c.PrepareImage(ctx, &client.PrepareRequest{ImageRef: ref, Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS, HolderID: "new"}); !errors.Is(err, client.ErrNotSupported) {
+		t.Errorf("PrepareImage while draining = %v, want ErrNotSupported", err)
 	}
 	// A draining plugin still takes credentials for the holders it has.
 	if _, err := c.SetCredentials(ctx, &client.SetCredentialsRequest{AuthKey: testAuthKey, AuthConfig: testAuth}); err != nil {

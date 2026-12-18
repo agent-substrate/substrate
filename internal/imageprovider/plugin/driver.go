@@ -566,13 +566,13 @@ func defaultImageResolver(ctx context.Context, refStr string, keychain authn.Key
 	if err != nil {
 		return "", nil, nil, nil, fmt.Errorf("parsing reference %q: %w", refStr, err)
 	}
-	img, err := remote.Image(ref, RemoteOptions(ctx, keychain, authConfig)...)
+	desc, err := remote.Get(ref, RemoteOptions(ctx, keychain, authConfig)...)
 	if err != nil {
 		return "", nil, nil, nil, fmt.Errorf("fetching image: %w", err)
 	}
-	digest, err := img.Digest()
+	img, err := desc.Image()
 	if err != nil {
-		return "", nil, nil, nil, fmt.Errorf("reading image digest: %w", err)
+		return "", nil, nil, nil, fmt.Errorf("resolving host-platform image: %w", err)
 	}
 	cfg, err := img.ConfigFile()
 	if err != nil {
@@ -590,5 +590,27 @@ func defaultImageResolver(ctx context.Context, refStr string, keychain authn.Key
 	for i, diff := range cfg.RootFS.DiffIDs {
 		diffIDs[i] = diff.String()
 	}
-	return digest.String(), &cfg.Config, diffIDs, layerDigests, nil
+	return desc.Digest.String(), &cfg.Config, diffIDs, layerDigests, nil
+}
+
+// ServesMountRoot reports whether mountRoot is configured on the driver.
+func (d *Driver) ServesMountRoot(mountRoot string) bool {
+	return d.servedRoots[mountRoot]
+}
+
+// MaxSequence returns the highest holder sequence recorded under mountRoot.
+func (d *Driver) MaxSequence(mountRoot string) int64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.maxSequenceLocked(mountRoot)
+}
+
+func (d *Driver) maxSequenceLocked(mountRoot string) int64 {
+	var maxSeq int64
+	for key, h := range d.holders {
+		if key.mountRoot == mountRoot && h.sequence > maxSeq {
+			maxSeq = h.sequence
+		}
+	}
+	return maxSeq
 }

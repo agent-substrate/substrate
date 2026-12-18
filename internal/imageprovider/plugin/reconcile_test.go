@@ -624,8 +624,8 @@ func TestDriverReconcileStatsWithoutLock(t *testing.T) {
 		synctest.Wait()
 
 		release(t, d, "b")
-		if ok, err := d.CanProvide(t.Context(), rootA(d), &client.CanProvideRequest{ImageRef: "example.com/new:v1"}); err != nil || !ok {
-			t.Errorf("CanProvide while a stat hangs = %v, %v; want true", ok, err)
+		if err := d.probe(t.Context()); err != nil {
+			t.Errorf("probe while a stat hangs = %v, want nil", err)
 		}
 		hang.Store(false)
 		close(block)

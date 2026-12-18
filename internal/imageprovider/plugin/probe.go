@@ -18,64 +18,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"slices"
 	"time"
-
-	imageprovider "go.ate.dev/substrate/api/imageprovider/v1preview"
-	"go.ate.dev/substrate/internal/imageprovider/client"
 )
-
-// CanProvide reports whether the driver can serve the image under mountRoot
-// now. The driver serves only IMAGE_FORM_ROOTFS; direct callers may pass a nil
-// req or leave req.Form as IMAGE_FORM_UNSPECIFIED for IMAGE_FORM_ROOTFS. It
-// returns false for a mount root or image form the driver does not serve, true
-// for an image that is mounted, false for one the provider recently declined,
-// and otherwise whether the provider passes its health checks. It returns
-// false while the driver is shutting down.
-func (d *Driver) CanProvide(ctx context.Context, mountRoot string, req *client.CanProvideRequest) (bool, error) {
-	if !d.servedRoots[mountRoot] {
-		return false, nil
-	}
-	ref := ""
-	if req != nil {
-		if req.Form != imageprovider.ImageForm_IMAGE_FORM_UNSPECIFIED && req.Form != imageprovider.ImageForm_IMAGE_FORM_ROOTFS {
-			return false, nil
-		}
-		ref = req.ImageRef
-	}
-	d.mu.Lock()
-	if d.stoppingLocked() {
-		d.mu.Unlock()
-		return false, nil
-	}
-	var layers []string
-	declined := false
-	// Only an image this driver resolved can be mounted or declined.
-	if meta := d.resolvedMeta[ref]; meta != nil {
-		imageKey := CanonicalImageRef(ref, meta.digest)
-		if img, ok := d.images[imageKey]; ok && !img.evicted {
-			layers = slices.Clone(img.layers)
-		}
-		declined = d.isDeclinedLocked(imageKey, time.Now())
-	}
-	d.mu.Unlock()
-
-	if ok, err := d.checkLayers(layers); ok && err == nil {
-		return true, nil
-	}
-	if declined {
-		return false, nil
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, DefaultProbeTimeout)
-	defer cancel()
-	if err := d.probe(probeCtx); err != nil {
-		slog.DebugContext(ctx, "Provider failed its health check",
-			slog.String("provider", d.name),
-			slog.Any("err", err))
-		return false, nil
-	}
-	return true, nil
-}
 
 // pruneDeclinedLocked removes expired declines and drops their cached
 // resolutions so moved tags resolve again.

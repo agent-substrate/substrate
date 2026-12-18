@@ -44,9 +44,6 @@ func TestDriverDrain(t *testing.T) {
 		if exists(workDirOf(d, idle)) {
 			t.Error("an idle image is still mounted while draining")
 		}
-		if canProvide(t, d, inUse) {
-			t.Error("CanProvide = true while draining")
-		}
 		if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: inUse, HolderID: "new", AuthKey: testAuthKey}); !errors.Is(err, client.ErrNotSupported) {
 			t.Errorf("PrepareImage while draining = %v, want ErrNotSupported", err)
 		}

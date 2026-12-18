@@ -25,18 +25,8 @@ import (
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
-	imageprovider "go.ate.dev/substrate/api/imageprovider/v1preview"
 	"go.ate.dev/substrate/internal/imageprovider/client"
 )
-
-func canProvide(t *testing.T, d *Driver, ref string) bool {
-	t.Helper()
-	ok, err := d.CanProvide(t.Context(), rootA(d), &client.CanProvideRequest{ImageRef: ref, Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS})
-	if err != nil {
-		t.Fatalf("CanProvide(%s): %v", ref, err)
-	}
-	return ok
-}
 
 func TestDriverRemembersDeclines(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -45,73 +35,35 @@ func TestDriverRemembersDeclines(t *testing.T) {
 		const ref = "example.com/plain:v1"
 		prepares := snap.calls
 
-		if !canProvide(t, d, ref) {
-			t.Fatal("CanProvide = false before any decline")
-		}
 		if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: ref, HolderID: "a", AuthKey: testAuthKey}); !errors.Is(err, client.ErrNotSupported) {
 			t.Fatalf("PrepareImage = %v, want ErrNotSupported", err)
 		}
 		n := prepares()
 
-		if canProvide(t, d, ref) {
-			t.Error("CanProvide = true for a declined image")
-		}
 		if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: ref, HolderID: "a", AuthKey: testAuthKey}); !errors.Is(err, client.ErrNotSupported) {
 			t.Errorf("PrepareImage = %v, want ErrNotSupported", err)
 		}
 		if got := prepares(); got != n {
 			t.Errorf("snapshotter got %d more Prepare calls for a declined image, want 0", got-n)
 		}
-		if !canProvide(t, d, "example.com/other:v1") {
-			t.Error("CanProvide = false for an image that was not declined")
-		}
 
 		time.Sleep(2 * time.Minute)
-		if !canProvide(t, d, ref) {
-			t.Error("CanProvide = false after the decline TTL")
+		snap.declinePrep = false
+		if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: ref, HolderID: "b", AuthKey: testAuthKey}); err != nil {
+			t.Errorf("PrepareImage after decline TTL: %v", err)
 		}
 	})
 }
 
-func TestDriverCanProvideChecksHealth(t *testing.T) {
-	var healthy atomic.Bool
-	d, _ := newTestDriver(t, WithProbeHook(func(context.Context) error {
-		if !healthy.Load() {
-			return errors.New("proxy down")
-		}
-		return nil
-	}))
-	const ref = "example.com/app:v1"
-
-	if canProvide(t, d, ref) {
-		t.Error("CanProvide = true while the provider is unhealthy")
-	}
-	healthy.Store(true)
-	if !canProvide(t, d, ref) {
-		t.Fatal("CanProvide = false while the provider is healthy")
-	}
-	if ok, err := d.CanProvide(t.Context(), "/not/served", &client.CanProvideRequest{ImageRef: ref, Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS}); err != nil || ok {
-		t.Errorf("CanProvide under a mount root the driver does not serve = %v, %v; want false", ok, err)
-	}
-	if ok, err := d.CanProvide(t.Context(), rootA(d), &client.CanProvideRequest{ImageRef: ref, Form: imageprovider.ImageForm(99)}); err != nil || ok {
-		t.Errorf("CanProvide for an unsupported form = %v, %v; want false", ok, err)
-	}
-	prepare(t, d, ref, "a")
-	healthy.Store(false)
-	if !canProvide(t, d, ref) {
-		t.Error("CanProvide = false for a mounted image")
-	}
-}
-
 // Multiple WithProbeHook options compose in order, and a driver with no probe
-// hooks succeeds immediately in CanProvide and waitReady.
+// hooks succeeds immediately in probe and waitReady.
 func TestDriverProbeHooksAdditiveAndNoOpWhenEmpty(t *testing.T) {
 	dEmpty, _ := newTestDriver(t, WithStartupTimeout(time.Minute))
 	if err := dEmpty.waitReady(t.Context()); err != nil {
 		t.Fatalf("waitReady with no probe hooks = %v, want nil", err)
 	}
-	if !canProvide(t, dEmpty, "example.com/app:v1") {
-		t.Error("CanProvide with no probe hooks = false, want true")
+	if err := dEmpty.probe(t.Context()); err != nil {
+		t.Errorf("probe with no probe hooks = %v, want nil", err)
 	}
 
 	var order []string
@@ -128,16 +80,16 @@ func TestDriverProbeHooksAdditiveAndNoOpWhenEmpty(t *testing.T) {
 			return nil
 		}),
 	)
-	if canProvide(t, d, "example.com/app:v1") {
-		t.Error("CanProvide = true while second probe hook fails")
+	if err := d.probe(t.Context()); err == nil {
+		t.Error("probe = nil while second probe hook fails, want error")
 	}
 	if !slices.Equal(order, []string{"first", "second"}) {
 		t.Errorf("probe hook order = %v, want [first second]", order)
 	}
 	order = nil
 	failSecond.Store(false)
-	if !canProvide(t, d, "example.com/app:v1") {
-		t.Error("CanProvide = false after both probe hooks pass")
+	if err := d.probe(t.Context()); err != nil {
+		t.Errorf("probe after both hooks pass = %v, want nil", err)
 	}
 	if !slices.Equal(order, []string{"first", "second"}) {
 		t.Errorf("probe hook order = %v, want [first second]", order)
@@ -224,9 +176,6 @@ func TestDriverCredentialsNotSupportedDoesNotPoisonDeclineCache(t *testing.T) {
 	setCreds(t, d, rootA(d), "bad-key", &client.AuthConfig{Username: "u", Password: "bad-format"}, 1)
 	if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: ref, HolderID: "a", AuthKey: "bad-key"}); !errors.Is(err, client.ErrNotSupported) {
 		t.Fatalf("PrepareImage with bad-key = %v, want ErrNotSupported", err)
-	}
-	if !canProvide(t, d, ref) {
-		t.Error("CanProvide = false after ErrCredentialsNotSupported, want true")
 	}
 	if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: ref, HolderID: "b", AuthKey: testAuthKey}); err != nil {
 		t.Errorf("PrepareImage with valid key after ErrCredentialsNotSupported: %v", err)

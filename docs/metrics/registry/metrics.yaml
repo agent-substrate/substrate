@@ -1849,7 +1849,7 @@ groups:
     stability: development
     brief: >
       The time the image provider plugin on the node takes to answer for one
-      image, CanProvide, SetCredentials and PrepareImage, without a pull into
+      image, SetCredentials and PrepareImage, without a pull into
       the image cache.
     annotations:
       substrate:

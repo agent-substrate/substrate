@@ -25,6 +25,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -69,45 +70,43 @@ func NewServer(driver *Driver) *Server {
 	return &Server{driver: driver, instanceID: hex.EncodeToString(id[:])}
 }
 
-// GetPluginInfo returns the provider name, the instance ID,
-// PLUGIN_STATE_DRAINING once the driver drains, and the auth keys whose
-// holders need credentials.
-func (s *Server) GetPluginInfo(context.Context, *imageprovider.GetPluginInfoRequest) (*imageprovider.GetPluginInfoResponse, error) {
+func isCleanMountRoot(mountRoot string) bool {
+	return filepath.IsAbs(mountRoot) && filepath.Clean(mountRoot) == mountRoot && mountRoot != "/"
+}
+
+// GetPluginInfo returns the provider name, the instance ID, supported image
+// forms, PLUGIN_STATE_DRAINING once the driver drains, and (when mount_root is
+// set) mount_root-scoped auth keys needing credentials and high-water sequence.
+func (s *Server) GetPluginInfo(_ context.Context, req *imageprovider.GetPluginInfoRequest) (*imageprovider.GetPluginInfoResponse, error) {
+	mountRoot := req.GetMountRoot()
+	if mountRoot != "" {
+		if !isCleanMountRoot(mountRoot) {
+			return nil, status.Errorf(codes.InvalidArgument, "mount_root %q must be a cleaned absolute path", mountRoot)
+		}
+		if !s.driver.ServesMountRoot(mountRoot) {
+			return nil, status.Errorf(codes.FailedPrecondition, "mount root %s is not served", mountRoot)
+		}
+	}
 	state := imageprovider.PluginState_PLUGIN_STATE_SERVING
 	if s.driver.Draining() {
 		state = imageprovider.PluginState_PLUGIN_STATE_DRAINING
 	}
-	return &imageprovider.GetPluginInfoResponse{
-		ProviderName:               s.driver.Name(),
-		State:                      state,
-		InstanceId:                 s.instanceID,
-		AuthKeysNeedingCredentials: s.driver.AuthKeysNeedingCredentials(),
-	}, nil
-}
-
-// CanProvide reports whether the driver serves the image as a rootfs under
-// the mount root. It returns InvalidArgument for a request without a mount
-// root or form.
-func (s *Server) CanProvide(ctx context.Context, req *imageprovider.CanProvideRequest) (*imageprovider.CanProvideResponse, error) {
-	if req.GetMountRoot() == "" || req.GetForm() == imageprovider.ImageForm_IMAGE_FORM_UNSPECIFIED {
-		return nil, status.Error(codes.InvalidArgument, "mount_root and form are required")
+	resp := &imageprovider.GetPluginInfoResponse{
+		ProviderName:   s.driver.Name(),
+		State:          state,
+		InstanceId:     s.instanceID,
+		SupportedForms: []imageprovider.ImageForm{imageprovider.ImageForm_IMAGE_FORM_ROOTFS},
 	}
-	if req.GetForm() != imageprovider.ImageForm_IMAGE_FORM_ROOTFS {
-		return &imageprovider.CanProvideResponse{}, nil
+	if mountRoot != "" {
+		resp.AuthKeysNeedingCredentials = s.driver.AuthKeysNeedingCredentialsFor(mountRoot)
+		resp.MaxSequence = s.driver.MaxSequence(mountRoot)
 	}
-	ok, err := s.driver.CanProvide(ctx, req.GetMountRoot(), &client.CanProvideRequest{
-		ImageRef: req.GetImageRef(),
-		Form:     req.GetForm(),
-	})
-	if err != nil {
-		return nil, internalError(err)
-	}
-	return &imageprovider.CanProvideResponse{CanProvide: ok}, nil
+	return resp, nil
 }
 
 // PrepareImage prepares the image and adds the holder on it. It returns
-// InvalidArgument for a request without an image, holder, mount root, form
-// or positive sequence, FailedPrecondition when the driver declines the
+// InvalidArgument for a request without an image, holder, cleaned mount root,
+// form or positive sequence, FailedPrecondition when the driver declines the
 // image or does not serve the mount root or form, FailedPrecondition with an
 // ErrorInfo when the driver holds no credentials for the auth key or the
 // registry rejects them, and AlreadyExists when the holder exists for
@@ -115,6 +114,9 @@ func (s *Server) CanProvide(ctx context.Context, req *imageprovider.CanProvideRe
 func (s *Server) PrepareImage(ctx context.Context, req *imageprovider.PrepareImageRequest) (*imageprovider.PrepareImageResponse, error) {
 	if req.GetImageRef() == "" || req.GetHolderId() == "" || req.GetMountRoot() == "" {
 		return nil, status.Error(codes.InvalidArgument, "image_ref, holder_id and mount_root are required")
+	}
+	if !isCleanMountRoot(req.GetMountRoot()) {
+		return nil, status.Errorf(codes.InvalidArgument, "mount_root %q must be a cleaned absolute path", req.GetMountRoot())
 	}
 	if req.GetSequence() <= 0 {
 		return nil, status.Error(codes.InvalidArgument, "sequence must be positive")
@@ -155,19 +157,23 @@ func (s *Server) PrepareImage(ctx context.Context, req *imageprovider.PrepareIma
 		ImageDigest:  res.ImageDigest,
 		ConfigJson:   cfg,
 		ProviderName: res.ProviderName,
-		Image: &imageprovider.PrepareImageResponse_Rootfs{
-			Rootfs: &imageprovider.Rootfs{Dir: res.Rootfs.Dir},
-		},
-		AuthRefresh: res.AuthRefresh,
+		Rootfs:       &imageprovider.Rootfs{Dir: res.Rootfs.Dir},
+		AuthRefresh:  res.AuthRefresh,
 	}, nil
 }
 
 // ReleaseImage releases a holder. It returns InvalidArgument for a request
-// without a holder or mount root. Removing a holder the driver does not have
-// succeeds.
+// without a holder or cleaned mount root. Removing a holder the driver does
+// not have succeeds.
 func (s *Server) ReleaseImage(ctx context.Context, req *imageprovider.ReleaseImageRequest) (*imageprovider.ReleaseImageResponse, error) {
 	if req.GetHolderId() == "" || req.GetMountRoot() == "" {
 		return nil, status.Error(codes.InvalidArgument, "holder_id and mount_root are required")
+	}
+	if !isCleanMountRoot(req.GetMountRoot()) {
+		return nil, status.Errorf(codes.InvalidArgument, "mount_root %q must be a cleaned absolute path", req.GetMountRoot())
+	}
+	if !s.driver.ServesMountRoot(req.GetMountRoot()) {
+		return nil, status.Errorf(codes.FailedPrecondition, "mount root %s is not served", req.GetMountRoot())
 	}
 	if err := s.driver.ReleaseImage(ctx, req.GetMountRoot(), &client.ReleaseRequest{HolderID: req.GetHolderId()}); err != nil {
 		return nil, internalError(err)
@@ -176,13 +182,16 @@ func (s *Server) ReleaseImage(ctx context.Context, req *imageprovider.ReleaseIma
 }
 
 // ReconcileImages replaces the driver's holders under the mount root with the
-// active holders. It returns InvalidArgument for a request without a mount
-// root or positive snapshot sequence, or with an empty holder ID,
+// active holders. It returns InvalidArgument for a request without a cleaned
+// mount root or positive snapshot sequence, or with an empty holder ID,
 // FailedPrecondition for a mount root the driver does not serve, and
 // Unavailable when the driver cannot check the holders now.
 func (s *Server) ReconcileImages(ctx context.Context, req *imageprovider.ReconcileImagesRequest) (*imageprovider.ReconcileImagesResponse, error) {
 	if req.GetMountRoot() == "" {
 		return nil, status.Error(codes.InvalidArgument, "mount_root is required")
+	}
+	if !isCleanMountRoot(req.GetMountRoot()) {
+		return nil, status.Errorf(codes.InvalidArgument, "mount_root %q must be a cleaned absolute path", req.GetMountRoot())
 	}
 	if req.GetSnapshotSequence() <= 0 {
 		return nil, status.Error(codes.InvalidArgument, "snapshot_sequence must be positive")
@@ -201,7 +210,9 @@ func (s *Server) ReconcileImages(ctx context.Context, req *imageprovider.Reconci
 	if err != nil {
 		return nil, internalError(err)
 	}
-	out := &imageprovider.ReconcileImagesResponse{}
+	out := &imageprovider.ReconcileImagesResponse{
+		MaxSequence: res.MaxSequence,
+	}
 	for _, h := range res.LostHolders {
 		out.LostHolders = append(out.LostHolders, &imageprovider.LostHolder{HolderId: h.HolderID, Message: h.Message})
 	}
@@ -209,13 +220,16 @@ func (s *Server) ReconcileImages(ctx context.Context, req *imageprovider.Reconci
 }
 
 // SetCredentials creates or replaces the credentials of an auth key. It
-// returns InvalidArgument for a request without a mount root, auth key,
-// credentials or positive generation, FailedPrecondition for a mount root
+// returns InvalidArgument for a request without a cleaned mount root, auth
+// key, credentials or positive generation, FailedPrecondition for a mount root
 // the driver does not serve, and Unavailable when the driver stored the
 // credentials but could not give them to its provider.
 func (s *Server) SetCredentials(ctx context.Context, req *imageprovider.SetCredentialsRequest) (*imageprovider.SetCredentialsResponse, error) {
 	if req.GetMountRoot() == "" || req.GetAuthKey() == "" {
 		return nil, status.Error(codes.InvalidArgument, "mount_root and auth_key are required")
+	}
+	if !isCleanMountRoot(req.GetMountRoot()) {
+		return nil, status.Errorf(codes.InvalidArgument, "mount_root %q must be a cleaned absolute path", req.GetMountRoot())
 	}
 	auth := authConfig(req.GetAuth())
 	if auth.Empty() {
@@ -505,12 +519,15 @@ func ProbeUnixSocket(ctx context.Context, listenSocket, mountRoot string) error 
 	defer func() { _ = c.Close() }()
 	ctx, cancel := context.WithTimeout(ctx, 2*DefaultProbeTimeout)
 	defer cancel()
-	ok, err := c.CanProvide(ctx, &client.CanProvideRequest{Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS})
+	info, err := c.Info(ctx)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return fmt.Errorf("plugin on %s cannot serve images under %s", sockPath, mountRoot)
+	if info.State == imageprovider.PluginState_PLUGIN_STATE_UNSPECIFIED && info.ProviderName == "" && info.InstanceID == "" {
+		return fmt.Errorf("plugin on %s: %w", sockPath, client.ErrNoPlugin)
+	}
+	if info.State != imageprovider.PluginState_PLUGIN_STATE_SERVING || !slices.Contains(info.SupportedForms, imageprovider.ImageForm_IMAGE_FORM_ROOTFS) {
+		return fmt.Errorf("plugin on %s cannot serve images under %s (state=%v)", sockPath, mountRoot, info.State)
 	}
 	return nil
 }

@@ -499,6 +499,7 @@ func (d *Driver) ReconcileImages(ctx context.Context, mountRoot string, holderID
 			}
 		}
 	}
+	res.MaxSequence = d.maxSequenceLocked(mountRoot)
 	slog.InfoContext(ctx, "Reconciled image holders",
 		slog.String("provider", d.name),
 		slog.String("mountRoot", mountRoot),

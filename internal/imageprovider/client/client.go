@@ -186,17 +186,6 @@ func normalizeAuthRefresh(v imageprovider.AuthRefresh) imageprovider.AuthRefresh
 	return v
 }
 
-// CanProvideRequest holds the parameters for CanProvide.
-type CanProvideRequest struct {
-	// ImageRef is the OCI image reference. An empty ImageRef probes whether
-	// the plugin is healthy and serves Form under the client's mount root,
-	// for example in a readiness check.
-	ImageRef string
-
-	// Form is the requested image form. It must not be IMAGE_FORM_UNSPECIFIED.
-	Form imageprovider.ImageForm
-}
-
 // PrepareRequest holds the parameters for PrepareImage.
 type PrepareRequest struct {
 	// ImageRef is the OCI image reference. It must not be empty.
@@ -298,6 +287,10 @@ type ReconcileResult struct {
 	// LostHolders are the active holders the plugin lost for good. The
 	// caller stops the workloads they belong to.
 	LostHolders []LostHolder
+
+	// MaxSequence is the highest PrepareImageRequest.sequence the plugin holds
+	// under the client's mount root after reconciliation.
+	MaxSequence int64
 }
 
 // PluginInfo is the plugin's GetPluginInfo answer.
@@ -316,6 +309,13 @@ type PluginInfo struct {
 	// root whose holders need credentials now. The caller calls
 	// SetCredentials on each.
 	AuthKeysNeedingCredentials []string
+
+	// SupportedForms lists the ImageForm values the plugin can serve.
+	SupportedForms []imageprovider.ImageForm
+
+	// MaxSequence is the highest PrepareImageRequest.sequence the plugin holds
+	// under the client's mount root.
+	MaxSequence int64
 }
 
 // AuthKey returns the default auth key of imageRef: its repository, for
@@ -331,7 +331,6 @@ func AuthKey(imageRef string) (string, error) {
 // Client talks to an image provider plugin.
 type Client interface {
 	Name() string
-	CanProvide(ctx context.Context, req *CanProvideRequest) (bool, error)
 	Info(ctx context.Context) (*PluginInfo, error)
 	PrepareImage(ctx context.Context, req *PrepareRequest) (*PrepareResult, error)
 	ReleaseImage(ctx context.Context, req *ReleaseRequest) error
@@ -442,6 +441,19 @@ func (c *GRPCClient) Sequence() int64 {
 	return now
 }
 
+// advanceSequence raises the local sequence floor to at least seq so a
+// backward wall-clock jump across caller restarts cannot pin leaked holders.
+func (c *GRPCClient) advanceSequence(seq int64) {
+	if seq <= 0 {
+		return
+	}
+	c.seqMu.Lock()
+	if seq > c.lastSeq {
+		c.lastSeq = seq
+	}
+	c.seqMu.Unlock()
+}
+
 // registryAuth converts a to its wire form.
 func registryAuth(a *AuthConfig) *imageprovider.RegistryAuth {
 	return &imageprovider.RegistryAuth{
@@ -537,38 +549,6 @@ func supportedPrepareForm(form imageprovider.ImageForm) bool {
 	return form == imageprovider.ImageForm_IMAGE_FORM_ROOTFS
 }
 
-// CanProvide reports whether the plugin serves the image in req.Form. An empty
-// req.ImageRef probes whether the plugin is healthy and serves req.Form under
-// the client's mount root (for example, in a readiness check). It returns
-// ErrNoPlugin when the plugin socket does not exist (fs.ErrNotExist), so
-// callers notice when a plugin is installed or removed; stat errors (such as
-// permission denied) and stale sockets refusing connections are returned as
-// errors. A draining plugin returns false.
-func (c *GRPCClient) CanProvide(ctx context.Context, req *CanProvideRequest) (bool, error) {
-	if req == nil {
-		return false, status.Error(codes.InvalidArgument, "can provide request cannot be nil")
-	}
-	if req.Form == imageprovider.ImageForm_IMAGE_FORM_UNSPECIFIED {
-		return false, status.Error(codes.InvalidArgument, "can provide request needs a Form")
-	}
-	ok, _, err := c.checkSocket()
-	if err != nil {
-		return false, err
-	}
-	if !ok {
-		return false, ErrNoPlugin
-	}
-	res, err := c.client.CanProvide(ctx, &imageprovider.CanProvideRequest{
-		ImageRef:  req.ImageRef,
-		Form:      req.Form,
-		MountRoot: c.mountRoot,
-	})
-	if err != nil {
-		return false, fmt.Errorf("calling CanProvide on image provider: %w", err)
-	}
-	return res.GetCanProvide(), nil
-}
-
 // Info returns the plugin's GetPluginInfo answer, the plugin's heartbeat. It
 // returns a zero PluginInfo, with PLUGIN_STATE_UNSPECIFIED, when the plugin
 // socket does not exist (fs.ErrNotExist); stat errors (such as permission
@@ -583,15 +563,20 @@ func (c *GRPCClient) Info(ctx context.Context) (*PluginInfo, error) {
 	if !ok {
 		return &PluginInfo{}, nil
 	}
-	res, err := c.client.GetPluginInfo(ctx, &imageprovider.GetPluginInfoRequest{})
+	res, err := c.client.GetPluginInfo(ctx, &imageprovider.GetPluginInfoRequest{
+		MountRoot: c.mountRoot,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("calling GetPluginInfo on image provider: %w", err)
 	}
 	c.setName(gen, res.GetProviderName())
+	c.advanceSequence(res.GetMaxSequence())
 	info := &PluginInfo{
-		ProviderName: res.GetProviderName(),
-		State:        res.GetState(),
-		InstanceID:   res.GetInstanceId(),
+		ProviderName:   res.GetProviderName(),
+		State:          res.GetState(),
+		InstanceID:     res.GetInstanceId(),
+		SupportedForms: res.GetSupportedForms(),
+		MaxSequence:    res.GetMaxSequence(),
 	}
 	seen := make(map[string]struct{})
 	for _, k := range res.GetAuthKeysNeedingCredentials() {
@@ -644,7 +629,13 @@ func (c *GRPCClient) PrepareImage(ctx context.Context, req *PrepareRequest) (*Pr
 	if seq == 0 {
 		seq = c.Sequence()
 	}
-	_, gen, _ := c.checkSocket()
+	ok, gen, err := c.checkSocket()
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrNoPlugin
+	}
 	res, err := c.client.PrepareImage(ctx, &imageprovider.PrepareImageRequest{
 		ImageRef:  req.ImageRef,
 		Form:      req.Form,
@@ -730,7 +721,7 @@ func (c *GRPCClient) prepareResult(imageRef string, form imageprovider.ImageForm
 	case imageprovider.ImageForm_IMAGE_FORM_ROOTFS:
 		rootfs := res.GetRootfs()
 		if rootfs == nil {
-			return nil, fmt.Errorf("image provider returned %T for %s, want a rootfs", res.GetImage(), imageRef)
+			return nil, fmt.Errorf("image provider returned no rootfs for %s", imageRef)
 		}
 		dir := filepath.Clean(rootfs.GetDir())
 		if !isUnder(c.mountRoot, dir) {
@@ -786,7 +777,10 @@ func (c *GRPCClient) ReconcileImages(ctx context.Context, holderIDs []string, sn
 	if err != nil {
 		return nil, fmt.Errorf("calling ReconcileImages on image provider: %w", err)
 	}
-	out := &ReconcileResult{}
+	c.advanceSequence(res.GetMaxSequence())
+	out := &ReconcileResult{
+		MaxSequence: res.GetMaxSequence(),
+	}
 	for _, h := range res.GetLostHolders() {
 		out.LostHolders = append(out.LostHolders, LostHolder{HolderID: h.GetHolderId(), Message: h.GetMessage()})
 	}
@@ -812,6 +806,13 @@ func (c *GRPCClient) SetCredentials(ctx context.Context, req *SetCredentialsRequ
 	if gen < 0 {
 		return nil, status.Errorf(codes.InvalidArgument, "credential generation %d must not be negative", gen)
 	}
+	ok, _, err := c.checkSocket()
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrNoPlugin
+	}
 	auth := req.AuthConfig
 	if auth == nil {
 		if req.ImageRef == "" {
@@ -828,7 +829,6 @@ func (c *GRPCClient) SetCredentials(ctx context.Context, req *SetCredentialsRequ
 	if gen == 0 {
 		gen = c.Sequence()
 	}
-	_, _, _ = c.checkSocket()
 	res, err := c.client.SetCredentials(ctx, &imageprovider.SetCredentialsRequest{
 		MountRoot:  c.mountRoot,
 		AuthKey:    req.AuthKey,

@@ -303,13 +303,13 @@ func (nd *nydusDriver) resolveImage(ctx context.Context, refStr string, keychain
 	if err != nil {
 		return "", nil, nil, nil, fmt.Errorf("parsing reference %q: %w", refStr, err)
 	}
-	img, err := remote.Image(ref, plugin.RemoteOptions(ctx, keychain, authConfig)...)
+	desc, err := remote.Get(ref, plugin.RemoteOptions(ctx, keychain, authConfig)...)
 	if err != nil {
 		return "", nil, nil, nil, fmt.Errorf("fetching image: %w", err)
 	}
-	digest, err := img.Digest()
+	img, err := desc.Image()
 	if err != nil {
-		return "", nil, nil, nil, fmt.Errorf("reading image digest: %w", err)
+		return "", nil, nil, nil, fmt.Errorf("resolving host-platform image: %w", err)
 	}
 	cfg, err := img.ConfigFile()
 	if err != nil {
@@ -319,7 +319,7 @@ func (nd *nydusDriver) resolveImage(ctx context.Context, refStr string, keychain
 	if err != nil {
 		return "", nil, nil, nil, fmt.Errorf("reading image manifest: %w", err)
 	}
-	nd.cacheAnnotations(digest.String(), manifestAnnotations(manifest))
+	nd.cacheAnnotations(desc.Digest.String(), manifestAnnotations(manifest))
 	layerDigests := make([]string, len(manifest.Layers))
 	for i, l := range manifest.Layers {
 		layerDigests[i] = l.Digest.String()
@@ -328,7 +328,7 @@ func (nd *nydusDriver) resolveImage(ctx context.Context, refStr string, keychain
 	for i, diff := range cfg.RootFS.DiffIDs {
 		diffIDs[i] = diff.String()
 	}
-	return digest.String(), &cfg.Config, diffIDs, layerDigests, nil
+	return desc.Digest.String(), &cfg.Config, diffIDs, layerDigests, nil
 }
 
 // onAuthRefresh writes fresh registry credentials for containerd-nydus-grpc.

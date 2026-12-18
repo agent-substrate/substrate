@@ -23,7 +23,6 @@ package imageprovider
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
-	anypb "google.golang.org/protobuf/types/known/anypb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -100,16 +99,17 @@ func (ErrorReason) EnumDescriptor() ([]byte, []int) {
 
 // ImageForm is the form in which the plugin returns an image.
 //
-// New forms extend the API. Each new form adds an ImageForm value and a
-// matching arm in PrepareImageResponse.image, for example IMAGE_FORM_BLK
-// for a block device that a microVM attaches. A plugin that does not
-// support a form returns can_provide = false from CanProvide, and
-// codes.FailedPrecondition from PrepareImage.
+// New forms extend the API additively. Each distinct attachment mode adds its
+// own ImageForm value and a matching sibling field in PrepareImageResponse
+// (for example, a dedicated flat-extent EROFS VMDK form for microVMs rather
+// than overloading one generic block form). A plugin advertises the forms it
+// supports in GetPluginInfoResponse.supported_forms and returns
+// FAILED_PRECONDITION from PrepareImage for unsupported forms.
 type ImageForm int32
 
 const (
 	// IMAGE_FORM_UNSPECIFIED is invalid. Requests that carry it fail with
-	// codes.InvalidArgument.
+	// INVALID_ARGUMENT.
 	ImageForm_IMAGE_FORM_UNSPECIFIED ImageForm = 0
 	// IMAGE_FORM_ROOTFS returns the image as one read-only root filesystem
 	// directory on the host, with all layers applied.
@@ -161,13 +161,13 @@ func (ImageForm) EnumDescriptor() ([]byte, []int) {
 type PluginState int32
 
 const (
+	// PLUGIN_STATE_UNSPECIFIED means the state was not set.
 	PluginState_PLUGIN_STATE_UNSPECIFIED PluginState = 0
 	// PLUGIN_STATE_SERVING means the plugin serves PrepareImage normally.
 	PluginState_PLUGIN_STATE_SERVING PluginState = 1
 	// PLUGIN_STATE_DRAINING means the plugin is shutting down, for example
-	// after SIGTERM during a RollingUpdate. It declines CanProvide and
-	// PrepareImage, and its holders' workloads should cycle so it can
-	// unmount.
+	// after SIGTERM during a RollingUpdate. It declines PrepareImage, and its
+	// holders' workloads should cycle so it can unmount.
 	PluginState_PLUGIN_STATE_DRAINING PluginState = 2
 )
 
@@ -272,14 +272,33 @@ func (AuthRefresh) EnumDescriptor() ([]byte, []int) {
 
 // RegistryAuth carries resolved registry credentials, for example from a
 // kubelet credential provider or imagePullSecrets, for one auth_key.
+//
+// Credential precedence follows Docker/OCI AuthConfig: username and password
+// take precedence when set; otherwise auth is decoded as base64
+// "username:password". identity_token and registry_token carry OAuth2 refresh
+// and pre-issued bearer tokens respectively.
+//
+// A RegistryAuth is considered empty if the message is unset or all five
+// credential fields (username, password, auth, identity_token, registry_token)
+// are empty, regardless of server_address.
 type RegistryAuth struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Username      string                 `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
-	Password      string                 `protobuf:"bytes,2,opt,name=password,proto3" json:"password,omitempty"`
-	Auth          string                 `protobuf:"bytes,3,opt,name=auth,proto3" json:"auth,omitempty"`
-	ServerAddress string                 `protobuf:"bytes,4,opt,name=server_address,json=serverAddress,proto3" json:"server_address,omitempty"`
-	IdentityToken string                 `protobuf:"bytes,5,opt,name=identity_token,json=identityToken,proto3" json:"identity_token,omitempty"`
-	RegistryToken string                 `protobuf:"bytes,6,opt,name=registry_token,json=registryToken,proto3" json:"registry_token,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// username is the registry basic-auth username.
+	Username string `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
+	// password is the registry basic-auth password.
+	Password string `protobuf:"bytes,2,opt,name=password,proto3" json:"password,omitempty"`
+	// auth is the base64-encoded "username:password" string, used when username
+	// and password are not set directly.
+	Auth string `protobuf:"bytes,3,opt,name=auth,proto3" json:"auth,omitempty"`
+	// server_address is an optional, informational registry host or URL (for
+	// example "us-central1-docker.pkg.dev"). Plugins do not require it or
+	// validate it against PrepareImageRequest.image_ref.
+	ServerAddress string `protobuf:"bytes,4,opt,name=server_address,json=serverAddress,proto3" json:"server_address,omitempty"`
+	// identity_token is an OAuth2 refresh or identity token used to obtain a
+	// registry bearer token.
+	IdentityToken string `protobuf:"bytes,5,opt,name=identity_token,json=identityToken,proto3" json:"identity_token,omitempty"`
+	// registry_token is a pre-issued bearer token sent directly to the registry.
+	RegistryToken string `protobuf:"bytes,6,opt,name=registry_token,json=registryToken,proto3" json:"registry_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -356,10 +375,16 @@ func (x *RegistryAuth) GetRegistryToken() string {
 	return ""
 }
 
+// GetPluginInfoRequest asks the plugin for its identity, lifecycle state,
+// supported forms, and optional mount_root-scoped status.
 type GetPluginInfoRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// extensions is for customized forks only. See the service comment.
-	Extensions    []*anypb.Any `protobuf:"bytes,1,rep,name=extensions,proto3" json:"extensions,omitempty"`
+	// mount_root optionally scopes auth_keys_needing_credentials and
+	// max_sequence in the response to this caller's mount root. When empty (for
+	// example during a readiness probe), those mount_root-scoped fields are
+	// omitted. When non-empty, it must be a cleaned absolute path served by the
+	// plugin.
+	MountRoot     string `protobuf:"bytes,1,opt,name=mount_root,json=mountRoot,proto3" json:"mount_root,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -394,13 +419,15 @@ func (*GetPluginInfoRequest) Descriptor() ([]byte, []int) {
 	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{1}
 }
 
-func (x *GetPluginInfoRequest) GetExtensions() []*anypb.Any {
+func (x *GetPluginInfoRequest) GetMountRoot() string {
 	if x != nil {
-		return x.Extensions
+		return x.MountRoot
 	}
-	return nil
+	return ""
 }
 
+// GetPluginInfoResponse reports plugin identity, lifecycle state, supported
+// forms, and optional mount_root-scoped state.
 type GetPluginInfoResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// provider_name identifies the image provider, for example "riptide" or
@@ -411,15 +438,19 @@ type GetPluginInfoResponse struct {
 	// instance_id changes every time the plugin starts, including upgrades. A
 	// caller that sees a new instance_id calls ReconcileImages.
 	InstanceId string `protobuf:"bytes,3,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
-	// auth_keys_needing_credentials are the auth_keys across all mount roots
-	// whose holders need credentials now, for example because the plugin
-	// restarted or the registry rejected the credentials it holds. Because
-	// GetPluginInfoRequest has no mount_root, this lists every client's
-	// entries; each caller calls SetCredentials only on entries matching its
-	// own mount_root.
+	// auth_keys_needing_credentials are the auth_keys under the requested
+	// mount_root whose holders need credentials now, for example because the
+	// plugin restarted or the registry rejected the credentials it holds.
+	// Omitted when GetPluginInfoRequest.mount_root is empty.
 	AuthKeysNeedingCredentials []*AuthKeyRef `protobuf:"bytes,4,rep,name=auth_keys_needing_credentials,json=authKeysNeedingCredentials,proto3" json:"auth_keys_needing_credentials,omitempty"`
-	// extensions is for customized forks only. See the service comment.
-	Extensions    []*anypb.Any `protobuf:"bytes,5,rep,name=extensions,proto3" json:"extensions,omitempty"`
+	// supported_forms lists the ImageForm values the plugin can serve.
+	SupportedForms []ImageForm `protobuf:"varint,5,rep,packed,name=supported_forms,json=supportedForms,proto3,enum=substrate.imageprovider.v1preview.ImageForm" json:"supported_forms,omitempty"`
+	// max_sequence is the highest PrepareImageRequest.sequence the plugin holds
+	// for the requested mount_root (0 when none exist or when mount_root is
+	// empty). Callers advance their local sequence counter above max_sequence so
+	// a backward wall-clock step across a caller restart cannot pin leaked
+	// holders during ReconcileImages.
+	MaxSequence   int64 `protobuf:"varint,6,opt,name=max_sequence,json=maxSequence,proto3" json:"max_sequence,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -482,20 +513,27 @@ func (x *GetPluginInfoResponse) GetAuthKeysNeedingCredentials() []*AuthKeyRef {
 	return nil
 }
 
-func (x *GetPluginInfoResponse) GetExtensions() []*anypb.Any {
+func (x *GetPluginInfoResponse) GetSupportedForms() []ImageForm {
 	if x != nil {
-		return x.Extensions
+		return x.SupportedForms
 	}
 	return nil
 }
 
+func (x *GetPluginInfoResponse) GetMaxSequence() int64 {
+	if x != nil {
+		return x.MaxSequence
+	}
+	return 0
+}
+
 // AuthKeyRef identifies an auth_key under a mount_root.
 type AuthKeyRef struct {
-	state     protoimpl.MessageState `protogen:"open.v1"`
-	MountRoot string                 `protobuf:"bytes,1,opt,name=mount_root,json=mountRoot,proto3" json:"mount_root,omitempty"`
-	AuthKey   string                 `protobuf:"bytes,2,opt,name=auth_key,json=authKey,proto3" json:"auth_key,omitempty"`
-	// extensions is for customized forks only. See the service comment.
-	Extensions    []*anypb.Any `protobuf:"bytes,3,rep,name=extensions,proto3" json:"extensions,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// mount_root is the mount root that scopes auth_key.
+	MountRoot string `protobuf:"bytes,1,opt,name=mount_root,json=mountRoot,proto3" json:"mount_root,omitempty"`
+	// auth_key is the caller-chosen credential key needing SetCredentials.
+	AuthKey       string `protobuf:"bytes,2,opt,name=auth_key,json=authKey,proto3" json:"auth_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -544,147 +582,16 @@ func (x *AuthKeyRef) GetAuthKey() string {
 	return ""
 }
 
-func (x *AuthKeyRef) GetExtensions() []*anypb.Any {
-	if x != nil {
-		return x.Extensions
-	}
-	return nil
-}
-
-// CanProvideRequest carries no registry credentials.
-type CanProvideRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// image_ref is an OCI image reference, tagged or digest-pinned.
-	ImageRef string `protobuf:"bytes,1,opt,name=image_ref,json=imageRef,proto3" json:"image_ref,omitempty"`
-	// form is the image form the caller needs. A plugin that cannot
-	// produce it returns can_provide = false.
-	Form ImageForm `protobuf:"varint,2,opt,name=form,proto3,enum=substrate.imageprovider.v1preview.ImageForm" json:"form,omitempty"`
-	// mount_root is the caller's mount root. See PrepareImageRequest. A plugin
-	// that does not serve it returns can_provide = false. It must not be
-	// empty.
-	MountRoot string `protobuf:"bytes,3,opt,name=mount_root,json=mountRoot,proto3" json:"mount_root,omitempty"`
-	// extensions is for customized forks only. See the service comment.
-	Extensions    []*anypb.Any `protobuf:"bytes,4,rep,name=extensions,proto3" json:"extensions,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CanProvideRequest) Reset() {
-	*x = CanProvideRequest{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[4]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CanProvideRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CanProvideRequest) ProtoMessage() {}
-
-func (x *CanProvideRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[4]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CanProvideRequest.ProtoReflect.Descriptor instead.
-func (*CanProvideRequest) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{4}
-}
-
-func (x *CanProvideRequest) GetImageRef() string {
-	if x != nil {
-		return x.ImageRef
-	}
-	return ""
-}
-
-func (x *CanProvideRequest) GetForm() ImageForm {
-	if x != nil {
-		return x.Form
-	}
-	return ImageForm_IMAGE_FORM_UNSPECIFIED
-}
-
-func (x *CanProvideRequest) GetMountRoot() string {
-	if x != nil {
-		return x.MountRoot
-	}
-	return ""
-}
-
-func (x *CanProvideRequest) GetExtensions() []*anypb.Any {
-	if x != nil {
-		return x.Extensions
-	}
-	return nil
-}
-
-type CanProvideResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// can_provide reports whether the plugin can serve this image.
-	CanProvide bool `protobuf:"varint,1,opt,name=can_provide,json=canProvide,proto3" json:"can_provide,omitempty"`
-	// extensions is for customized forks only. See the service comment.
-	Extensions    []*anypb.Any `protobuf:"bytes,2,rep,name=extensions,proto3" json:"extensions,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CanProvideResponse) Reset() {
-	*x = CanProvideResponse{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[5]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CanProvideResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CanProvideResponse) ProtoMessage() {}
-
-func (x *CanProvideResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[5]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CanProvideResponse.ProtoReflect.Descriptor instead.
-func (*CanProvideResponse) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{5}
-}
-
-func (x *CanProvideResponse) GetCanProvide() bool {
-	if x != nil {
-		return x.CanProvide
-	}
-	return false
-}
-
-func (x *CanProvideResponse) GetExtensions() []*anypb.Any {
-	if x != nil {
-		return x.Extensions
-	}
-	return nil
-}
-
+// PrepareImageRequest asks the plugin to prepare an OCI image in a specific
+// form and register a holder under mount_root.
 type PrepareImageRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// image_ref is an OCI image reference, tagged or digest-pinned. The plugin
-	// resolves a tagged reference to image_digest.
+	// image_ref is an OCI image reference, tagged or digest-pinned. For a
+	// digest-pinned reference, the plugin may serve a cached image after
+	// verifying access. For a tagged reference, the plugin may serve a cached
+	// resolution while the image remains cached and credentials have not
+	// rotated; callers needing immutable resolution should pass a digest-pinned
+	// reference.
 	ImageRef string `protobuf:"bytes,1,opt,name=image_ref,json=imageRef,proto3" json:"image_ref,omitempty"`
 	// form is the image form to return.
 	Form ImageForm `protobuf:"varint,2,opt,name=form,proto3,enum=substrate.imageprovider.v1preview.ImageForm" json:"form,omitempty"`
@@ -701,12 +608,12 @@ type PrepareImageRequest struct {
 	// If the plugin already has the holder for this image_ref, form and
 	// auth_key, PrepareImage returns the image again and adds no new holder,
 	// so the caller can retry it. If the holder has a different image_ref,
-	// form or auth_key, PrepareImage returns codes.AlreadyExists.
+	// form or auth_key, PrepareImage returns ALREADY_EXISTS.
 	HolderId string `protobuf:"bytes,3,opt,name=holder_id,json=holderId,proto3" json:"holder_id,omitempty"`
-	// mount_root is a host directory that the plugin owns and the caller does
-	// not write to. The plugin returns the image under it. Each client uses
-	// one fixed mount_root, which also scopes its holders and credentials. It
-	// must not be empty.
+	// mount_root is a cleaned absolute host directory path that the plugin owns
+	// and the caller does not write to. The plugin returns the image under it.
+	// Each client uses one fixed mount_root, which also scopes its holders and
+	// credentials. It must not be empty.
 	MountRoot string `protobuf:"bytes,4,opt,name=mount_root,json=mountRoot,proto3" json:"mount_root,omitempty"`
 	// auth_key names the credentials, set with SetCredentials, that the plugin
 	// uses for this holder's image. Empty means the image needs no credentials,
@@ -717,28 +624,27 @@ type PrepareImageRequest struct {
 	// access to one registry repository. auth_key stays the same for the same
 	// credentials, and carries no secret, since the plugin logs it.
 	//
-	// The first PrepareImage for each auth_key, normalized image repository, and
-	// image digest under mount_root, including an empty auth_key, resolves the
-	// image with that auth_key's credentials even if the plugin already holds
-	// the image, so the registry decides whether they grant access.
+	// The first PrepareImage for each auth_key, repository, and image digest
+	// under mount_root (including an empty auth_key), and the first
+	// PrepareImage for a new holder after SetCredentials advances generation,
+	// resolves the image with that auth_key's credentials even if the plugin
+	// already holds the image, so the registry decides whether they grant
+	// access.
 	AuthKey string `protobuf:"bytes,5,opt,name=auth_key,json=authKey,proto3" json:"auth_key,omitempty"`
 	// sequence orders this call against ReconcileImages under mount_root. See
 	// ReconcileImagesRequest.snapshot_sequence. Each sequence a caller sends
 	// must be strictly higher than any it sent before, for example
-	// max(last+1, wall-clock ns), so a backward clock step within the caller
-	// cannot reorder calls while values still advance across caller restarts. A
-	// retry uses a new sequence, and the plugin keeps the highest one per
-	// holder. It must be positive.
-	Sequence int64 `protobuf:"varint,6,opt,name=sequence,proto3" json:"sequence,omitempty"`
-	// extensions is for customized forks only. See the service comment.
-	Extensions    []*anypb.Any `protobuf:"bytes,7,rep,name=extensions,proto3" json:"extensions,omitempty"`
+	// max(last+1, wall-clock ns), and above any max_sequence reported by
+	// GetPluginInfo or ReconcileImages. A retry uses a new sequence, and the
+	// plugin keeps the highest one per holder. It must be positive.
+	Sequence      int64 `protobuf:"varint,6,opt,name=sequence,proto3" json:"sequence,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PrepareImageRequest) Reset() {
 	*x = PrepareImageRequest{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[6]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -750,7 +656,7 @@ func (x *PrepareImageRequest) String() string {
 func (*PrepareImageRequest) ProtoMessage() {}
 
 func (x *PrepareImageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[6]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -763,7 +669,7 @@ func (x *PrepareImageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareImageRequest.ProtoReflect.Descriptor instead.
 func (*PrepareImageRequest) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{6}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *PrepareImageRequest) GetImageRef() string {
@@ -808,31 +714,19 @@ func (x *PrepareImageRequest) GetSequence() int64 {
 	return 0
 }
 
-func (x *PrepareImageRequest) GetExtensions() []*anypb.Any {
-	if x != nil {
-		return x.Extensions
-	}
-	return nil
-}
-
 // Rootfs is the image's read-only root filesystem on the host, with all
 // layers applied and no whiteouts left. It stays mounted and unchanged while
 // the image has holders. The caller must not write to it.
 type Rootfs struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// dir is the host path of the root filesystem directory, under the
+	// dir is the absolute host path of the root filesystem directory, under the
 	// request's mount_root. The caller may stack an overlayfs on dir, so dir
 	// must be at most one stacking filesystem, such as overlayfs, deep.
 	//
-	// dir depends only on mount_root, normalized image repository, image_digest,
-	// and form, so two repositories sharing a digest get distinct directories
-	// and dir stays the same across plugin restarts, including upgrades such as
-	// a RollingUpdate. The normalized image repository is the canonical registry
-	// and repository path without tag or digest, with default registry and
-	// library prefixes expanded (for example "index.docker.io/library/alpine"
-	// for "alpine:latest"). A plugin keeps the same normalization across
-	// restarts and upgrades. A holder that a restarted plugin restores has its
-	// image at the same dir.
+	// For an active holder, dir stays valid and unchanged for the lifetime of
+	// the holder, including across plugin restarts and upgrades (the plugin
+	// persists dir in its own holder state). Distinct repositories sharing a
+	// digest must not alias each other's access control.
 	Dir           string `protobuf:"bytes,1,opt,name=dir,proto3" json:"dir,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -840,7 +734,7 @@ type Rootfs struct {
 
 func (x *Rootfs) Reset() {
 	*x = Rootfs{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[7]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -852,7 +746,7 @@ func (x *Rootfs) String() string {
 func (*Rootfs) ProtoMessage() {}
 
 func (x *Rootfs) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[7]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -865,7 +759,7 @@ func (x *Rootfs) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Rootfs.ProtoReflect.Descriptor instead.
 func (*Rootfs) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{7}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Rootfs) GetDir() string {
@@ -875,38 +769,41 @@ func (x *Rootfs) GetDir() string {
 	return ""
 }
 
+// PrepareImageResponse returns the resolved image metadata and prepared image
+// payload in the requested form.
 type PrepareImageResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// image_digest is the resolved OCI manifest digest ("sha256:<hex>").
+	// image_digest is the resolved top-level OCI descriptor digest
+	// ("sha256:<hex>") for image_ref: the OCI Image Index (manifest list)
+	// digest for a multi-arch image, or the image manifest digest for a
+	// single-arch image. When image_ref is digest-pinned, image_digest equals
+	// that pinned digest. Platform selection uses the host node's OS and
+	// architecture.
 	ImageDigest string `protobuf:"bytes,1,opt,name=image_digest,json=imageDigest,proto3" json:"image_digest,omitempty"`
-	// config_json is the JSON-encoded OCI v1.Config (entrypoint, cmd, env, user,
-	// working_dir) for the resolved image.
+	// config_json is the JSON-encoded inner "config" object of the OCI Image
+	// Configuration (ocispec.ImageConfig: User, ExposedPorts, Env, Entrypoint,
+	// Cmd, Volumes, WorkingDir, Labels, StopSignal) for the resolved
+	// host-platform image, not the outer OCI Image document ("architecture",
+	// "os", "rootfs", "config").
 	ConfigJson []byte `protobuf:"bytes,2,opt,name=config_json,json=configJson,proto3" json:"config_json,omitempty"`
 	// provider_name identifies the image provider, for example "riptide" or
 	// "nydus".
 	ProviderName string `protobuf:"bytes,3,opt,name=provider_name,json=providerName,proto3" json:"provider_name,omitempty"`
-	// image holds the image in the requested form. A caller rejects a
-	// response whose image does not match the form it asked for.
-	//
-	// Each ImageForm has one arm here. A new form adds a new arm, for example
-	// a block device for IMAGE_FORM_BLK.
-	//
-	// Types that are valid to be assigned to Image:
-	//
-	//	*PrepareImageResponse_Rootfs
-	Image isPrepareImageResponse_Image `protobuf_oneof:"image"`
+	// rootfs is set when the requested form is IMAGE_FORM_ROOTFS. Exactly one
+	// image payload field is set on PrepareImageResponse, matching
+	// PrepareImageRequest.form. Future ImageForm values add new sibling fields
+	// here (without protobuf oneof).
+	Rootfs *Rootfs `protobuf:"bytes,4,opt,name=rootfs,proto3" json:"rootfs,omitempty"`
 	// auth_refresh says whether the caller must keep calling SetCredentials on
 	// the holder's auth_key.
-	AuthRefresh AuthRefresh `protobuf:"varint,5,opt,name=auth_refresh,json=authRefresh,proto3,enum=substrate.imageprovider.v1preview.AuthRefresh" json:"auth_refresh,omitempty"`
-	// extensions is for customized forks only. See the service comment.
-	Extensions    []*anypb.Any `protobuf:"bytes,6,rep,name=extensions,proto3" json:"extensions,omitempty"`
+	AuthRefresh   AuthRefresh `protobuf:"varint,5,opt,name=auth_refresh,json=authRefresh,proto3,enum=substrate.imageprovider.v1preview.AuthRefresh" json:"auth_refresh,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PrepareImageResponse) Reset() {
 	*x = PrepareImageResponse{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[8]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -918,7 +815,7 @@ func (x *PrepareImageResponse) String() string {
 func (*PrepareImageResponse) ProtoMessage() {}
 
 func (x *PrepareImageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[8]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -931,7 +828,7 @@ func (x *PrepareImageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareImageResponse.ProtoReflect.Descriptor instead.
 func (*PrepareImageResponse) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{8}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *PrepareImageResponse) GetImageDigest() string {
@@ -955,18 +852,9 @@ func (x *PrepareImageResponse) GetProviderName() string {
 	return ""
 }
 
-func (x *PrepareImageResponse) GetImage() isPrepareImageResponse_Image {
-	if x != nil {
-		return x.Image
-	}
-	return nil
-}
-
 func (x *PrepareImageResponse) GetRootfs() *Rootfs {
 	if x != nil {
-		if x, ok := x.Image.(*PrepareImageResponse_Rootfs); ok {
-			return x.Rootfs
-		}
+		return x.Rootfs
 	}
 	return nil
 }
@@ -978,39 +866,20 @@ func (x *PrepareImageResponse) GetAuthRefresh() AuthRefresh {
 	return AuthRefresh_AUTH_REFRESH_UNSPECIFIED
 }
 
-func (x *PrepareImageResponse) GetExtensions() []*anypb.Any {
-	if x != nil {
-		return x.Extensions
-	}
-	return nil
-}
-
-type isPrepareImageResponse_Image interface {
-	isPrepareImageResponse_Image()
-}
-
-type PrepareImageResponse_Rootfs struct {
-	// rootfs is set for IMAGE_FORM_ROOTFS.
-	Rootfs *Rootfs `protobuf:"bytes,4,opt,name=rootfs,proto3,oneof"`
-}
-
-func (*PrepareImageResponse_Rootfs) isPrepareImageResponse_Image() {}
-
+// ReleaseImageRequest removes one holder under mount_root.
 type ReleaseImageRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// holder_id is the holder_id the caller passed to PrepareImage.
 	HolderId string `protobuf:"bytes,1,opt,name=holder_id,json=holderId,proto3" json:"holder_id,omitempty"`
 	// mount_root is the mount_root the caller passed to PrepareImage.
-	MountRoot string `protobuf:"bytes,2,opt,name=mount_root,json=mountRoot,proto3" json:"mount_root,omitempty"`
-	// extensions is for customized forks only. See the service comment.
-	Extensions    []*anypb.Any `protobuf:"bytes,3,rep,name=extensions,proto3" json:"extensions,omitempty"`
+	MountRoot     string `protobuf:"bytes,2,opt,name=mount_root,json=mountRoot,proto3" json:"mount_root,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ReleaseImageRequest) Reset() {
 	*x = ReleaseImageRequest{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[9]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1022,7 +891,7 @@ func (x *ReleaseImageRequest) String() string {
 func (*ReleaseImageRequest) ProtoMessage() {}
 
 func (x *ReleaseImageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[9]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1035,7 +904,7 @@ func (x *ReleaseImageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseImageRequest.ProtoReflect.Descriptor instead.
 func (*ReleaseImageRequest) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{9}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ReleaseImageRequest) GetHolderId() string {
@@ -1052,24 +921,16 @@ func (x *ReleaseImageRequest) GetMountRoot() string {
 	return ""
 }
 
-func (x *ReleaseImageRequest) GetExtensions() []*anypb.Any {
-	if x != nil {
-		return x.Extensions
-	}
-	return nil
-}
-
+// ReleaseImageResponse is returned when ReleaseImage succeeds.
 type ReleaseImageResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// extensions is for customized forks only. See the service comment.
-	Extensions    []*anypb.Any `protobuf:"bytes,1,rep,name=extensions,proto3" json:"extensions,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ReleaseImageResponse) Reset() {
 	*x = ReleaseImageResponse{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[10]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1081,7 +942,7 @@ func (x *ReleaseImageResponse) String() string {
 func (*ReleaseImageResponse) ProtoMessage() {}
 
 func (x *ReleaseImageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[10]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1094,32 +955,23 @@ func (x *ReleaseImageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseImageResponse.ProtoReflect.Descriptor instead.
 func (*ReleaseImageResponse) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{10}
-}
-
-func (x *ReleaseImageResponse) GetExtensions() []*anypb.Any {
-	if x != nil {
-		return x.Extensions
-	}
-	return nil
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{8}
 }
 
 // ActiveHolder is a holder that a surviving workload still needs. The plugin
-// keeps a record of each holder's image, form, auth_key and sequence that
-// survives plugin restarts, so the caller sends only the holder_id.
+// keeps a record of each holder's image, form, dir, auth_key and sequence
+// that survives plugin restarts, so the caller sends only the holder_id.
 type ActiveHolder struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// holder_id is the holder_id the caller passed to PrepareImage.
-	HolderId string `protobuf:"bytes,1,opt,name=holder_id,json=holderId,proto3" json:"holder_id,omitempty"`
-	// extensions is for customized forks only. See the service comment.
-	Extensions    []*anypb.Any `protobuf:"bytes,2,rep,name=extensions,proto3" json:"extensions,omitempty"`
+	HolderId      string `protobuf:"bytes,1,opt,name=holder_id,json=holderId,proto3" json:"holder_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ActiveHolder) Reset() {
 	*x = ActiveHolder{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[11]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1131,7 +983,7 @@ func (x *ActiveHolder) String() string {
 func (*ActiveHolder) ProtoMessage() {}
 
 func (x *ActiveHolder) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[11]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1144,7 +996,7 @@ func (x *ActiveHolder) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActiveHolder.ProtoReflect.Descriptor instead.
 func (*ActiveHolder) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{11}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ActiveHolder) GetHolderId() string {
@@ -1154,13 +1006,8 @@ func (x *ActiveHolder) GetHolderId() string {
 	return ""
 }
 
-func (x *ActiveHolder) GetExtensions() []*anypb.Any {
-	if x != nil {
-		return x.Extensions
-	}
-	return nil
-}
-
+// ReconcileImagesRequest reconciles the plugin's holders under mount_root
+// against the caller's surviving workloads.
 type ReconcileImagesRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// active_holders are all the holders under mount_root that the caller's
@@ -1174,15 +1021,13 @@ type ReconcileImagesRequest struct {
 	// had a higher sequence, even if active_holders does not list it. It must
 	// be positive.
 	SnapshotSequence int64 `protobuf:"varint,3,opt,name=snapshot_sequence,json=snapshotSequence,proto3" json:"snapshot_sequence,omitempty"`
-	// extensions is for customized forks only. See the service comment.
-	Extensions    []*anypb.Any `protobuf:"bytes,4,rep,name=extensions,proto3" json:"extensions,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *ReconcileImagesRequest) Reset() {
 	*x = ReconcileImagesRequest{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[12]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1194,7 +1039,7 @@ func (x *ReconcileImagesRequest) String() string {
 func (*ReconcileImagesRequest) ProtoMessage() {}
 
 func (x *ReconcileImagesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[12]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1207,7 +1052,7 @@ func (x *ReconcileImagesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReconcileImagesRequest.ProtoReflect.Descriptor instead.
 func (*ReconcileImagesRequest) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{12}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ReconcileImagesRequest) GetActiveHolders() []*ActiveHolder {
@@ -1231,13 +1076,6 @@ func (x *ReconcileImagesRequest) GetSnapshotSequence() int64 {
 	return 0
 }
 
-func (x *ReconcileImagesRequest) GetExtensions() []*anypb.Any {
-	if x != nil {
-		return x.Extensions
-	}
-	return nil
-}
-
 // LostHolder is an active holder that the plugin lost for good.
 type LostHolder struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1245,16 +1083,14 @@ type LostHolder struct {
 	HolderId string `protobuf:"bytes,1,opt,name=holder_id,json=holderId,proto3" json:"holder_id,omitempty"`
 	// message says why the plugin lost the holder, for example because it has
 	// no record of the holder or the image's data is gone.
-	Message string `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
-	// extensions is for customized forks only. See the service comment.
-	Extensions    []*anypb.Any `protobuf:"bytes,3,rep,name=extensions,proto3" json:"extensions,omitempty"`
+	Message       string `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *LostHolder) Reset() {
 	*x = LostHolder{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[13]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1266,7 +1102,7 @@ func (x *LostHolder) String() string {
 func (*LostHolder) ProtoMessage() {}
 
 func (x *LostHolder) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[13]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1279,7 +1115,7 @@ func (x *LostHolder) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LostHolder.ProtoReflect.Descriptor instead.
 func (*LostHolder) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{13}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *LostHolder) GetHolderId() string {
@@ -1296,29 +1132,27 @@ func (x *LostHolder) GetMessage() string {
 	return ""
 }
 
-func (x *LostHolder) GetExtensions() []*anypb.Any {
-	if x != nil {
-		return x.Extensions
-	}
-	return nil
-}
-
+// ReconcileImagesResponse reports lost active holders and the plugin's
+// high-water sequence under mount_root.
 type ReconcileImagesResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// lost_holders are the active_holders that the plugin lost for good: it has
 	// no record of the holder, or the image's data is gone. The plugin no
 	// longer has them, and the caller stops their workloads. If the plugin
-	// cannot tell yet, ReconcileImages fails with codes.Unavailable instead.
+	// cannot tell yet, ReconcileImages fails with UNAVAILABLE instead.
 	LostHolders []*LostHolder `protobuf:"bytes,1,rep,name=lost_holders,json=lostHolders,proto3" json:"lost_holders,omitempty"`
-	// extensions is for customized forks only. See the service comment.
-	Extensions    []*anypb.Any `protobuf:"bytes,2,rep,name=extensions,proto3" json:"extensions,omitempty"`
+	// max_sequence is the highest PrepareImageRequest.sequence the plugin holds
+	// under mount_root after reconciliation (0 when no holders remain). Callers
+	// advance their local sequence counter above max_sequence to recover from
+	// backward wall-clock steps across restarts.
+	MaxSequence   int64 `protobuf:"varint,2,opt,name=max_sequence,json=maxSequence,proto3" json:"max_sequence,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ReconcileImagesResponse) Reset() {
 	*x = ReconcileImagesResponse{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[14]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1330,7 +1164,7 @@ func (x *ReconcileImagesResponse) String() string {
 func (*ReconcileImagesResponse) ProtoMessage() {}
 
 func (x *ReconcileImagesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[14]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1343,7 +1177,7 @@ func (x *ReconcileImagesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReconcileImagesResponse.ProtoReflect.Descriptor instead.
 func (*ReconcileImagesResponse) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{14}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ReconcileImagesResponse) GetLostHolders() []*LostHolder {
@@ -1353,13 +1187,15 @@ func (x *ReconcileImagesResponse) GetLostHolders() []*LostHolder {
 	return nil
 }
 
-func (x *ReconcileImagesResponse) GetExtensions() []*anypb.Any {
+func (x *ReconcileImagesResponse) GetMaxSequence() int64 {
 	if x != nil {
-		return x.Extensions
+		return x.MaxSequence
 	}
-	return nil
+	return 0
 }
 
+// SetCredentialsRequest creates or replaces registry credentials for an
+// auth_key under mount_root.
 type SetCredentialsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// mount_root is the caller's mount root. It scopes the credentials, like
@@ -1368,7 +1204,7 @@ type SetCredentialsRequest struct {
 	// auth_key names the credentials. See PrepareImageRequest.auth_key. It
 	// must not be empty.
 	AuthKey string `protobuf:"bytes,2,opt,name=auth_key,json=authKey,proto3" json:"auth_key,omitempty"`
-	// auth is the registry credentials. It must not be empty.
+	// auth is the registry credentials. It must not be empty (see RegistryAuth).
 	Auth *RegistryAuth `protobuf:"bytes,3,opt,name=auth,proto3" json:"auth,omitempty"`
 	// generation orders the writes for auth_key. The plugin keeps the
 	// credentials with the highest generation it got. An equal generation
@@ -1376,16 +1212,14 @@ type SetCredentialsRequest struct {
 	// A lower one changes nothing. Each new write uses a generation strictly
 	// higher than any the caller sent before, for example
 	// max(last+1, wall-clock ns). It must be positive.
-	Generation int64 `protobuf:"varint,4,opt,name=generation,proto3" json:"generation,omitempty"`
-	// extensions is for customized forks only. See the service comment.
-	Extensions    []*anypb.Any `protobuf:"bytes,5,rep,name=extensions,proto3" json:"extensions,omitempty"`
+	Generation    int64 `protobuf:"varint,4,opt,name=generation,proto3" json:"generation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SetCredentialsRequest) Reset() {
 	*x = SetCredentialsRequest{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[15]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1397,7 +1231,7 @@ func (x *SetCredentialsRequest) String() string {
 func (*SetCredentialsRequest) ProtoMessage() {}
 
 func (x *SetCredentialsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[15]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1410,7 +1244,7 @@ func (x *SetCredentialsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetCredentialsRequest.ProtoReflect.Descriptor instead.
 func (*SetCredentialsRequest) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{15}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *SetCredentialsRequest) GetMountRoot() string {
@@ -1441,13 +1275,8 @@ func (x *SetCredentialsRequest) GetGeneration() int64 {
 	return 0
 }
 
-func (x *SetCredentialsRequest) GetExtensions() []*anypb.Any {
-	if x != nil {
-		return x.Extensions
-	}
-	return nil
-}
-
+// SetCredentialsResponse reports the held generation and whether periodic
+// credential refresh is required for auth_key.
 type SetCredentialsResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// generation is the generation the plugin holds after the call. It is
@@ -1456,16 +1285,14 @@ type SetCredentialsResponse struct {
 	// auth_refresh says whether the caller must keep calling SetCredentials on
 	// auth_key. It is AUTH_REFRESH_REQUIRED while a holder with auth_key reads
 	// the registry with the caller's credentials.
-	AuthRefresh AuthRefresh `protobuf:"varint,2,opt,name=auth_refresh,json=authRefresh,proto3,enum=substrate.imageprovider.v1preview.AuthRefresh" json:"auth_refresh,omitempty"`
-	// extensions is for customized forks only. See the service comment.
-	Extensions    []*anypb.Any `protobuf:"bytes,3,rep,name=extensions,proto3" json:"extensions,omitempty"`
+	AuthRefresh   AuthRefresh `protobuf:"varint,2,opt,name=auth_refresh,json=authRefresh,proto3,enum=substrate.imageprovider.v1preview.AuthRefresh" json:"auth_refresh,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SetCredentialsResponse) Reset() {
 	*x = SetCredentialsResponse{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[16]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1477,7 +1304,7 @@ func (x *SetCredentialsResponse) String() string {
 func (*SetCredentialsResponse) ProtoMessage() {}
 
 func (x *SetCredentialsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[16]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1490,7 +1317,7 @@ func (x *SetCredentialsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetCredentialsResponse.ProtoReflect.Descriptor instead.
 func (*SetCredentialsResponse) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{16}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *SetCredentialsResponse) GetGeneration() int64 {
@@ -1507,60 +1334,34 @@ func (x *SetCredentialsResponse) GetAuthRefresh() AuthRefresh {
 	return AuthRefresh_AUTH_REFRESH_UNSPECIFIED
 }
 
-func (x *SetCredentialsResponse) GetExtensions() []*anypb.Any {
-	if x != nil {
-		return x.Extensions
-	}
-	return nil
-}
-
 var File_api_imageprovider_v1preview_imageprovider_proto protoreflect.FileDescriptor
 
 const file_api_imageprovider_v1preview_imageprovider_proto_rawDesc = "" +
 	"\n" +
-	"/api/imageprovider/v1preview/imageprovider.proto\x12!substrate.imageprovider.v1preview\x1a\x19google/protobuf/any.proto\"\xe3\x01\n" +
+	"/api/imageprovider/v1preview/imageprovider.proto\x12!substrate.imageprovider.v1preview\"\xe3\x01\n" +
 	"\fRegistryAuth\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\x1f\n" +
 	"\bpassword\x18\x02 \x01(\tB\x03\x80\x01\x01R\bpassword\x12\x17\n" +
 	"\x04auth\x18\x03 \x01(\tB\x03\x80\x01\x01R\x04auth\x12%\n" +
 	"\x0eserver_address\x18\x04 \x01(\tR\rserverAddress\x12*\n" +
 	"\x0eidentity_token\x18\x05 \x01(\tB\x03\x80\x01\x01R\ridentityToken\x12*\n" +
-	"\x0eregistry_token\x18\x06 \x01(\tB\x03\x80\x01\x01R\rregistryToken\"L\n" +
-	"\x14GetPluginInfoRequest\x124\n" +
+	"\x0eregistry_token\x18\x06 \x01(\tB\x03\x80\x01\x01R\rregistryToken\"5\n" +
+	"\x14GetPluginInfoRequest\x12\x1d\n" +
 	"\n" +
-	"extensions\x18\x01 \x03(\v2\x14.google.protobuf.AnyR\n" +
-	"extensions\"\xcb\x02\n" +
+	"mount_root\x18\x01 \x01(\tR\tmountRoot\"\x8f\x03\n" +
 	"\x15GetPluginInfoResponse\x12#\n" +
 	"\rprovider_name\x18\x01 \x01(\tR\fproviderName\x12D\n" +
 	"\x05state\x18\x02 \x01(\x0e2..substrate.imageprovider.v1preview.PluginStateR\x05state\x12\x1f\n" +
 	"\vinstance_id\x18\x03 \x01(\tR\n" +
 	"instanceId\x12p\n" +
-	"\x1dauth_keys_needing_credentials\x18\x04 \x03(\v2-.substrate.imageprovider.v1preview.AuthKeyRefR\x1aauthKeysNeedingCredentials\x124\n" +
-	"\n" +
-	"extensions\x18\x05 \x03(\v2\x14.google.protobuf.AnyR\n" +
-	"extensions\"|\n" +
+	"\x1dauth_keys_needing_credentials\x18\x04 \x03(\v2-.substrate.imageprovider.v1preview.AuthKeyRefR\x1aauthKeysNeedingCredentials\x12U\n" +
+	"\x0fsupported_forms\x18\x05 \x03(\x0e2,.substrate.imageprovider.v1preview.ImageFormR\x0esupportedForms\x12!\n" +
+	"\fmax_sequence\x18\x06 \x01(\x03R\vmaxSequence\"F\n" +
 	"\n" +
 	"AuthKeyRef\x12\x1d\n" +
 	"\n" +
 	"mount_root\x18\x01 \x01(\tR\tmountRoot\x12\x19\n" +
-	"\bauth_key\x18\x02 \x01(\tR\aauthKey\x124\n" +
-	"\n" +
-	"extensions\x18\x03 \x03(\v2\x14.google.protobuf.AnyR\n" +
-	"extensions\"\xc7\x01\n" +
-	"\x11CanProvideRequest\x12\x1b\n" +
-	"\timage_ref\x18\x01 \x01(\tR\bimageRef\x12@\n" +
-	"\x04form\x18\x02 \x01(\x0e2,.substrate.imageprovider.v1preview.ImageFormR\x04form\x12\x1d\n" +
-	"\n" +
-	"mount_root\x18\x03 \x01(\tR\tmountRoot\x124\n" +
-	"\n" +
-	"extensions\x18\x04 \x03(\v2\x14.google.protobuf.AnyR\n" +
-	"extensions\"k\n" +
-	"\x12CanProvideResponse\x12\x1f\n" +
-	"\vcan_provide\x18\x01 \x01(\bR\n" +
-	"canProvide\x124\n" +
-	"\n" +
-	"extensions\x18\x02 \x03(\v2\x14.google.protobuf.AnyR\n" +
-	"extensions\"\x9d\x02\n" +
+	"\bauth_key\x18\x02 \x01(\tR\aauthKey\"\xe7\x01\n" +
 	"\x13PrepareImageRequest\x12\x1b\n" +
 	"\timage_ref\x18\x01 \x01(\tR\bimageRef\x12@\n" +
 	"\x04form\x18\x02 \x01(\x0e2,.substrate.imageprovider.v1preview.ImageFormR\x04form\x12\x1b\n" +
@@ -1568,59 +1369,35 @@ const file_api_imageprovider_v1preview_imageprovider_proto_rawDesc = "" +
 	"\n" +
 	"mount_root\x18\x04 \x01(\tR\tmountRoot\x12\x19\n" +
 	"\bauth_key\x18\x05 \x01(\tR\aauthKey\x12\x1a\n" +
-	"\bsequence\x18\x06 \x01(\x03R\bsequence\x124\n" +
-	"\n" +
-	"extensions\x18\a \x03(\v2\x14.google.protobuf.AnyR\n" +
-	"extensions\"\x1a\n" +
+	"\bsequence\x18\x06 \x01(\x03R\bsequence\"\x1a\n" +
 	"\x06Rootfs\x12\x10\n" +
-	"\x03dir\x18\x01 \x01(\tR\x03dir\"\xd6\x02\n" +
+	"\x03dir\x18\x01 \x01(\tR\x03dir\"\x95\x02\n" +
 	"\x14PrepareImageResponse\x12!\n" +
 	"\fimage_digest\x18\x01 \x01(\tR\vimageDigest\x12\x1f\n" +
 	"\vconfig_json\x18\x02 \x01(\fR\n" +
 	"configJson\x12#\n" +
-	"\rprovider_name\x18\x03 \x01(\tR\fproviderName\x12C\n" +
-	"\x06rootfs\x18\x04 \x01(\v2).substrate.imageprovider.v1preview.RootfsH\x00R\x06rootfs\x12Q\n" +
-	"\fauth_refresh\x18\x05 \x01(\x0e2..substrate.imageprovider.v1preview.AuthRefreshR\vauthRefresh\x124\n" +
-	"\n" +
-	"extensions\x18\x06 \x03(\v2\x14.google.protobuf.AnyR\n" +
-	"extensionsB\a\n" +
-	"\x05image\"\x87\x01\n" +
+	"\rprovider_name\x18\x03 \x01(\tR\fproviderName\x12A\n" +
+	"\x06rootfs\x18\x04 \x01(\v2).substrate.imageprovider.v1preview.RootfsR\x06rootfs\x12Q\n" +
+	"\fauth_refresh\x18\x05 \x01(\x0e2..substrate.imageprovider.v1preview.AuthRefreshR\vauthRefresh\"Q\n" +
 	"\x13ReleaseImageRequest\x12\x1b\n" +
 	"\tholder_id\x18\x01 \x01(\tR\bholderId\x12\x1d\n" +
 	"\n" +
-	"mount_root\x18\x02 \x01(\tR\tmountRoot\x124\n" +
-	"\n" +
-	"extensions\x18\x03 \x03(\v2\x14.google.protobuf.AnyR\n" +
-	"extensions\"L\n" +
-	"\x14ReleaseImageResponse\x124\n" +
-	"\n" +
-	"extensions\x18\x01 \x03(\v2\x14.google.protobuf.AnyR\n" +
-	"extensions\"a\n" +
+	"mount_root\x18\x02 \x01(\tR\tmountRoot\"\x16\n" +
+	"\x14ReleaseImageResponse\"+\n" +
 	"\fActiveHolder\x12\x1b\n" +
-	"\tholder_id\x18\x01 \x01(\tR\bholderId\x124\n" +
-	"\n" +
-	"extensions\x18\x02 \x03(\v2\x14.google.protobuf.AnyR\n" +
-	"extensions\"\xf2\x01\n" +
+	"\tholder_id\x18\x01 \x01(\tR\bholderId\"\xbc\x01\n" +
 	"\x16ReconcileImagesRequest\x12V\n" +
 	"\x0eactive_holders\x18\x01 \x03(\v2/.substrate.imageprovider.v1preview.ActiveHolderR\ractiveHolders\x12\x1d\n" +
 	"\n" +
 	"mount_root\x18\x02 \x01(\tR\tmountRoot\x12+\n" +
-	"\x11snapshot_sequence\x18\x03 \x01(\x03R\x10snapshotSequence\x124\n" +
-	"\n" +
-	"extensions\x18\x04 \x03(\v2\x14.google.protobuf.AnyR\n" +
-	"extensions\"y\n" +
+	"\x11snapshot_sequence\x18\x03 \x01(\x03R\x10snapshotSequence\"C\n" +
 	"\n" +
 	"LostHolder\x12\x1b\n" +
 	"\tholder_id\x18\x01 \x01(\tR\bholderId\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\x124\n" +
-	"\n" +
-	"extensions\x18\x03 \x03(\v2\x14.google.protobuf.AnyR\n" +
-	"extensions\"\xa1\x01\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\x8e\x01\n" +
 	"\x17ReconcileImagesResponse\x12P\n" +
-	"\flost_holders\x18\x01 \x03(\v2-.substrate.imageprovider.v1preview.LostHolderR\vlostHolders\x124\n" +
-	"\n" +
-	"extensions\x18\x02 \x03(\v2\x14.google.protobuf.AnyR\n" +
-	"extensions\"\xec\x01\n" +
+	"\flost_holders\x18\x01 \x03(\v2-.substrate.imageprovider.v1preview.LostHolderR\vlostHolders\x12!\n" +
+	"\fmax_sequence\x18\x02 \x01(\x03R\vmaxSequence\"\xb6\x01\n" +
 	"\x15SetCredentialsRequest\x12\x1d\n" +
 	"\n" +
 	"mount_root\x18\x01 \x01(\tR\tmountRoot\x12\x19\n" +
@@ -1628,18 +1405,12 @@ const file_api_imageprovider_v1preview_imageprovider_proto_rawDesc = "" +
 	"\x04auth\x18\x03 \x01(\v2/.substrate.imageprovider.v1preview.RegistryAuthR\x04auth\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x04 \x01(\x03R\n" +
-	"generation\x124\n" +
-	"\n" +
-	"extensions\x18\x05 \x03(\v2\x14.google.protobuf.AnyR\n" +
-	"extensions\"\xc1\x01\n" +
+	"generation\"\x8b\x01\n" +
 	"\x16SetCredentialsResponse\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x01 \x01(\x03R\n" +
 	"generation\x12Q\n" +
-	"\fauth_refresh\x18\x02 \x01(\x0e2..substrate.imageprovider.v1preview.AuthRefreshR\vauthRefresh\x124\n" +
-	"\n" +
-	"extensions\x18\x03 \x03(\v2\x14.google.protobuf.AnyR\n" +
-	"extensions*y\n" +
+	"\fauth_refresh\x18\x02 \x01(\x0e2..substrate.imageprovider.v1preview.AuthRefreshR\vauthRefresh*y\n" +
 	"\vErrorReason\x12\x1c\n" +
 	"\x18ERROR_REASON_UNSPECIFIED\x10\x00\x12%\n" +
 	"!ERROR_REASON_CREDENTIALS_REQUIRED\x10\x01\x12%\n" +
@@ -1654,11 +1425,9 @@ const file_api_imageprovider_v1preview_imageprovider_proto_rawDesc = "" +
 	"\vAuthRefresh\x12\x1c\n" +
 	"\x18AUTH_REFRESH_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17AUTH_REFRESH_NOT_NEEDED\x10\x01\x12\x19\n" +
-	"\x15AUTH_REFRESH_REQUIRED\x10\x022\xaa\x06\n" +
+	"\x15AUTH_REFRESH_REQUIRED\x10\x022\xaf\x05\n" +
 	"\x13ImageProviderPlugin\x12\x82\x01\n" +
-	"\rGetPluginInfo\x127.substrate.imageprovider.v1preview.GetPluginInfoRequest\x1a8.substrate.imageprovider.v1preview.GetPluginInfoResponse\x12y\n" +
-	"\n" +
-	"CanProvide\x124.substrate.imageprovider.v1preview.CanProvideRequest\x1a5.substrate.imageprovider.v1preview.CanProvideResponse\x12\x7f\n" +
+	"\rGetPluginInfo\x127.substrate.imageprovider.v1preview.GetPluginInfoRequest\x1a8.substrate.imageprovider.v1preview.GetPluginInfoResponse\x12\x7f\n" +
 	"\fPrepareImage\x126.substrate.imageprovider.v1preview.PrepareImageRequest\x1a7.substrate.imageprovider.v1preview.PrepareImageResponse\x12\x7f\n" +
 	"\fReleaseImage\x126.substrate.imageprovider.v1preview.ReleaseImageRequest\x1a7.substrate.imageprovider.v1preview.ReleaseImageResponse\x12\x88\x01\n" +
 	"\x0fReconcileImages\x129.substrate.imageprovider.v1preview.ReconcileImagesRequest\x1a:.substrate.imageprovider.v1preview.ReconcileImagesResponse\x12\x85\x01\n" +
@@ -1677,7 +1446,7 @@ func file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP() []byte {
 }
 
 var file_api_imageprovider_v1preview_imageprovider_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_api_imageprovider_v1preview_imageprovider_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_api_imageprovider_v1preview_imageprovider_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_api_imageprovider_v1preview_imageprovider_proto_goTypes = []any{
 	(ErrorReason)(0),                // 0: substrate.imageprovider.v1preview.ErrorReason
 	(ImageForm)(0),                  // 1: substrate.imageprovider.v1preview.ImageForm
@@ -1687,64 +1456,44 @@ var file_api_imageprovider_v1preview_imageprovider_proto_goTypes = []any{
 	(*GetPluginInfoRequest)(nil),    // 5: substrate.imageprovider.v1preview.GetPluginInfoRequest
 	(*GetPluginInfoResponse)(nil),   // 6: substrate.imageprovider.v1preview.GetPluginInfoResponse
 	(*AuthKeyRef)(nil),              // 7: substrate.imageprovider.v1preview.AuthKeyRef
-	(*CanProvideRequest)(nil),       // 8: substrate.imageprovider.v1preview.CanProvideRequest
-	(*CanProvideResponse)(nil),      // 9: substrate.imageprovider.v1preview.CanProvideResponse
-	(*PrepareImageRequest)(nil),     // 10: substrate.imageprovider.v1preview.PrepareImageRequest
-	(*Rootfs)(nil),                  // 11: substrate.imageprovider.v1preview.Rootfs
-	(*PrepareImageResponse)(nil),    // 12: substrate.imageprovider.v1preview.PrepareImageResponse
-	(*ReleaseImageRequest)(nil),     // 13: substrate.imageprovider.v1preview.ReleaseImageRequest
-	(*ReleaseImageResponse)(nil),    // 14: substrate.imageprovider.v1preview.ReleaseImageResponse
-	(*ActiveHolder)(nil),            // 15: substrate.imageprovider.v1preview.ActiveHolder
-	(*ReconcileImagesRequest)(nil),  // 16: substrate.imageprovider.v1preview.ReconcileImagesRequest
-	(*LostHolder)(nil),              // 17: substrate.imageprovider.v1preview.LostHolder
-	(*ReconcileImagesResponse)(nil), // 18: substrate.imageprovider.v1preview.ReconcileImagesResponse
-	(*SetCredentialsRequest)(nil),   // 19: substrate.imageprovider.v1preview.SetCredentialsRequest
-	(*SetCredentialsResponse)(nil),  // 20: substrate.imageprovider.v1preview.SetCredentialsResponse
-	(*anypb.Any)(nil),               // 21: google.protobuf.Any
+	(*PrepareImageRequest)(nil),     // 8: substrate.imageprovider.v1preview.PrepareImageRequest
+	(*Rootfs)(nil),                  // 9: substrate.imageprovider.v1preview.Rootfs
+	(*PrepareImageResponse)(nil),    // 10: substrate.imageprovider.v1preview.PrepareImageResponse
+	(*ReleaseImageRequest)(nil),     // 11: substrate.imageprovider.v1preview.ReleaseImageRequest
+	(*ReleaseImageResponse)(nil),    // 12: substrate.imageprovider.v1preview.ReleaseImageResponse
+	(*ActiveHolder)(nil),            // 13: substrate.imageprovider.v1preview.ActiveHolder
+	(*ReconcileImagesRequest)(nil),  // 14: substrate.imageprovider.v1preview.ReconcileImagesRequest
+	(*LostHolder)(nil),              // 15: substrate.imageprovider.v1preview.LostHolder
+	(*ReconcileImagesResponse)(nil), // 16: substrate.imageprovider.v1preview.ReconcileImagesResponse
+	(*SetCredentialsRequest)(nil),   // 17: substrate.imageprovider.v1preview.SetCredentialsRequest
+	(*SetCredentialsResponse)(nil),  // 18: substrate.imageprovider.v1preview.SetCredentialsResponse
 }
 var file_api_imageprovider_v1preview_imageprovider_proto_depIdxs = []int32{
-	21, // 0: substrate.imageprovider.v1preview.GetPluginInfoRequest.extensions:type_name -> google.protobuf.Any
-	2,  // 1: substrate.imageprovider.v1preview.GetPluginInfoResponse.state:type_name -> substrate.imageprovider.v1preview.PluginState
-	7,  // 2: substrate.imageprovider.v1preview.GetPluginInfoResponse.auth_keys_needing_credentials:type_name -> substrate.imageprovider.v1preview.AuthKeyRef
-	21, // 3: substrate.imageprovider.v1preview.GetPluginInfoResponse.extensions:type_name -> google.protobuf.Any
-	21, // 4: substrate.imageprovider.v1preview.AuthKeyRef.extensions:type_name -> google.protobuf.Any
-	1,  // 5: substrate.imageprovider.v1preview.CanProvideRequest.form:type_name -> substrate.imageprovider.v1preview.ImageForm
-	21, // 6: substrate.imageprovider.v1preview.CanProvideRequest.extensions:type_name -> google.protobuf.Any
-	21, // 7: substrate.imageprovider.v1preview.CanProvideResponse.extensions:type_name -> google.protobuf.Any
-	1,  // 8: substrate.imageprovider.v1preview.PrepareImageRequest.form:type_name -> substrate.imageprovider.v1preview.ImageForm
-	21, // 9: substrate.imageprovider.v1preview.PrepareImageRequest.extensions:type_name -> google.protobuf.Any
-	11, // 10: substrate.imageprovider.v1preview.PrepareImageResponse.rootfs:type_name -> substrate.imageprovider.v1preview.Rootfs
-	3,  // 11: substrate.imageprovider.v1preview.PrepareImageResponse.auth_refresh:type_name -> substrate.imageprovider.v1preview.AuthRefresh
-	21, // 12: substrate.imageprovider.v1preview.PrepareImageResponse.extensions:type_name -> google.protobuf.Any
-	21, // 13: substrate.imageprovider.v1preview.ReleaseImageRequest.extensions:type_name -> google.protobuf.Any
-	21, // 14: substrate.imageprovider.v1preview.ReleaseImageResponse.extensions:type_name -> google.protobuf.Any
-	21, // 15: substrate.imageprovider.v1preview.ActiveHolder.extensions:type_name -> google.protobuf.Any
-	15, // 16: substrate.imageprovider.v1preview.ReconcileImagesRequest.active_holders:type_name -> substrate.imageprovider.v1preview.ActiveHolder
-	21, // 17: substrate.imageprovider.v1preview.ReconcileImagesRequest.extensions:type_name -> google.protobuf.Any
-	21, // 18: substrate.imageprovider.v1preview.LostHolder.extensions:type_name -> google.protobuf.Any
-	17, // 19: substrate.imageprovider.v1preview.ReconcileImagesResponse.lost_holders:type_name -> substrate.imageprovider.v1preview.LostHolder
-	21, // 20: substrate.imageprovider.v1preview.ReconcileImagesResponse.extensions:type_name -> google.protobuf.Any
-	4,  // 21: substrate.imageprovider.v1preview.SetCredentialsRequest.auth:type_name -> substrate.imageprovider.v1preview.RegistryAuth
-	21, // 22: substrate.imageprovider.v1preview.SetCredentialsRequest.extensions:type_name -> google.protobuf.Any
-	3,  // 23: substrate.imageprovider.v1preview.SetCredentialsResponse.auth_refresh:type_name -> substrate.imageprovider.v1preview.AuthRefresh
-	21, // 24: substrate.imageprovider.v1preview.SetCredentialsResponse.extensions:type_name -> google.protobuf.Any
-	5,  // 25: substrate.imageprovider.v1preview.ImageProviderPlugin.GetPluginInfo:input_type -> substrate.imageprovider.v1preview.GetPluginInfoRequest
-	8,  // 26: substrate.imageprovider.v1preview.ImageProviderPlugin.CanProvide:input_type -> substrate.imageprovider.v1preview.CanProvideRequest
-	10, // 27: substrate.imageprovider.v1preview.ImageProviderPlugin.PrepareImage:input_type -> substrate.imageprovider.v1preview.PrepareImageRequest
-	13, // 28: substrate.imageprovider.v1preview.ImageProviderPlugin.ReleaseImage:input_type -> substrate.imageprovider.v1preview.ReleaseImageRequest
-	16, // 29: substrate.imageprovider.v1preview.ImageProviderPlugin.ReconcileImages:input_type -> substrate.imageprovider.v1preview.ReconcileImagesRequest
-	19, // 30: substrate.imageprovider.v1preview.ImageProviderPlugin.SetCredentials:input_type -> substrate.imageprovider.v1preview.SetCredentialsRequest
-	6,  // 31: substrate.imageprovider.v1preview.ImageProviderPlugin.GetPluginInfo:output_type -> substrate.imageprovider.v1preview.GetPluginInfoResponse
-	9,  // 32: substrate.imageprovider.v1preview.ImageProviderPlugin.CanProvide:output_type -> substrate.imageprovider.v1preview.CanProvideResponse
-	12, // 33: substrate.imageprovider.v1preview.ImageProviderPlugin.PrepareImage:output_type -> substrate.imageprovider.v1preview.PrepareImageResponse
-	14, // 34: substrate.imageprovider.v1preview.ImageProviderPlugin.ReleaseImage:output_type -> substrate.imageprovider.v1preview.ReleaseImageResponse
-	18, // 35: substrate.imageprovider.v1preview.ImageProviderPlugin.ReconcileImages:output_type -> substrate.imageprovider.v1preview.ReconcileImagesResponse
-	20, // 36: substrate.imageprovider.v1preview.ImageProviderPlugin.SetCredentials:output_type -> substrate.imageprovider.v1preview.SetCredentialsResponse
-	31, // [31:37] is the sub-list for method output_type
-	25, // [25:31] is the sub-list for method input_type
-	25, // [25:25] is the sub-list for extension type_name
-	25, // [25:25] is the sub-list for extension extendee
-	0,  // [0:25] is the sub-list for field type_name
+	2,  // 0: substrate.imageprovider.v1preview.GetPluginInfoResponse.state:type_name -> substrate.imageprovider.v1preview.PluginState
+	7,  // 1: substrate.imageprovider.v1preview.GetPluginInfoResponse.auth_keys_needing_credentials:type_name -> substrate.imageprovider.v1preview.AuthKeyRef
+	1,  // 2: substrate.imageprovider.v1preview.GetPluginInfoResponse.supported_forms:type_name -> substrate.imageprovider.v1preview.ImageForm
+	1,  // 3: substrate.imageprovider.v1preview.PrepareImageRequest.form:type_name -> substrate.imageprovider.v1preview.ImageForm
+	9,  // 4: substrate.imageprovider.v1preview.PrepareImageResponse.rootfs:type_name -> substrate.imageprovider.v1preview.Rootfs
+	3,  // 5: substrate.imageprovider.v1preview.PrepareImageResponse.auth_refresh:type_name -> substrate.imageprovider.v1preview.AuthRefresh
+	13, // 6: substrate.imageprovider.v1preview.ReconcileImagesRequest.active_holders:type_name -> substrate.imageprovider.v1preview.ActiveHolder
+	15, // 7: substrate.imageprovider.v1preview.ReconcileImagesResponse.lost_holders:type_name -> substrate.imageprovider.v1preview.LostHolder
+	4,  // 8: substrate.imageprovider.v1preview.SetCredentialsRequest.auth:type_name -> substrate.imageprovider.v1preview.RegistryAuth
+	3,  // 9: substrate.imageprovider.v1preview.SetCredentialsResponse.auth_refresh:type_name -> substrate.imageprovider.v1preview.AuthRefresh
+	5,  // 10: substrate.imageprovider.v1preview.ImageProviderPlugin.GetPluginInfo:input_type -> substrate.imageprovider.v1preview.GetPluginInfoRequest
+	8,  // 11: substrate.imageprovider.v1preview.ImageProviderPlugin.PrepareImage:input_type -> substrate.imageprovider.v1preview.PrepareImageRequest
+	11, // 12: substrate.imageprovider.v1preview.ImageProviderPlugin.ReleaseImage:input_type -> substrate.imageprovider.v1preview.ReleaseImageRequest
+	14, // 13: substrate.imageprovider.v1preview.ImageProviderPlugin.ReconcileImages:input_type -> substrate.imageprovider.v1preview.ReconcileImagesRequest
+	17, // 14: substrate.imageprovider.v1preview.ImageProviderPlugin.SetCredentials:input_type -> substrate.imageprovider.v1preview.SetCredentialsRequest
+	6,  // 15: substrate.imageprovider.v1preview.ImageProviderPlugin.GetPluginInfo:output_type -> substrate.imageprovider.v1preview.GetPluginInfoResponse
+	10, // 16: substrate.imageprovider.v1preview.ImageProviderPlugin.PrepareImage:output_type -> substrate.imageprovider.v1preview.PrepareImageResponse
+	12, // 17: substrate.imageprovider.v1preview.ImageProviderPlugin.ReleaseImage:output_type -> substrate.imageprovider.v1preview.ReleaseImageResponse
+	16, // 18: substrate.imageprovider.v1preview.ImageProviderPlugin.ReconcileImages:output_type -> substrate.imageprovider.v1preview.ReconcileImagesResponse
+	18, // 19: substrate.imageprovider.v1preview.ImageProviderPlugin.SetCredentials:output_type -> substrate.imageprovider.v1preview.SetCredentialsResponse
+	15, // [15:20] is the sub-list for method output_type
+	10, // [10:15] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_api_imageprovider_v1preview_imageprovider_proto_init() }
@@ -1752,16 +1501,13 @@ func file_api_imageprovider_v1preview_imageprovider_proto_init() {
 	if File_api_imageprovider_v1preview_imageprovider_proto != nil {
 		return
 	}
-	file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[8].OneofWrappers = []any{
-		(*PrepareImageResponse_Rootfs)(nil),
-	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_imageprovider_v1preview_imageprovider_proto_rawDesc), len(file_api_imageprovider_v1preview_imageprovider_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   17,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

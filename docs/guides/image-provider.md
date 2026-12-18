@@ -70,15 +70,14 @@ For each image a Run or Restore needs, atelet:
 
 1. Serves a digest ref straight from the image cache when the cache holds the
    whole image.
-2. Otherwise, with the gate on, asks the plugin with `CanProvide`. If it serves
-   the image, atelet sends the registry credentials it resolves for the image's
-   auth key with `SetCredentials` before the first `PrepareImage` with that
-   auth key, and again when the plugin reports it needs them. The auth key is
-   the image's repository, for example `us-docker.pkg.dev/project/repo/image`,
+2. Otherwise, with the gate on, atelet sends the registry credentials it resolves
+   for the image's auth key with `SetCredentials` before the first `PrepareImage`
+   with that auth key, and again when the plugin reports it needs them. The auth
+   key is the image's repository, for example `us-docker.pkg.dev/project/repo/image`,
    so images in one repository share credentials. atelet then calls
    `PrepareImage` with that auth key. When atelet finds no credentials, such as
    for a public repository, it sends an empty auth key. The calls time out
-   after 5 seconds, 10 seconds and 1 minute.
+   after 10 seconds and 1 minute.
 3. When `PrepareImage` fails because the plugin holds no credentials for the
    auth key or the registry rejected them, sets fresh credentials and retries
    once if it finds any.

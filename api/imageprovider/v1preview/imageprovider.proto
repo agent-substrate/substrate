@@ -16,8 +16,6 @@ syntax = "proto3";
 
 package substrate.imageprovider.v1preview;
 
-import "google/protobuf/any.proto";
-
 option go_package = "go.ate.dev/substrate/api/imageprovider/v1preview;imageprovider";
 
 // ImageProviderPlugin is a node-local gRPC service that an image provider
@@ -27,60 +25,54 @@ option go_package = "go.ate.dev/substrate/api/imageprovider/v1preview;imageprovi
 // This API is in preview and may change before GA.
 //
 // Given an OCI image reference, the plugin prepares the image on the host in
-// the requested ImageForm. The caller gives the plugin registry credentials
-// with SetCredentials, filed under an auth_key that PrepareImage names.
+// the requested ImageForm for the host node's OS and architecture. The caller
+// gives the plugin registry credentials with SetCredentials, filed under an
+// auth_key that PrepareImage names.
 //
 // Multiple node clients can share one plugin on a node. Each client passes its
-// own mount_root in every request. The plugin mounts images for a client only
-// under that client's mount_root, and keys holders by mount_root and holder_id,
-// so clients never see each other's holders. Two clients must not use the same
-// mount_root. The plugin serves only the mount roots it was configured with.
+// own mount_root in every request. A mount_root must be an absolute, lexically
+// cleaned path (no trailing slash, no "." or ".." segments, and not "/"), and
+// plugins match mount_root by exact string equality. The plugin mounts images
+// for a client only under that client's mount_root, and keys holders by
+// mount_root and holder_id, so clients never see each other's holders. Two
+// clients must not use the same mount_root. The plugin serves only the mount
+// roots it was configured with.
 //
 // The plugin trusts every client that can connect to its socket. The
 // socket's file permissions are the only access control, so a deployment
 // makes the socket reachable only by trusted node agents, for example
 // owned by root with mode 0600. mount_root keeps clients' holders apart. It
 // does not authenticate clients, so any client can name any mount_root.
-//
-// The extensions fields exist only for customized forks of Substrate and
-// their plugins, which define their own message types. Upstream Substrate,
-// its client and its plugin library never set, read, store or forward them,
-// and promise nothing about them beyond wire compatibility. An upstream
-// receiver ignores them, so a fork must check that a response carries the
-// extensions it asked for. Every request and response has an extensions
-// field, and so does every list item that a fork may annotate.
-//
-// The extensions fields are preview-only and may be removed before GA, for
-// example once the API supports block devices.
 service ImageProviderPlugin {
-  // GetPluginInfo returns the plugin's provider name, lifecycle state and
-  // instance ID. The caller may poll it as a heartbeat, for example to learn
-  // when the plugin starts draining or restarts. The plugin answers it in
-  // every state, including while draining, until it exits. It reports only
-  // plugin-wide state that the caller acts on. Whether to prepare an image
-  // now is CanProvide's answer.
+  // GetPluginInfo returns the plugin's provider name, lifecycle state,
+  // instance ID, supported image forms, and (when mount_root is set)
+  // mount_root-scoped credential prompts and high-water sequence. The caller
+  // may poll it as a heartbeat, for example to learn when the plugin starts
+  // draining or restarts, or to probe readiness. The plugin answers it in
+  // every state, including while draining, until it exits.
+  //
+  // GetPluginInfo returns INVALID_ARGUMENT if mount_root is non-empty and not
+  // a cleaned absolute path, and FAILED_PRECONDITION if mount_root is
+  // non-empty and not served by the plugin.
   rpc GetPluginInfo(GetPluginInfoRequest) returns (GetPluginInfoResponse);
 
-  // CanProvide reports whether the plugin and its provider are healthy and
-  // able to serve the given OCI image in the requested form under
-  // mount_root. A draining plugin returns can_provide = false.
-  rpc CanProvide(CanProvideRequest) returns (CanProvideResponse);
-
-  // PrepareImage prepares the image in the requested form under mount_root,
-  // adds the holder that holder_id names, and returns the image in that form.
-  // PrepareImageRequest.holder_id describes holders.
+  // PrepareImage prepares the image in the requested form under mount_root
+  // for the host node's OS and architecture, adds the holder that holder_id
+  // names, and returns the image in that form. PrepareImageRequest.holder_id
+  // describes holders.
   //
-  // If the plugin cannot serve the image, or does not serve mount_root,
-  // PrepareImage returns codes.FailedPrecondition so the caller can fall back
-  // to pulling the whole image itself.
+  // If the plugin cannot serve the image, does not support the requested form,
+  // is draining, or does not serve mount_root, PrepareImage returns
+  // FAILED_PRECONDITION so the caller can fall back to pulling the whole
+  // image itself.
   //
   // If the plugin holds no credentials for auth_key, or the registry rejects
-  // them, PrepareImage returns codes.FailedPrecondition with a
+  // them, PrepareImage returns FAILED_PRECONDITION with a
   // google.rpc.ErrorInfo whose reason is an ErrorReason name. A caller that
   // does not read the reason falls back as for any other decline.
   //
-  // After a PrepareImage error other than codes.AlreadyExists or
-  // codes.InvalidArgument, the plugin may have added the holder, so the caller
+  // After a PrepareImage error other than ALREADY_EXISTS or
+  // INVALID_ARGUMENT, the plugin may have added the holder, so the caller
   // calls ReleaseImage for holder_id.
   rpc PrepareImage(PrepareImageRequest) returns (PrepareImageResponse);
 
@@ -90,9 +82,9 @@ service ImageProviderPlugin {
   // once it has no holder under mount_root, and may remove the image's data
   // once it has no holder.
   //
-  // ReleaseImage returns codes.InvalidArgument if holder_id or mount_root is
-  // empty, and codes.FailedPrecondition if the plugin does not serve
-  // mount_root.
+  // ReleaseImage returns INVALID_ARGUMENT if holder_id or mount_root is
+  // empty (or mount_root is not a cleaned absolute path), and
+  // FAILED_PRECONDITION if the plugin does not serve mount_root.
   rpc ReleaseImage(ReleaseImageRequest) returns (ReleaseImageResponse);
 
   // ReconcileImages replaces the plugin's holders under mount_root with the
@@ -104,7 +96,7 @@ service ImageProviderPlugin {
   //
   // If the plugin cannot tell yet whether it can restore a holder, for
   // example because its provider or a remount fails, ReconcileImages fails
-  // with codes.Unavailable and changes no holders. The caller retries it.
+  // with UNAVAILABLE and changes no holders. The caller retries it.
   //
   // A starting plugin restores the holders it recorded before it stopped, so
   // it serves requests that arrive before ReconcileImages with the same
@@ -126,10 +118,10 @@ service ImageProviderPlugin {
   // concurrent ReleaseImage removed, may come back in lost_holders, so the
   // caller ignores the lost holders it is still adding or has released.
   //
-  // ReconcileImages returns codes.InvalidArgument if mount_root is empty,
-  // snapshot_sequence is not positive, or any active_holders entry has an
-  // empty holder_id, and codes.FailedPrecondition if the plugin does not
-  // serve mount_root.
+  // ReconcileImages returns INVALID_ARGUMENT if mount_root is empty or not a
+  // cleaned absolute path, snapshot_sequence is not positive, or any
+  // active_holders entry has an empty holder_id, and FAILED_PRECONDITION if
+  // the plugin does not serve mount_root.
   rpc ReconcileImages(ReconcileImagesRequest) returns (ReconcileImagesResponse);
 
   // SetCredentials creates or replaces the registry credentials that
@@ -149,12 +141,12 @@ service ImageProviderPlugin {
   // AUTH_REFRESH_REQUIRED before its credentials expire, and when its
   // credentials for the auth_key change. If the plugin stores the
   // credentials but cannot give them to its provider, SetCredentials returns
-  // codes.Unavailable and the caller retries with the same generation.
+  // UNAVAILABLE and the caller retries with the same generation.
   //
-  // SetCredentials returns codes.InvalidArgument if mount_root, auth_key or
-  // auth is empty or generation is not positive, and
-  // codes.FailedPrecondition if the plugin does not serve mount_root. A
-  // draining plugin still serves it, for the holders it has.
+  // SetCredentials returns INVALID_ARGUMENT if mount_root (or uncleaned path),
+  // auth_key or auth is empty or generation is not positive, and
+  // FAILED_PRECONDITION if the plugin does not serve mount_root. A draining
+  // plugin still serves it, for the holders it has.
   rpc SetCredentials(SetCredentialsRequest) returns (SetCredentialsResponse);
 }
 
@@ -181,14 +173,15 @@ enum ErrorReason {
 
 // ImageForm is the form in which the plugin returns an image.
 //
-// New forms extend the API. Each new form adds an ImageForm value and a
-// matching arm in PrepareImageResponse.image, for example IMAGE_FORM_BLK
-// for a block device that a microVM attaches. A plugin that does not
-// support a form returns can_provide = false from CanProvide, and
-// codes.FailedPrecondition from PrepareImage.
+// New forms extend the API additively. Each distinct attachment mode adds its
+// own ImageForm value and a matching sibling field in PrepareImageResponse
+// (for example, a dedicated flat-extent EROFS VMDK form for microVMs rather
+// than overloading one generic block form). A plugin advertises the forms it
+// supports in GetPluginInfoResponse.supported_forms and returns
+// FAILED_PRECONDITION from PrepareImage for unsupported forms.
 enum ImageForm {
   // IMAGE_FORM_UNSPECIFIED is invalid. Requests that carry it fail with
-  // codes.InvalidArgument.
+  // INVALID_ARGUMENT.
   IMAGE_FORM_UNSPECIFIED = 0;
 
   // IMAGE_FORM_ROOTFS returns the image as one read-only root filesystem
@@ -198,36 +191,68 @@ enum ImageForm {
 
 // RegistryAuth carries resolved registry credentials, for example from a
 // kubelet credential provider or imagePullSecrets, for one auth_key.
+//
+// Credential precedence follows Docker/OCI AuthConfig: username and password
+// take precedence when set; otherwise auth is decoded as base64
+// "username:password". identity_token and registry_token carry OAuth2 refresh
+// and pre-issued bearer tokens respectively.
+//
+// A RegistryAuth is considered empty if the message is unset or all five
+// credential fields (username, password, auth, identity_token, registry_token)
+// are empty, regardless of server_address.
 message RegistryAuth {
+  // username is the registry basic-auth username.
   string username = 1;
+
+  // password is the registry basic-auth password.
   string password = 2 [ debug_redact = true ];
+
+  // auth is the base64-encoded "username:password" string, used when username
+  // and password are not set directly.
   string auth = 3 [ debug_redact = true ];
+
+  // server_address is an optional, informational registry host or URL (for
+  // example "us-central1-docker.pkg.dev"). Plugins do not require it or
+  // validate it against PrepareImageRequest.image_ref.
   string server_address = 4;
+
+  // identity_token is an OAuth2 refresh or identity token used to obtain a
+  // registry bearer token.
   string identity_token = 5 [ debug_redact = true ];
+
+  // registry_token is a pre-issued bearer token sent directly to the registry.
   string registry_token = 6 [ debug_redact = true ];
 }
 
+// GetPluginInfoRequest asks the plugin for its identity, lifecycle state,
+// supported forms, and optional mount_root-scoped status.
 message GetPluginInfoRequest {
-  // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 1;
+  // mount_root optionally scopes auth_keys_needing_credentials and
+  // max_sequence in the response to this caller's mount root. When empty (for
+  // example during a readiness probe), those mount_root-scoped fields are
+  // omitted. When non-empty, it must be a cleaned absolute path served by the
+  // plugin.
+  string mount_root = 1;
 }
 
 // PluginState is the plugin's lifecycle state on the node. A caller treats
 // PLUGIN_STATE_UNSPECIFIED and values it does not know as "do not use the
 // plugin, and do not evict workloads".
 enum PluginState {
+  // PLUGIN_STATE_UNSPECIFIED means the state was not set.
   PLUGIN_STATE_UNSPECIFIED = 0;
 
   // PLUGIN_STATE_SERVING means the plugin serves PrepareImage normally.
   PLUGIN_STATE_SERVING = 1;
 
   // PLUGIN_STATE_DRAINING means the plugin is shutting down, for example
-  // after SIGTERM during a RollingUpdate. It declines CanProvide and
-  // PrepareImage, and its holders' workloads should cycle so it can
-  // unmount.
+  // after SIGTERM during a RollingUpdate. It declines PrepareImage, and its
+  // holders' workloads should cycle so it can unmount.
   PLUGIN_STATE_DRAINING = 2;
 }
 
+// GetPluginInfoResponse reports plugin identity, lifecycle state, supported
+// forms, and optional mount_root-scoped state.
 message GetPluginInfoResponse {
   // provider_name identifies the image provider, for example "riptide" or
   // "nydus".
@@ -240,43 +265,30 @@ message GetPluginInfoResponse {
   // caller that sees a new instance_id calls ReconcileImages.
   string instance_id = 3;
 
-  // auth_keys_needing_credentials are the auth_keys across all mount roots
-  // whose holders need credentials now, for example because the plugin
-  // restarted or the registry rejected the credentials it holds. Because
-  // GetPluginInfoRequest has no mount_root, this lists every client's
-  // entries; each caller calls SetCredentials only on entries matching its
-  // own mount_root.
+  // auth_keys_needing_credentials are the auth_keys under the requested
+  // mount_root whose holders need credentials now, for example because the
+  // plugin restarted or the registry rejected the credentials it holds.
+  // Omitted when GetPluginInfoRequest.mount_root is empty.
   repeated AuthKeyRef auth_keys_needing_credentials = 4;
 
-  // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 5;
+  // supported_forms lists the ImageForm values the plugin can serve.
+  repeated ImageForm supported_forms = 5;
+
+  // max_sequence is the highest PrepareImageRequest.sequence the plugin holds
+  // for the requested mount_root (0 when none exist or when mount_root is
+  // empty). Callers advance their local sequence counter above max_sequence so
+  // a backward wall-clock step across a caller restart cannot pin leaked
+  // holders during ReconcileImages.
+  int64 max_sequence = 6;
 }
 
 // AuthKeyRef identifies an auth_key under a mount_root.
 message AuthKeyRef {
+  // mount_root is the mount root that scopes auth_key.
   string mount_root = 1;
+
+  // auth_key is the caller-chosen credential key needing SetCredentials.
   string auth_key = 2;
-
-  // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 3;
-}
-
-// CanProvideRequest carries no registry credentials.
-message CanProvideRequest {
-  // image_ref is an OCI image reference, tagged or digest-pinned.
-  string image_ref = 1;
-
-  // form is the image form the caller needs. A plugin that cannot
-  // produce it returns can_provide = false.
-  ImageForm form = 2;
-
-  // mount_root is the caller's mount root. See PrepareImageRequest. A plugin
-  // that does not serve it returns can_provide = false. It must not be
-  // empty.
-  string mount_root = 3;
-
-  // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 4;
 }
 
 // AuthRefresh says whether the caller must keep setting credentials for an
@@ -296,17 +308,15 @@ enum AuthRefresh {
   AUTH_REFRESH_REQUIRED = 2;
 }
 
-message CanProvideResponse {
-  // can_provide reports whether the plugin can serve this image.
-  bool can_provide = 1;
-
-  // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 2;
-}
-
+// PrepareImageRequest asks the plugin to prepare an OCI image in a specific
+// form and register a holder under mount_root.
 message PrepareImageRequest {
-  // image_ref is an OCI image reference, tagged or digest-pinned. The plugin
-  // resolves a tagged reference to image_digest.
+  // image_ref is an OCI image reference, tagged or digest-pinned. For a
+  // digest-pinned reference, the plugin may serve a cached image after
+  // verifying access. For a tagged reference, the plugin may serve a cached
+  // resolution while the image remains cached and credentials have not
+  // rotated; callers needing immutable resolution should pass a digest-pinned
+  // reference.
   string image_ref = 1;
 
   // form is the image form to return.
@@ -325,13 +335,13 @@ message PrepareImageRequest {
   // If the plugin already has the holder for this image_ref, form and
   // auth_key, PrepareImage returns the image again and adds no new holder,
   // so the caller can retry it. If the holder has a different image_ref,
-  // form or auth_key, PrepareImage returns codes.AlreadyExists.
+  // form or auth_key, PrepareImage returns ALREADY_EXISTS.
   string holder_id = 3;
 
-  // mount_root is a host directory that the plugin owns and the caller does
-  // not write to. The plugin returns the image under it. Each client uses
-  // one fixed mount_root, which also scopes its holders and credentials. It
-  // must not be empty.
+  // mount_root is a cleaned absolute host directory path that the plugin owns
+  // and the caller does not write to. The plugin returns the image under it.
+  // Each client uses one fixed mount_root, which also scopes its holders and
+  // credentials. It must not be empty.
   string mount_root = 4;
 
   // auth_key names the credentials, set with SetCredentials, that the plugin
@@ -343,102 +353,93 @@ message PrepareImageRequest {
   // access to one registry repository. auth_key stays the same for the same
   // credentials, and carries no secret, since the plugin logs it.
   //
-  // The first PrepareImage for each auth_key, normalized image repository, and
-  // image digest under mount_root, including an empty auth_key, resolves the
-  // image with that auth_key's credentials even if the plugin already holds
-  // the image, so the registry decides whether they grant access.
+  // The first PrepareImage for each auth_key, repository, and image digest
+  // under mount_root (including an empty auth_key), and the first
+  // PrepareImage for a new holder after SetCredentials advances generation,
+  // resolves the image with that auth_key's credentials even if the plugin
+  // already holds the image, so the registry decides whether they grant
+  // access.
   string auth_key = 5;
 
   // sequence orders this call against ReconcileImages under mount_root. See
   // ReconcileImagesRequest.snapshot_sequence. Each sequence a caller sends
   // must be strictly higher than any it sent before, for example
-  // max(last+1, wall-clock ns), so a backward clock step within the caller
-  // cannot reorder calls while values still advance across caller restarts. A
-  // retry uses a new sequence, and the plugin keeps the highest one per
-  // holder. It must be positive.
+  // max(last+1, wall-clock ns), and above any max_sequence reported by
+  // GetPluginInfo or ReconcileImages. A retry uses a new sequence, and the
+  // plugin keeps the highest one per holder. It must be positive.
   int64 sequence = 6;
-
-  // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 7;
 }
 
 // Rootfs is the image's read-only root filesystem on the host, with all
 // layers applied and no whiteouts left. It stays mounted and unchanged while
 // the image has holders. The caller must not write to it.
 message Rootfs {
-  // dir is the host path of the root filesystem directory, under the
+  // dir is the absolute host path of the root filesystem directory, under the
   // request's mount_root. The caller may stack an overlayfs on dir, so dir
   // must be at most one stacking filesystem, such as overlayfs, deep.
   //
-  // dir depends only on mount_root, normalized image repository, image_digest,
-  // and form, so two repositories sharing a digest get distinct directories
-  // and dir stays the same across plugin restarts, including upgrades such as
-  // a RollingUpdate. The normalized image repository is the canonical registry
-  // and repository path without tag or digest, with default registry and
-  // library prefixes expanded (for example "index.docker.io/library/alpine"
-  // for "alpine:latest"). A plugin keeps the same normalization across
-  // restarts and upgrades. A holder that a restarted plugin restores has its
-  // image at the same dir.
+  // For an active holder, dir stays valid and unchanged for the lifetime of
+  // the holder, including across plugin restarts and upgrades (the plugin
+  // persists dir in its own holder state). Distinct repositories sharing a
+  // digest must not alias each other's access control.
   string dir = 1;
 }
 
+// PrepareImageResponse returns the resolved image metadata and prepared image
+// payload in the requested form.
 message PrepareImageResponse {
-  // image_digest is the resolved OCI manifest digest ("sha256:<hex>").
+  // image_digest is the resolved top-level OCI descriptor digest
+  // ("sha256:<hex>") for image_ref: the OCI Image Index (manifest list)
+  // digest for a multi-arch image, or the image manifest digest for a
+  // single-arch image. When image_ref is digest-pinned, image_digest equals
+  // that pinned digest. Platform selection uses the host node's OS and
+  // architecture.
   string image_digest = 1;
 
-  // config_json is the JSON-encoded OCI v1.Config (entrypoint, cmd, env, user,
-  // working_dir) for the resolved image.
+  // config_json is the JSON-encoded inner "config" object of the OCI Image
+  // Configuration (ocispec.ImageConfig: User, ExposedPorts, Env, Entrypoint,
+  // Cmd, Volumes, WorkingDir, Labels, StopSignal) for the resolved
+  // host-platform image, not the outer OCI Image document ("architecture",
+  // "os", "rootfs", "config").
   bytes config_json = 2;
 
   // provider_name identifies the image provider, for example "riptide" or
   // "nydus".
   string provider_name = 3;
 
-  // image holds the image in the requested form. A caller rejects a
-  // response whose image does not match the form it asked for.
-  //
-  // Each ImageForm has one arm here. A new form adds a new arm, for example
-  // a block device for IMAGE_FORM_BLK.
-  oneof image {
-    // rootfs is set for IMAGE_FORM_ROOTFS.
-    Rootfs rootfs = 4;
-  }
+  // rootfs is set when the requested form is IMAGE_FORM_ROOTFS. Exactly one
+  // image payload field is set on PrepareImageResponse, matching
+  // PrepareImageRequest.form. Future ImageForm values add new sibling fields
+  // here (without protobuf oneof).
+  Rootfs rootfs = 4;
 
   // auth_refresh says whether the caller must keep calling SetCredentials on
   // the holder's auth_key.
   AuthRefresh auth_refresh = 5;
-
-  // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 6;
 }
 
+// ReleaseImageRequest removes one holder under mount_root.
 message ReleaseImageRequest {
   // holder_id is the holder_id the caller passed to PrepareImage.
   string holder_id = 1;
 
   // mount_root is the mount_root the caller passed to PrepareImage.
   string mount_root = 2;
-
-  // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 3;
 }
 
-message ReleaseImageResponse {
-  // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 1;
-}
+// ReleaseImageResponse is returned when ReleaseImage succeeds.
+message ReleaseImageResponse {}
 
 // ActiveHolder is a holder that a surviving workload still needs. The plugin
-// keeps a record of each holder's image, form, auth_key and sequence that
-// survives plugin restarts, so the caller sends only the holder_id.
+// keeps a record of each holder's image, form, dir, auth_key and sequence
+// that survives plugin restarts, so the caller sends only the holder_id.
 message ActiveHolder {
   // holder_id is the holder_id the caller passed to PrepareImage.
   string holder_id = 1;
-
-  // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 2;
 }
 
+// ReconcileImagesRequest reconciles the plugin's holders under mount_root
+// against the caller's surviving workloads.
 message ReconcileImagesRequest {
   // active_holders are all the holders under mount_root that the caller's
   // workloads still need.
@@ -453,9 +454,6 @@ message ReconcileImagesRequest {
   // had a higher sequence, even if active_holders does not list it. It must
   // be positive.
   int64 snapshot_sequence = 3;
-
-  // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 4;
 }
 
 // LostHolder is an active holder that the plugin lost for good.
@@ -466,22 +464,26 @@ message LostHolder {
   // message says why the plugin lost the holder, for example because it has
   // no record of the holder or the image's data is gone.
   string message = 2;
-
-  // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 3;
 }
 
+// ReconcileImagesResponse reports lost active holders and the plugin's
+// high-water sequence under mount_root.
 message ReconcileImagesResponse {
   // lost_holders are the active_holders that the plugin lost for good: it has
   // no record of the holder, or the image's data is gone. The plugin no
   // longer has them, and the caller stops their workloads. If the plugin
-  // cannot tell yet, ReconcileImages fails with codes.Unavailable instead.
+  // cannot tell yet, ReconcileImages fails with UNAVAILABLE instead.
   repeated LostHolder lost_holders = 1;
 
-  // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 2;
+  // max_sequence is the highest PrepareImageRequest.sequence the plugin holds
+  // under mount_root after reconciliation (0 when no holders remain). Callers
+  // advance their local sequence counter above max_sequence to recover from
+  // backward wall-clock steps across restarts.
+  int64 max_sequence = 2;
 }
 
+// SetCredentialsRequest creates or replaces registry credentials for an
+// auth_key under mount_root.
 message SetCredentialsRequest {
   // mount_root is the caller's mount root. It scopes the credentials, like
   // holders. It must not be empty.
@@ -491,7 +493,7 @@ message SetCredentialsRequest {
   // must not be empty.
   string auth_key = 2;
 
-  // auth is the registry credentials. It must not be empty.
+  // auth is the registry credentials. It must not be empty (see RegistryAuth).
   RegistryAuth auth = 3;
 
   // generation orders the writes for auth_key. The plugin keeps the
@@ -501,11 +503,10 @@ message SetCredentialsRequest {
   // higher than any the caller sent before, for example
   // max(last+1, wall-clock ns). It must be positive.
   int64 generation = 4;
-
-  // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 5;
 }
 
+// SetCredentialsResponse reports the held generation and whether periodic
+// credential refresh is required for auth_key.
 message SetCredentialsResponse {
   // generation is the generation the plugin holds after the call. It is
   // higher than the request's when a newer write landed first.
@@ -515,7 +516,4 @@ message SetCredentialsResponse {
   // auth_key. It is AUTH_REFRESH_REQUIRED while a holder with auth_key reads
   // the registry with the caller's credentials.
   AuthRefresh auth_refresh = 2;
-
-  // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 3;
 }

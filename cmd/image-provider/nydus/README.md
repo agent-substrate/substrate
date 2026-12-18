@@ -34,7 +34,7 @@ base case:
   Ubuntu and COS) using `/dev/fuse`, with no Dragonfly control plane, no
   dedicated seed nodes, and no runtime kernel-module compilation.
 - Exercises the full `ImageProviderPlugin` gRPC contract (`GetPluginInfo`,
-  `CanProvide`, `SetCredentials`, `PrepareImage`, `ReleaseImage`,
+  `GetPluginInfo`, `SetCredentials`, `PrepareImage`, `ReleaseImage`,
   `ReconcileImages`, decline/fallback for non-Nydus images, and `SIGTERM`
   drain). `SetCredentials` writes username/password credentials (including
   OAuth access tokens such as Artifact Registry `oauth2accesstoken`, or

@@ -43,8 +43,11 @@ type Client struct {
 	InstanceID string
 	// AuthKeysNeedingCredentials is returned by Info.
 	AuthKeysNeedingCredentials []string
+	// SupportedForms is returned by Info. Empty defaults to [IMAGE_FORM_ROOTFS].
+	SupportedForms []imageprovider.ImageForm
+	// MaxSequence is returned by Info.
+	MaxSequence int64
 
-	CanProvideFunc     func(ctx context.Context, req *client.CanProvideRequest) (bool, error)
 	InfoFunc           func(ctx context.Context) (*client.PluginInfo, error)
 	PrepareImageFunc   func(ctx context.Context, req *client.PrepareRequest) (*client.PrepareResult, error)
 	ReleaseImageFunc   func(ctx context.Context, req *client.ReleaseRequest) error
@@ -82,28 +85,23 @@ func (m *Client) Sequence() int64 {
 	return m.lastSeq
 }
 
-// CanProvide calls CanProvideFunc if set, and returns true otherwise.
-func (m *Client) CanProvide(ctx context.Context, req *client.CanProvideRequest) (bool, error) {
-	m.mu.Lock()
-	fn := m.CanProvideFunc
-	m.mu.Unlock()
-	if fn != nil {
-		return fn(ctx, req)
-	}
-	return true, nil
-}
-
 // Info calls InfoFunc if set. Otherwise it returns ProviderName,
-// PluginState, InstanceID and AuthKeysNeedingCredentials, with
-// PLUGIN_STATE_UNSPECIFIED reported as PLUGIN_STATE_SERVING.
+// PluginState, InstanceID, AuthKeysNeedingCredentials, SupportedForms and
+// MaxSequence, with PLUGIN_STATE_UNSPECIFIED reported as PLUGIN_STATE_SERVING.
 func (m *Client) Info(ctx context.Context) (*client.PluginInfo, error) {
 	m.mu.Lock()
 	fn := m.InfoFunc
+	forms := slices.Clone(m.SupportedForms)
+	if len(forms) == 0 {
+		forms = []imageprovider.ImageForm{imageprovider.ImageForm_IMAGE_FORM_ROOTFS}
+	}
 	info := &client.PluginInfo{
 		ProviderName:               m.ProviderName,
 		State:                      m.PluginState,
 		InstanceID:                 m.InstanceID,
 		AuthKeysNeedingCredentials: slices.Clone(m.AuthKeysNeedingCredentials),
+		SupportedForms:             forms,
+		MaxSequence:                m.MaxSequence,
 	}
 	m.mu.Unlock()
 	if fn != nil {

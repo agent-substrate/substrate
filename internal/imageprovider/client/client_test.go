@@ -48,17 +48,16 @@ const testMountRoot = "/var/lib/ate/image-provider"
 type fakeServer struct {
 	imageprovider.UnimplementedImageProviderPluginServer
 
-	infoResp       *imageprovider.GetPluginInfoResponse
-	canProvideResp *imageprovider.CanProvideResponse
-	prepareResp    *imageprovider.PrepareImageResponse
-	prepareErr     error
-	releaseErr     error
-	reconcileResp  *imageprovider.ReconcileImagesResponse
-	setCredsResp   *imageprovider.SetCredentialsResponse
-	setCredsErr    error
+	infoResp      *imageprovider.GetPluginInfoResponse
+	prepareResp   *imageprovider.PrepareImageResponse
+	prepareErr    error
+	releaseErr    error
+	reconcileResp *imageprovider.ReconcileImagesResponse
+	setCredsResp  *imageprovider.SetCredentialsResponse
+	setCredsErr   error
 
 	mu                  sync.Mutex
-	lastCanProvide      *imageprovider.CanProvideRequest
+	lastInfo            *imageprovider.GetPluginInfoRequest
 	lastPrepare         *imageprovider.PrepareImageRequest
 	lastRelease         *imageprovider.ReleaseImageRequest
 	lastReleaseDeadline time.Time
@@ -67,15 +66,11 @@ type fakeServer struct {
 	lastSetCreds        *imageprovider.SetCredentialsRequest
 }
 
-func (s *fakeServer) GetPluginInfo(context.Context, *imageprovider.GetPluginInfoRequest) (*imageprovider.GetPluginInfoResponse, error) {
-	return s.infoResp, nil
-}
-
-func (s *fakeServer) CanProvide(_ context.Context, req *imageprovider.CanProvideRequest) (*imageprovider.CanProvideResponse, error) {
+func (s *fakeServer) GetPluginInfo(_ context.Context, req *imageprovider.GetPluginInfoRequest) (*imageprovider.GetPluginInfoResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.lastCanProvide = req
-	return s.canProvideResp, nil
+	s.lastInfo = req
+	return s.infoResp, nil
 }
 
 func (s *fakeServer) PrepareImage(_ context.Context, req *imageprovider.PrepareImageRequest) (*imageprovider.PrepareImageResponse, error) {
@@ -164,78 +159,6 @@ func startFakeServer(t *testing.T, srv *fakeServer, opts ...client.Option) *clie
 	}
 	t.Cleanup(func() { _ = c.Close() })
 	return c
-}
-
-func TestGRPCClientCanProvide(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		req        *client.CanProvideRequest
-		canProvide bool
-		wantErr    bool
-	}{
-		{
-			name:       "rootfs true",
-			req:        &client.CanProvideRequest{ImageRef: "example.com/app:v1", Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS},
-			canProvide: true,
-		},
-		{
-			name:       "rootfs false",
-			req:        &client.CanProvideRequest{ImageRef: "example.com/app:v1", Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS},
-			canProvide: false,
-		},
-		{
-			// An empty ImageRef probes plugin readiness.
-			name:       "readiness probe empty image ref",
-			req:        &client.CanProvideRequest{Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS},
-			canProvide: true,
-		},
-		{
-			// Unknown non-unspecified forms are forwarded so the plugin can decline them.
-			name:       "unknown form forwarded",
-			req:        &client.CanProvideRequest{ImageRef: "example.com/app:v1", Form: imageprovider.ImageForm(99)},
-			canProvide: false,
-		},
-		{
-			name:    "nil request",
-			req:     nil,
-			wantErr: true,
-		},
-		{
-			name:    "unspecified form",
-			req:     &client.CanProvideRequest{ImageRef: "example.com/app:v1"},
-			wantErr: true,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fake := &fakeServer{canProvideResp: &imageprovider.CanProvideResponse{CanProvide: tc.canProvide}}
-			c := startFakeServer(t, fake)
-
-			ok, err := c.CanProvide(t.Context(), tc.req)
-			if gotErr := err != nil; gotErr != tc.wantErr {
-				t.Fatalf("CanProvide error = %v, want error %v", err, tc.wantErr)
-			}
-			if tc.wantErr {
-				if status.Code(err) != codes.InvalidArgument {
-					t.Errorf("CanProvide error code = %v, want InvalidArgument (%v)", status.Code(err), err)
-				}
-				if fake.lastCanProvide != nil {
-					t.Errorf("CanProvide sent %v, want no call", fake.lastCanProvide)
-				}
-				return
-			}
-			if ok != tc.canProvide {
-				t.Errorf("CanProvide = %v, want %v", ok, tc.canProvide)
-			}
-			want := &imageprovider.CanProvideRequest{
-				ImageRef:  tc.req.ImageRef,
-				Form:      tc.req.Form,
-				MountRoot: testMountRoot,
-			}
-			if !proto.Equal(fake.lastCanProvide, want) {
-				t.Errorf("CanProvide sent %v, want %v", fake.lastCanProvide, want)
-			}
-		})
-	}
 }
 
 func TestGRPCClientInfo(t *testing.T) {
@@ -335,9 +258,9 @@ func TestGRPCClientNoSocket(t *testing.T) {
 	}
 	defer c.Close()
 
-	ok, err := c.CanProvide(t.Context(), &client.CanProvideRequest{ImageRef: "example.com/app:v1", Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS})
-	if !errors.Is(err, client.ErrNoPlugin) || ok {
-		t.Errorf("CanProvide = (%v, %v), want (false, ErrNoPlugin)", ok, err)
+	_, err = c.PrepareImage(t.Context(), &client.PrepareRequest{ImageRef: "example.com/app:v1", Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS, HolderID: "h1"})
+	if !errors.Is(err, client.ErrNoPlugin) {
+		t.Errorf("PrepareImage = %v, want ErrNoPlugin", err)
 	}
 	info, err := c.Info(t.Context())
 	if err != nil || !reflect.DeepEqual(*info, client.PluginInfo{}) {
@@ -358,10 +281,8 @@ func TestGRPCClientPrepareImage(t *testing.T) {
 			ImageDigest:  "sha256:abc123",
 			ConfigJson:   cfgJSON,
 			ProviderName: "riptide",
-			Image: &imageprovider.PrepareImageResponse_Rootfs{
-				Rootfs: &imageprovider.Rootfs{Dir: testMountRoot + "/riptide/./img/"},
-			},
-			AuthRefresh: imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED,
+			Rootfs:       &imageprovider.Rootfs{Dir: testMountRoot + "/riptide/./img/"},
+			AuthRefresh:  imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED,
 		},
 	}
 	// The keychain is only for SetCredentials. PrepareImage sends no
@@ -489,7 +410,7 @@ func TestGRPCClientSequence(t *testing.T) {
 func rootfsResp(dir string) *imageprovider.PrepareImageResponse {
 	return &imageprovider.PrepareImageResponse{
 		ImageDigest: "sha256:abc123",
-		Image:       &imageprovider.PrepareImageResponse_Rootfs{Rootfs: &imageprovider.Rootfs{Dir: dir}},
+		Rootfs:      &imageprovider.Rootfs{Dir: dir},
 	}
 }
 
@@ -906,9 +827,7 @@ func TestGRPCClientSetCredentialsContextKeychain(t *testing.T) {
 func TestGRPCClientAuthRefreshAndNegativeCounters(t *testing.T) {
 	fake := &fakeServer{
 		prepareResp: &imageprovider.PrepareImageResponse{
-			Image: &imageprovider.PrepareImageResponse_Rootfs{
-				Rootfs: &imageprovider.Rootfs{Dir: filepath.Join(testMountRoot, "img")},
-			},
+			Rootfs: &imageprovider.Rootfs{Dir: filepath.Join(testMountRoot, "img")},
 		},
 		setCredsResp: &imageprovider.SetCredentialsResponse{Generation: 1},
 	}
@@ -1000,7 +919,7 @@ func TestGRPCClientProviderNameHygiene(t *testing.T) {
 		infoResp: &imageprovider.GetPluginInfoResponse{ProviderName: "riptide"},
 		prepareResp: &imageprovider.PrepareImageResponse{
 			ProviderName: "bad-plugin",
-			Image:        &imageprovider.PrepareImageResponse_Rootfs{Rootfs: &imageprovider.Rootfs{Dir: "/var/lib/other/img"}},
+			Rootfs:       &imageprovider.Rootfs{Dir: "/var/lib/other/img"},
 		},
 	}
 	c := startFakeServer(t, fake)
@@ -1041,13 +960,13 @@ func TestGRPCClientProviderNameHygiene(t *testing.T) {
 		t.Errorf("Name after empty provider_name response = %q, want riptide", c.Name())
 	}
 
-	// PrepareImage before any Info/CanProvide still syncs lastSocketInfo so a
-	// following CanProvide does not wipe Name().
+	// PrepareImage before any Info still syncs lastSocketInfo so a
+	// following Info does not wipe Name().
 	fake2 := &fakeServer{
-		canProvideResp: &imageprovider.CanProvideResponse{CanProvide: true},
+		infoResp: &imageprovider.GetPluginInfoResponse{State: imageprovider.PluginState_PLUGIN_STATE_SERVING},
 		prepareResp: &imageprovider.PrepareImageResponse{
 			ProviderName: "nydus",
-			Image:        &imageprovider.PrepareImageResponse_Rootfs{Rootfs: &imageprovider.Rootfs{Dir: testMountRoot + "/img"}},
+			Rootfs:       &imageprovider.Rootfs{Dir: testMountRoot + "/img"},
 		},
 	}
 	c2 := startFakeServer(t, fake2)
@@ -1061,11 +980,11 @@ func TestGRPCClientProviderNameHygiene(t *testing.T) {
 	if c2.Name() != "nydus" {
 		t.Fatalf("Name after PrepareImage = %q, want nydus", c2.Name())
 	}
-	if ok, err := c2.CanProvide(t.Context(), &client.CanProvideRequest{ImageRef: "gcr.io/proj/img:v1", Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS}); err != nil || !ok {
-		t.Fatalf("CanProvide = (%v, %v), want (true, nil)", ok, err)
+	if _, err := c2.Info(t.Context()); err != nil {
+		t.Fatalf("Info = %v, want nil", err)
 	}
 	if c2.Name() != "nydus" {
-		t.Errorf("Name after CanProvide = %q, want nydus", c2.Name())
+		t.Errorf("Name after Info = %q, want nydus", c2.Name())
 	}
 
 	// A stale GetPluginInfo response finishing after the socket disappears must
@@ -1186,8 +1105,8 @@ func TestIsSocketAvailableAndErrors(t *testing.T) {
 				t.Fatalf("NewGRPCClient: %v", err)
 			}
 			defer c.Close()
-			if _, err := c.CanProvide(t.Context(), &client.CanProvideRequest{ImageRef: "example.com/a:v1", Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS}); err == nil || errors.Is(err, client.ErrNoPlugin) {
-				t.Errorf("CanProvide error = %v, want non-ErrNoPlugin error", err)
+			if _, err := c.PrepareImage(t.Context(), &client.PrepareRequest{ImageRef: "example.com/a:v1", Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS, HolderID: "h1"}); err == nil || errors.Is(err, client.ErrNoPlugin) {
+				t.Errorf("PrepareImage error = %v, want non-ErrNoPlugin error", err)
 			}
 			if _, err := c.Info(t.Context()); err == nil {
 				t.Error("Info succeeded, want error")
@@ -1218,8 +1137,8 @@ func TestIsSocketAvailableAndErrors(t *testing.T) {
 			t.Fatalf("NewGRPCClient: %v", err)
 		}
 		defer c.Close()
-		if _, err := c.CanProvide(t.Context(), &client.CanProvideRequest{ImageRef: "example.com/a:v1", Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS}); !errors.Is(err, os.ErrPermission) || errors.Is(err, client.ErrNoPlugin) {
-			t.Errorf("CanProvide error = %v, want ErrPermission (not ErrNoPlugin)", err)
+		if _, err := c.PrepareImage(t.Context(), &client.PrepareRequest{ImageRef: "example.com/a:v1", Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS, HolderID: "h1"}); !errors.Is(err, os.ErrPermission) || errors.Is(err, client.ErrNoPlugin) {
+			t.Errorf("PrepareImage error = %v, want ErrPermission (not ErrNoPlugin)", err)
 		}
 		if _, err := c.Info(t.Context()); !errors.Is(err, os.ErrPermission) {
 			t.Errorf("Info error = %v, want ErrPermission", err)
@@ -1248,9 +1167,9 @@ func TestGRPCClientStaleSocket(t *testing.T) {
 	}
 	defer c.Close()
 
-	canOK, err := c.CanProvide(t.Context(), &client.CanProvideRequest{ImageRef: "example.com/a:v1", Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS})
-	if canOK || err == nil || errors.Is(err, client.ErrNoPlugin) || status.Code(err) != codes.Unavailable {
-		t.Errorf("CanProvide(stale) = (%v, %v), want (false, codes.Unavailable)", canOK, err)
+	_, err = c.PrepareImage(t.Context(), &client.PrepareRequest{ImageRef: "example.com/a:v1", Form: imageprovider.ImageForm_IMAGE_FORM_ROOTFS, HolderID: "h1"})
+	if err == nil || errors.Is(err, client.ErrNoPlugin) || status.Code(err) != codes.Unavailable {
+		t.Errorf("PrepareImage(stale) = %v, want codes.Unavailable", err)
 	}
 	info, err := c.Info(t.Context())
 	if info != nil || err == nil || status.Code(err) != codes.Unavailable {
@@ -1483,7 +1402,7 @@ func TestGRPCClientSocketRestartAndRenameRecovery(t *testing.T) {
 			enteredBackoff := false
 			for range 5 {
 				err := tc.call(t.Context(), c)
-				if err != nil && strings.Contains(err.Error(), "no such file or directory") {
+				if err != nil && (strings.Contains(err.Error(), "no such file or directory") || errors.Is(err, client.ErrNoPlugin)) {
 					enteredBackoff = true
 					break
 				}

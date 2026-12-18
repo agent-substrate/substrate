@@ -526,6 +526,22 @@ func boolInt(b bool) int {
 	return 0
 }
 
+// AuthKeysNeedingCredentialsFor returns the auth keys under mountRoot whose
+// holders need credentials.
+func (d *Driver) AuthKeysNeedingCredentialsFor(mountRoot string) []*imageprovider.AuthKeyRef {
+	if mountRoot == "" {
+		return nil
+	}
+	all := d.AuthKeysNeedingCredentials()
+	var out []*imageprovider.AuthKeyRef
+	for _, ref := range all {
+		if ref.GetMountRoot() == mountRoot {
+			out = append(out, ref)
+		}
+	}
+	return out
+}
+
 // AuthKeysNeedingCredentials returns the auth keys whose holders need
 // credentials now, sorted: those without credentials, for example after a
 // restart, and those whose credentials the provider did not take or the

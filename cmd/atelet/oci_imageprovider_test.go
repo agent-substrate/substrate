@@ -107,9 +107,8 @@ func TestImageSourceEnsure(t *testing.T) {
 		gateOff bool
 		// cached pulls ref into the cache first.
 		cached bool
-		// cancelled cancels the caller's ctx during CanProvide.
-		cancelled  bool
-		canProvide func(context.Context, *providerclient.CanProvideRequest) (bool, error)
+		// cancelled cancels the caller's ctx during SetCredentials.
+		cancelled bool
 		// credsSet records the auth key's credentials as set already.
 		credsSet bool
 		// credsUnsupported records that the plugin does not implement
@@ -263,24 +262,13 @@ func TestImageSourceEnsure(t *testing.T) {
 		cached: true,
 		result: pinnedResult,
 	}, {
-		name: "no plugin socket is not a request",
-		canProvide: func(context.Context, *providerclient.CanProvideRequest) (bool, error) {
-			return false, providerclient.ErrNoPlugin
-		},
-	}, {
-		name:        "provider declines",
-		canProvide:  func(context.Context, *providerclient.CanProvideRequest) (bool, error) { return false, nil },
-		wantOutcome: ateattr.ImageProviderOutcomeDeclined,
+		name:     "no plugin socket is not a request",
+		setErr:   providerclient.ErrNoPlugin,
+		wantSets: 1,
 	}, {
 		name:      "caller gives up is not a plugin failure",
 		cancelled: true,
-	}, {
-		name: "CanProvide fails",
-		canProvide: func(context.Context, *providerclient.CanProvideRequest) (bool, error) {
-			return false, status.Error(codes.Unavailable, "plugin restarting")
-		},
-		wantOutcome:   ateattr.ImageProviderOutcomeError,
-		wantErrorType: "Unavailable",
+		wantSets:  1,
 	}, {
 		name: "PrepareImage not supported",
 		prepare: func(context.Context, *providerclient.PrepareRequest) (*providerclient.PrepareResult, error) {
@@ -346,22 +334,13 @@ func TestImageSourceEnsure(t *testing.T) {
 				}
 			}
 			provider := providermock.New("nydus")
-			provider.CanProvideFunc = func(ctx context.Context, req *providerclient.CanProvideRequest) (bool, error) {
-				if _, ok := ctx.Deadline(); !ok {
-					t.Error("CanProvide got no deadline")
-				}
-				if tc.cancelled {
-					cancel()
-					return false, fmt.Errorf("calling CanProvide on image provider: %w", status.FromContextError(ctx.Err()).Err())
-				}
-				if tc.canProvide != nil {
-					return tc.canProvide(ctx, req)
-				}
-				return true, nil
-			}
 			provider.SetCredentialsFunc = func(ctx context.Context, _ *providerclient.SetCredentialsRequest) (*providerclient.SetCredentialsResult, error) {
 				if _, ok := ctx.Deadline(); !ok {
 					t.Error("SetCredentials got no deadline")
+				}
+				if tc.cancelled {
+					cancel()
+					return nil, fmt.Errorf("calling SetCredentials on image provider: %w", status.FromContextError(ctx.Err()).Err())
 				}
 				if tc.setErr != nil {
 					return nil, tc.setErr
@@ -725,11 +704,6 @@ func TestImageSourceEnsureRewritesLocalhostRegistry(t *testing.T) {
 			}
 			rootfs := streamedRootfs(t)
 			provider := providermock.New("nydus")
-			var canProvideRefs []string
-			provider.CanProvideFunc = func(_ context.Context, req *providerclient.CanProvideRequest) (bool, error) {
-				canProvideRefs = append(canProvideRefs, req.ImageRef)
-				return true, nil
-			}
 			provider.PrepareImageFunc = func(_ context.Context, _ *providerclient.PrepareRequest) (*providerclient.PrepareResult, error) {
 				if tc.decline {
 					return nil, providerclient.ErrNotSupported
@@ -750,9 +724,6 @@ func TestImageSourceEnsureRewritesLocalhostRegistry(t *testing.T) {
 			img, err := images.ensure(t.Context(), origRef, "actor-1/app")
 			if err != nil {
 				t.Fatalf("ensure: %v", err)
-			}
-			if !slices.Equal(canProvideRefs, []string{wantPluginRef}) {
-				t.Errorf("CanProvide refs = %v, want [%s]", canProvideRefs, wantPluginRef)
 			}
 			if len(provider.SetCredentialsCalls) != 1 || provider.SetCredentialsCalls[0].ImageRef != wantPluginRef || provider.SetCredentialsCalls[0].AuthKey != wantAuthKey {
 				t.Errorf("SetCredentials calls = %+v, want image %q authKey %q", provider.SetCredentialsCalls, wantPluginRef, wantAuthKey)

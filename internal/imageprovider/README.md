@@ -9,10 +9,10 @@ plugin built on `plugin.Driver` work together on a node. The API comments in
 A plugin runs as a DaemonSet, with one pod per node it serves. It listens on
 `/run/ate/image-provider/plugin.sock` (`client.DefaultSocketPath`). The socket
 has a directory of its own, so a client can mount only that directory,
-read-only. `client.GRPCClient.CanProvide` returns `client.ErrNoPlugin` while
-the socket does not exist, so a client can notice a plugin being installed or
-removed without restarting. A `nodeSelector` on the DaemonSet limits the
-plugin to some nodes.
+read-only. `client.GRPCClient.PrepareImage` and `SetCredentials` return
+`client.ErrNoPlugin` while the socket does not exist, so a client can notice a
+plugin being installed or removed without restarting. A `nodeSelector` on the
+DaemonSet limits the plugin to some nodes.
 
 The plugin trusts every client that can connect to its socket. The socket
 has mode 0600, so only its owner, normally root, can connect.
@@ -28,9 +28,9 @@ clients never see each other's holders. Two clients must not use the same mount
 root.
 
 The plugin serves only the mount roots set with `WithMountRoots`. It answers
-`CanProvide` with false for any other mount root, and `PrepareImage` with
-`FAILED_PRECONDITION`. An empty `CanProvideRequest.image_ref` checks readiness
-for the mount root and form (used by `ProbeUnixSocket`). At startup
+requests for any other mount root with `FAILED_PRECONDITION`, and uncleaned
+paths with `INVALID_ARGUMENT`. `GetPluginInfo` reports `supported_forms` and
+lifecycle state (used by `ProbeUnixSocket` for readiness). At startup
 `ServeUnixSocket` creates each mount root and exits unless the mount root is
 under a mount with shared propagation before waiting for the provider or
 preparing the work dir, since its bind mounts would not reach the clients
@@ -40,11 +40,10 @@ otherwise. In Kubernetes, mount each mount root into the plugin container with
 
 ## Image preparation
 
-For each image a workload needs, the client calls `CanProvide` and, if the
-plugin serves the image, `PrepareImage` with `IMAGE_FORM_ROOTFS` and the
-`auth_key` of the credentials it set with `SetCredentials`. The plugin returns
-one read-only root filesystem directory under the client's mount root, with
-all layers applied.
+For each image a workload needs, the client sets credentials with
+`SetCredentials` and calls `PrepareImage` with `IMAGE_FORM_ROOTFS` and the
+`auth_key`. The plugin returns one read-only root filesystem directory under
+the client's mount root, with all layers applied.
 The client may stack a writable overlayfs on it. The plugin may decline an
 image, and then the client pulls it itself.
 
@@ -168,8 +167,8 @@ reports `AUTH_REFRESH_NOT_NEEDED`.
 
 When the plugin pod receives SIGTERM, `ServeUnixSocket` drains the driver:
 
-1. `GetPluginInfo` reports `PLUGIN_STATE_DRAINING`, `CanProvide` returns
-   false, and `PrepareImage` declines every image, so clients pull new images
+1. `GetPluginInfo` reports `PLUGIN_STATE_DRAINING` and `PrepareImage` declines
+   every image with `FAILED_PRECONDITION`, so clients pull new images
    themselves.
 2. Idle images are unmounted at once.
 3. The workloads that have holders should cycle, so their clients release the
