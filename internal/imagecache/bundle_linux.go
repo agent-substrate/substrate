@@ -141,7 +141,14 @@ func PrepareBundle(bundlePath string) (*OverlaySpec, error) {
 // nosuid, and nodev. It creates spec.ExtraDirs and, unless skipDirFixups is
 // set (for restores whose upper already carries actor mutations), repairs
 // implicit directory metadata for spec.StoreLayers.
-func MountBundleMergedRootfs(mountpoint string, spec *OverlaySpec, fallbackLower, upper, work string, skipDirFixups bool) error {
+func MountBundleMergedRootfs(mountpoint string, spec *OverlaySpec, fallbackLower, upper, work string, skipDirFixups bool) (retErr error) {
+	mounted := false
+	defer func() {
+		if retErr != nil && mounted {
+			_ = unix.Unmount(mountpoint, unix.MNT_DETACH)
+		}
+	}()
+
 	var lowers []string
 	if spec == nil {
 		lowers = []string{fallbackLower}
@@ -155,6 +162,7 @@ func MountBundleMergedRootfs(mountpoint string, spec *OverlaySpec, fallbackLower
 		if err := unix.Mount(upper, mountpoint, "", unix.MS_BIND, ""); err != nil {
 			return fmt.Errorf("while binding zero-layer upper %q at %q: %w", upper, mountpoint, err)
 		}
+		mounted = true
 		attr := &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_NOSUID | unix.MOUNT_ATTR_NODEV}
 		if err := unix.MountSetattr(unix.AT_FDCWD, mountpoint, 0, attr); err != nil {
 			return fmt.Errorf("while setting nosuid,nodev on %q: %w", mountpoint, err)
@@ -173,6 +181,7 @@ func MountBundleMergedRootfs(mountpoint string, spec *OverlaySpec, fallbackLower
 	if err := mountOverlayWithOptions(mountpoint, lowers, upper, work, opts); err != nil {
 		return fmt.Errorf("while mounting merged overlay rootfs at %q: %w", mountpoint, err)
 	}
+	mounted = true
 	if spec == nil {
 		return nil
 	}

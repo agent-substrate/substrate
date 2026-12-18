@@ -30,6 +30,7 @@ import (
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/protobuf/proto"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -98,12 +99,14 @@ func TestImageProviderNydus(t *testing.T) {
 
 	t.Run("nydus lazy stream and suspend-resume", func(t *testing.T) {
 		ref := &ateapi.ObjectRef{Atespace: atespace, Name: "nydus-actor"}
-		if _, err := clients.SubstrateAPI.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+		created, err := clients.SubstrateAPI.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
 			Metadata:      &ateapi.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name},
 			ActorTemplate: &ateapi.ObjectRef{Atespace: atespace, Name: nydusTmpl.GetMetadata().GetName()},
-		}}); err != nil {
+		}})
+		if err != nil {
 			t.Fatalf("CreateActor %q: %v", ref.Name, err)
 		}
+		actorUID := created.GetMetadata().GetUid()
 		t.Cleanup(func() {
 			_, _ = clients.SubstrateAPI.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: ref})
 		})
@@ -112,6 +115,7 @@ func TestImageProviderNydus(t *testing.T) {
 			t.Fatalf("ResumeActor %q: %v", ref.Name, err)
 		}
 		assertProbeHealthy(t, ctx, rc, ref)
+		assertNydusPreparedCount(t, ctx, clients, actorUID, 1)
 
 		suspended, err := clients.SubstrateAPI.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: ref})
 		if err != nil {
@@ -125,6 +129,7 @@ func TestImageProviderNydus(t *testing.T) {
 			t.Fatalf("ResumeActor %q after suspend: %v", ref.Name, err)
 		}
 		assertProbeHealthy(t, ctx, rc, ref)
+		assertNydusPreparedCount(t, ctx, clients, actorUID, 2)
 	})
 
 	t.Run("plain OCI fallback to image cache", func(t *testing.T) {
@@ -156,5 +161,35 @@ func assertProbeHealthy(t *testing.T, ctx context.Context, rc *e2e.RouterClient,
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /healthz: status %d, body %q", resp.StatusCode, string(body))
+	}
+}
+
+// assertNydusPreparedCount verifies that image-provider-nydus logged at least
+// wantMin "Prepared image" events for actorUID, confirming the actor's image
+// was served by the plugin rather than silently falling back to image-cache.
+func assertNydusPreparedCount(t *testing.T, ctx context.Context, clients *e2e.Clients, actorUID string, wantMin int) {
+	t.Helper()
+	pods, err := clients.K8s.CoreV1().Pods("ate-system").List(ctx, metav1.ListOptions{
+		LabelSelector: "app=ate-image-provider",
+	})
+	if err != nil {
+		t.Fatalf("list image-provider pods: %v", err)
+	}
+	count := 0
+	for _, pod := range pods.Items {
+		raw, err := clients.K8s.CoreV1().Pods("ate-system").GetLogs(pod.Name, &corev1.PodLogOptions{
+			Container: "image-provider",
+		}).DoRaw(ctx)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			if strings.Contains(line, "Prepared image") && strings.Contains(line, actorUID) {
+				count++
+			}
+		}
+	}
+	if count < wantMin {
+		t.Fatalf("image-provider-nydus logged %d \"Prepared image\" events for actor %s, want at least %d", count, actorUID, wantMin)
 	}
 }

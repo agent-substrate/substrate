@@ -512,7 +512,7 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 		return err
 	}
 	defer leaf.Close()
-	vfsdProc, err := s.stageMergedRootfs(ctx, rr, actorUID, p.actorDirs, ctrs, containers, leaf.SysProcAttr(), false)
+	vfsdProc, err := s.stageMergedRootfs(ctx, rr, actorUID, p.actorDirs, ctrs, containers, leaf.SysProcAttr(), p.rootfsUpperSnapshotDir != "")
 	if err != nil {
 		return err
 	}
@@ -700,9 +700,13 @@ func (s *AteWorkerService) stageMergedRootfs(ctx context.Context, rr resolvedRun
 		if err := kata.StageMergedRootfs(ctx, c.bundleRootfs, c.overlaySpec, upperBase, c.name, id, c.id, isRestore); err != nil {
 			return nil, fmt.Errorf("while staging merged rootfs for %q: %w", c.name, err)
 		}
-		// Set guest DNS and hosts on the merged rootfs before serving over virtio-fs.
-		if err := actornet.WriteRootfsEtcFiles(kata.SharedRootfsDir(id, c.id), ocispec.Hostname); err != nil {
-			return nil, fmt.Errorf("while writing guest /etc files for %q: %w", c.name, err)
+		// Set guest DNS and hosts on cold boot only: on MEMORY and ROOTFS
+		// restores, the restored upper already carries them along with any
+		// actor edits, so writing through the merged mount would clobber them.
+		if !isRestore {
+			if err := actornet.WriteRootfsEtcFiles(kata.SharedRootfsDir(id, c.id), ocispec.Hostname); err != nil {
+				return nil, fmt.Errorf("while writing guest /etc files for %q: %w", c.name, err)
+			}
 		}
 		for _, vm := range c.imageMounts {
 			src := imagecache.ImageVolumeMountPath(c.bundle, vm.GetName())

@@ -45,6 +45,7 @@ esac
 cd "${ROOT}"
 
 export KO_DOCKER_REPO="${ko_repo}"
+export KO_DEFAULTPLATFORMS="linux/${nydus_arch}"
 "${ROOT}/hack/run-tool.sh" kustomize build "${overlay}" \
   | "${ROOT}/hack/run-tool.sh" ko resolve --insecure-registry -f - \
   | kubectl --context "${context}" apply -f -
@@ -83,6 +84,7 @@ fi
 
 "${nydusify_bin}" convert \
   --fs-version 6 \
+  --platform "linux/${nydus_arch}" \
   --nydus-image "${nydus_image_bin}" \
   --work-dir "${tmp_dir}/work" \
   --source "${probe_image}" \

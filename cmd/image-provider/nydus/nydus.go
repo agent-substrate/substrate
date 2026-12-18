@@ -225,13 +225,11 @@ func newNydusDriver(cfg config) (*nydusDriver, error) {
 	return nd, nil
 }
 
-// probe verifies that nydus-snapshotter is reachable and its generation file
-// still matches the generation this plugin started against, catching restarts
-// or crashes immediately rather than waiting for the generation watcher tick.
-func (nd *nydusDriver) probe(ctx context.Context) error {
-	if err := nd.backend.Probe(ctx); err != nil {
-		return err
-	}
+// probe verifies that nydus-snapshotter's generation file still matches the
+// generation this plugin started against, catching restarts or crashes
+// immediately rather than waiting for the generation watcher tick.
+// backend.Options() already registers backend.Probe ahead of this hook.
+func (nd *nydusDriver) probe(_ context.Context) error {
 	if nd.generationFile == "" || nd.generation == "" {
 		return nil
 	}
@@ -376,13 +374,12 @@ func (nd *nydusDriver) mountLayers(ctx context.Context, env *plugin.MountEnv) (*
 	runID := fmt.Sprintf("%s-%x", prepareRunPrefix, prepareRunSeq.Add(1))
 	nsCtx := nd.backend.WithNamespaceContext(ctx)
 	res := &plugin.MountedLayers{}
-	var snapshotKeys, committedKeys []string
+	var snapshotKeys []string
 	cleanupOnErr := func() {
+		// Remove only the per-call view snapshots; committed layer chain
+		// snapshots may already be shared by concurrent prepares.
 		for _, k := range snapshotKeys {
 			removeSnapshotCleanup(nsCtx, snapClient, snapName, k)
-		}
-		for i := len(committedKeys) - 1; i >= 0; i-- {
-			removeSnapshotCleanup(nsCtx, snapClient, snapName, committedKeys[i])
 		}
 	}
 	for i, c := range env.ChainInfos {
@@ -397,13 +394,9 @@ func (nd *nydusDriver) mountLayers(ctx context.Context, env *plugin.MountEnv) (*
 		// overwrite snapshotter control labels.
 		maps.Copy(labels, snapshotter.StandardCRILayerLabels(ref, env.ImageDigest, env.LayerDigests, i, c.ChainID))
 
-		created, err := nd.prepareLayer(nsCtx, snapClient, snapName, env, ref, i, layerDigest, c, prepKey, labels)
-		if err != nil {
+		if _, err := nd.prepareLayer(nsCtx, snapClient, snapName, env, ref, i, layerDigest, c, prepKey, labels); err != nil {
 			cleanupOnErr()
 			return nil, fmt.Errorf("layer %d (%s): %w", i, c.ChainID, err)
-		}
-		if created {
-			committedKeys = append(committedKeys, c.ChainID)
 		}
 		// Data blobs only join the parent chain. The bootstrap holds the whole
 		// filesystem tree.
