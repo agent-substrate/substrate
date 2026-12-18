@@ -25,6 +25,15 @@ either IPv4-only or dual-stack; they are never IPv6-only. With
 Applications must listen on IPv4 or on a dual-stack socket. IPv6-only listeners,
 such as Go's `tcp6`, are not supported.
 
+Each actor has one private Linux network namespace. For gVisor, both ends of
+the `eth0`–`atside` veth pair live there. During sandbox setup, `eth0` holds
+the actor addresses while `atside` stays addressless with IPv6 disabled. After
+runsc imports `eth0` into its network stack, ateworker assigns the gateway
+addresses to `atside`, before application containers start or restore. The
+actor addresses then live in gVisor's network stack; Linux retains the gateway
+addresses, DNS relay, and redirected egress sockets. MicroVMs use a TAP device
+in their actor namespace.
+
 Before traffic reaches the PEP, ateworker rejects packets destined for the
 IPv4 link-local range `169.254.0.0/16` or the IPv6 link-local range `fe80::/10`.
 The internal actor networks `169.254.17.0/30` and `fd00:169:254::/126` are exempt
