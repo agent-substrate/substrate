@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -450,30 +451,52 @@ type decodeContentResult struct {
 	sparse bool
 }
 
-// newZstdReader returns a zstd decoder of src. If parallel, it decodes up to
-// zstd's default concurrency of frames at once, which parZstd writes with a
-// declared size of at most parZstdChunk. Otherwise it decodes serially.
+const (
+	// frameDecodeConcurrency is how many frames one download decodes at once.
+	// The decoder holds up to frameDecodeConcurrency+3 decoded frames and
+	// frameDecodeConcurrency compressed frames, each up to parZstdChunk.
+	frameDecodeConcurrency = 2
+	// maxFrameDecodes is how many downloads decode frames in parallel at once,
+	// so all their frame buffers stay under about 112MiB.
+	maxFrameDecodes = 2
+)
+
+// frameDecodeSlots bounds the frame buffers of all downloads in the process.
+var frameDecodeSlots = make(chan struct{}, maxFrameDecodes)
+
+// newZstdReader returns a zstd decoder of src. If parallel, the process has
+// more than one CPU and a frame decode slot is free, it decodes up to
+// frameDecodeConcurrency frames at once. parZstd writes frames with a declared
+// size of at most parZstdChunk. Otherwise it decodes serially.
 func newZstdReader(src io.Reader, parallel bool) (io.ReadCloser, error) {
-	if !parallel {
-		zr, err := zstd.NewReader(src, zstd.WithDecoderConcurrency(1))
-		if err != nil {
-			return nil, err
+	if parallel && runtime.GOMAXPROCS(0) > 1 {
+		select {
+		case frameDecodeSlots <- struct{}{}:
+			zr, err := zstd.NewReader(src, zstd.WithDecoderConcurrency(frameDecodeConcurrency),
+				zstd.WithDecodeFramesConcurrently(parZstdChunk))
+			if err != nil {
+				<-frameDecodeSlots
+				return nil, err
+			}
+			return &frameDecoder{d: zr}, nil
+		default:
 		}
-		return zr.IOReadCloser(), nil
 	}
-	zr, err := zstd.NewReader(src, zstd.WithDecodeFramesConcurrently(parZstdChunk))
+	zr, err := zstd.NewReader(src, zstd.WithDecoderConcurrency(1))
 	if err != nil {
 		return nil, err
 	}
-	return &frameDecoder{d: zr}, nil
+	return zr.IOReadCloser(), nil
 }
 
-// frameDecoder is a frame-parallel zstd decoder. Its Close does not wait for
-// the decoder when Read has not reached io.EOF, since the decoder's frame reader
-// can be blocked in src.Read until the caller closes src.
+// frameDecoder is a frame-parallel zstd decoder that holds a frame decode slot
+// until it is closed. Its Close does not wait for the decoder when Read has not
+// reached io.EOF, since the decoder's frame reader can be blocked in src.Read
+// until the caller closes src.
 type frameDecoder struct {
-	d   *zstd.Decoder
-	eof bool
+	d      *zstd.Decoder
+	eof    bool
+	closed bool
 }
 
 func (f *frameDecoder) Read(p []byte) (int, error) {
@@ -485,11 +508,19 @@ func (f *frameDecoder) Read(p []byte) (int, error) {
 }
 
 func (f *frameDecoder) Close() error {
+	if f.closed {
+		return nil
+	}
+	f.closed = true
 	if f.eof {
 		f.d.Close()
-	} else {
-		go f.d.Close()
+		<-frameDecodeSlots
+		return nil
 	}
+	go func() {
+		f.d.Close()
+		<-frameDecodeSlots
+	}()
 	return nil
 }
 

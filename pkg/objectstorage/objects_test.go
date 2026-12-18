@@ -23,7 +23,6 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -592,10 +591,8 @@ func (c *countingReader) Read(p []byte) (int, error) {
 }
 
 func TestNewZstdReaderDecodesFramesConcurrently(t *testing.T) {
-	if runtime.GOMAXPROCS(0) < 2 {
-		// zstd's default decoder concurrency is min(4, GOMAXPROCS).
-		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(2))
-	}
+	withGOMAXPROCS(t, 2)
+	waitFrameDecodeSlots()
 	data, stream := parZstdStream(t, 3*parZstdChunk)
 	src := &countingReader{r: bytes.NewReader(stream)}
 	zr, err := newZstdReader(src, true)
@@ -644,6 +641,8 @@ type failingWriter struct{}
 func (failingWriter) Write([]byte) (int, error) { return 0, syscall.ENOSPC }
 
 func TestDecodeContentDoesNotWaitForSourceOnError(t *testing.T) {
+	withGOMAXPROCS(t, 2)
+	waitFrameDecodeSlots()
 	_, stream := parZstdStream(t, 3*parZstdChunk)
 	synctest.Test(t, func(t *testing.T) {
 		src := &blockingReader{r: bytes.NewReader(stream), n: len(stream) / 2, unblock: make(chan struct{})}
@@ -663,4 +662,58 @@ func TestDecodeContentDoesNotWaitForSourceOnError(t *testing.T) {
 		}
 		close(src.unblock)
 	})
+}
+
+// waitFrameDecodeSlots waits until decoders that earlier tests closed in the
+// background free their frame decode slots.
+func waitFrameDecodeSlots() {
+	for range maxFrameDecodes {
+		frameDecodeSlots <- struct{}{}
+	}
+	for range maxFrameDecodes {
+		<-frameDecodeSlots
+	}
+}
+
+func TestNewZstdReaderLimitsFrameDecodes(t *testing.T) {
+	withGOMAXPROCS(t, 2)
+	// Hold every slot, as other downloads would.
+	for range maxFrameDecodes {
+		frameDecodeSlots <- struct{}{}
+	}
+	defer func() {
+		for range maxFrameDecodes {
+			select {
+			case <-frameDecodeSlots:
+			default:
+			}
+		}
+	}()
+	zr, err := newZstdReader(bytes.NewReader(nil), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := zr.(*frameDecoder); ok {
+		t.Error("newZstdReader returned a *frameDecoder with no free slot")
+	}
+	zr.Close()
+
+	<-frameDecodeSlots
+	zr, err = newZstdReader(bytes.NewReader(nil), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := zr.(*frameDecoder); !ok {
+		t.Fatalf("newZstdReader returned %T with a free slot, want *frameDecoder", zr)
+	}
+	if _, err := io.ReadAll(zr); err != nil {
+		t.Fatal(err)
+	}
+	zr.Close()
+	zr.Close()
+	select {
+	case frameDecodeSlots <- struct{}{}:
+	default:
+		t.Error("Close did not free the frame decode slot")
+	}
 }
