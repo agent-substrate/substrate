@@ -31,6 +31,7 @@ import (
 	imageproviderpb "go.ate.dev/substrate/api/imageprovider/v1"
 	"go.ate.dev/substrate/internal/imageprovider/client"
 	"go.ate.dev/substrate/internal/imageprovider/plugin"
+	"go.ate.dev/substrate/internal/imageprovider/plugin/snapshotter"
 	snapshotsapi "github.com/containerd/containerd/api/services/snapshots/v1"
 	"github.com/containerd/containerd/api/types"
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -107,8 +108,12 @@ type layerAnnotationsFunc func(ctx context.Context, imageRef string, keychain au
 
 // config configures a nydusDriver. Empty fields take their defaults.
 type config struct {
-	DockerConfigPath string
-	FuseDevPath      string
+	SnapshotterSocket string
+	SnapshotterName   string
+	Namespace         string
+	SnapshotsClient   snapshotsapi.SnapshotsClient
+	DockerConfigPath  string
+	FuseDevPath       string
 	// InsecureRegistry allows plain HTTP when reading manifests and layers
 	// from all registries; use only with local dev registries.
 	InsecureRegistry bool
@@ -128,6 +133,7 @@ type config struct {
 // mode (--fs-driver=fusedev).
 type nydusDriver struct {
 	*plugin.Driver
+	backend           *snapshotter.Backend
 	dockerSyncer      *dockerConfigSyncer
 	insecureRegistry  bool
 	useKeychain       bool
@@ -166,7 +172,26 @@ func newNydusDriver(cfg config) (*nydusDriver, error) {
 		return nil, err
 	}
 
+	if cfg.SnapshotterSocket == "" {
+		cfg.SnapshotterSocket = defaultSnapshotterSocket
+	}
+	if cfg.SnapshotterName == "" {
+		cfg.SnapshotterName = "nydus"
+	}
+	var backendOpts []snapshotter.Option
+	if cfg.Namespace != "" {
+		backendOpts = append(backendOpts, snapshotter.WithNamespace(cfg.Namespace))
+	}
+	if cfg.SnapshotsClient != nil {
+		backendOpts = append(backendOpts, snapshotter.WithSnapshotsClient(cfg.SnapshotsClient))
+	}
+	backend, err := snapshotter.New(cfg.SnapshotterSocket, cfg.SnapshotterName, backendOpts...)
+	if err != nil {
+		return nil, err
+	}
+
 	nd := &nydusDriver{
+		backend:           backend,
 		dockerSyncer:      newDockerConfigSyncer(cfg.DockerConfigPath),
 		insecureRegistry:  cfg.InsecureRegistry,
 		useKeychain:       cfg.UseKeychain,
@@ -177,16 +202,16 @@ func newNydusDriver(cfg config) (*nydusDriver, error) {
 		layerAnnotations:  cfg.LayerAnnotations,
 		cachedAnns:        make(map[string][]map[string]string),
 	}
-	opts := []plugin.Option{
+	opts := append(backend.Options(),
 		plugin.WithLayerMounter(nd.mountLayers),
 		plugin.WithImageResolver(nd.resolveImage),
 		plugin.WithAuthRefresh(imageproviderpb.AuthRefresh_AUTH_REFRESH_REQUIRED),
 		plugin.WithAuthRefreshHook(nd.onAuthRefresh),
 		plugin.WithProbeHook(nd.probe),
-	}
+	)
 	opts = append(opts, cfg.DriverOpts...)
 
-	d, err := plugin.NewDriver(providerName, defaultSnapshotterSocket, "nydus", opts...)
+	d, err := plugin.NewDriver(providerName, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -200,10 +225,13 @@ func newNydusDriver(cfg config) (*nydusDriver, error) {
 	return nd, nil
 }
 
-// probe verifies that nydus-snapshotter's generation file still matches the
-// generation this plugin started against, catching restarts or crashes
-// immediately rather than waiting for the generation watcher tick.
-func (nd *nydusDriver) probe(_ context.Context) error {
+// probe verifies that nydus-snapshotter is reachable and its generation file
+// still matches the generation this plugin started against, catching restarts
+// or crashes immediately rather than waiting for the generation watcher tick.
+func (nd *nydusDriver) probe(ctx context.Context) error {
+	if err := nd.backend.Probe(ctx); err != nil {
+		return err
+	}
 	if nd.generationFile == "" || nd.generation == "" {
 		return nil
 	}
@@ -338,10 +366,25 @@ func (nd *nydusDriver) mountLayers(ctx context.Context, env *plugin.MountEnv) (*
 		return nil, err
 	}
 
+	snapClient, err := nd.backend.Client()
+	if err != nil {
+		return nil, err
+	}
+	snapName := nd.backend.Snapshotter()
+
 	imgKey := plugin.SanitizePathKey(ref)
 	runID := fmt.Sprintf("%s-%x", prepareRunPrefix, prepareRunSeq.Add(1))
-	nsCtx := env.Driver.WithNamespaceContext(ctx)
+	nsCtx := nd.backend.WithNamespaceContext(ctx)
 	res := &plugin.MountedLayers{}
+	var snapshotKeys, committedKeys []string
+	cleanupOnErr := func() {
+		for _, k := range snapshotKeys {
+			removeSnapshotCleanup(nsCtx, snapClient, snapName, k)
+		}
+		for i := len(committedKeys) - 1; i >= 0; i-- {
+			removeSnapshotCleanup(nsCtx, snapClient, snapName, committedKeys[i])
+		}
+	}
 	for i, c := range env.ChainInfos {
 		prepKey := fmt.Sprintf("%s-%s-l%d-prep", imgKey, runID, i)
 		viewKey := fmt.Sprintf("%s-%s-l%d-view", imgKey, runID, i)
@@ -352,27 +395,35 @@ func (nd *nydusDriver) mountLayers(ctx context.Context, env *plugin.MountEnv) (*
 		labels := nd.layerLabels(ref, anns[i])
 		// Apply CRI and snapshot.ref labels last so manifest annotations cannot
 		// overwrite snapshotter control labels.
-		maps.Copy(labels, plugin.StandardCRILayerLabels(ref, env.ImageDigest, env.LayerDigests, i, c.ChainID))
+		maps.Copy(labels, snapshotter.StandardCRILayerLabels(ref, env.ImageDigest, env.LayerDigests, i, c.ChainID))
 
-		if err := nd.prepareLayer(nsCtx, env, ref, i, layerDigest, c, prepKey, labels, res); err != nil {
-			return res, fmt.Errorf("layer %d (%s): %w", i, c.ChainID, err)
+		created, err := nd.prepareLayer(nsCtx, snapClient, snapName, env, ref, i, layerDigest, c, prepKey, labels)
+		if err != nil {
+			cleanupOnErr()
+			return nil, fmt.Errorf("layer %d (%s): %w", i, c.ChainID, err)
+		}
+		if created {
+			committedKeys = append(committedKeys, c.ChainID)
 		}
 		// Data blobs only join the parent chain. The bootstrap holds the whole
 		// filesystem tree.
 		if labels[labelNydusBlob] == "true" && labels[labelNydusBootstrap] != "true" {
 			continue
 		}
-		mounts, err := plugin.ViewLayerMounts(nsCtx, env.Client, env.Snapshotter, viewKey, c.ChainID)
+		mounts, err := snapshotter.ViewLayerMounts(nsCtx, snapClient, snapName, viewKey, c.ChainID)
 		if err != nil {
-			return res, fmt.Errorf("layer %d (%s): %w", i, c.ChainID, err)
+			cleanupOnErr()
+			return nil, fmt.Errorf("layer %d (%s): %w", i, c.ChainID, err)
 		}
-		res.SnapshotKeys = append(res.SnapshotKeys, viewKey)
+		snapshotKeys = append(snapshotKeys, viewKey)
 		dir, err := extractViewMountDir(mounts)
 		if err != nil {
-			return res, fmt.Errorf("layer %d (%s): %w", i, c.ChainID, err)
+			cleanupOnErr()
+			return nil, fmt.Errorf("layer %d (%s): %w", i, c.ChainID, err)
 		}
 		res.MountDirs = append(res.MountDirs, dir)
 	}
+	res.ProviderState = snapshotter.MarshalState(snapshotKeys)
 	return res, nil
 }
 
@@ -385,31 +436,31 @@ func extractViewMountDir(mounts []*types.Mount) (string, error) {
 			return "", errors.New("snapshotter returned an erofs mount; configure containerd-nydus-grpc with --fs-driver=fusedev")
 		}
 	}
-	dir := plugin.ExtractMountDir(mounts)
+	dir := snapshotter.ExtractMountDir(mounts)
 	if dir == "" {
 		return "", errors.New("no mount directory in the snapshotter's View response")
 	}
 	return dir, nil
 }
 
-func removeSnapshotCleanup(nsCtx context.Context, snaps snapshotsapi.SnapshotsClient, snapshotter, key string) {
+func removeSnapshotCleanup(nsCtx context.Context, snaps snapshotsapi.SnapshotsClient, snapName, key string) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(nsCtx), snapshotCleanupTimeout)
 	defer cancel()
-	plugin.RemoveSnapshot(cctx, snaps, snapshotter, key)
+	snapshotter.RemoveSnapshot(cctx, snaps, snapName, key)
 }
 
 // prepareLayer makes sure the snapshot of layer i exists, under the chain
 // lock so images that share the layer prepare it once.
-func (nd *nydusDriver) prepareLayer(nsCtx context.Context, env *plugin.MountEnv, ref string, i int, layerDigest string, c plugin.ChainInfo, prepKey string, labels map[string]string, res *plugin.MountedLayers) error {
-	lk := env.Driver.AcquireChainLock(c.ChainID)
+func (nd *nydusDriver) prepareLayer(nsCtx context.Context, snaps snapshotsapi.SnapshotsClient, snapName string, env *plugin.MountEnv, ref string, i int, layerDigest string, c plugin.ChainInfo, prepKey string, labels map[string]string) (bool, error) {
+	lk := nd.backend.AcquireChainLock(c.ChainID)
 	lk.Lock()
 	defer lk.Unlock()
-	committed, err := plugin.HasSnapshot(nsCtx, env.Client, env.Snapshotter, c.ChainID)
+	committed, err := snapshotter.HasSnapshot(nsCtx, snaps, snapName, c.ChainID)
 	if err != nil || committed {
-		return err
+		return false, err
 	}
-	prep, err := env.Client.Prepare(nsCtx, &snapshotsapi.PrepareSnapshotRequest{
-		Snapshotter: env.Snapshotter,
+	prep, err := snaps.Prepare(nsCtx, &snapshotsapi.PrepareSnapshotRequest{
+		Snapshotter: snapName,
 		Key:         prepKey,
 		Parent:      c.ParentChainID,
 		Labels:      labels,
@@ -417,27 +468,24 @@ func (nd *nydusDriver) prepareLayer(nsCtx context.Context, env *plugin.MountEnv,
 	switch status.Code(err) {
 	case codes.AlreadyExists:
 		// The snapshotter registered the layer itself.
-		found, err := plugin.HasSnapshot(nsCtx, env.Client, env.Snapshotter, c.ChainID)
+		found, err := snapshotter.HasSnapshot(nsCtx, snaps, snapName, c.ChainID)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if !found {
-			return errors.New("prepare returned AlreadyExists but the snapshot does not exist")
+			return false, errors.New("prepare returned AlreadyExists but the snapshot does not exist")
 		}
-		return nil
+		return false, nil
 	case codes.OK:
-		created, err := nd.commitLayer(nsCtx, env, ref, i, layerDigest, c, prepKey, labels, prep.GetMounts())
+		created, err := nd.commitLayer(nsCtx, snaps, snapName, env, ref, i, layerDigest, c, prepKey, labels, prep.GetMounts())
 		if err != nil {
-			removeSnapshotCleanup(nsCtx, env.Client, env.Snapshotter, prepKey)
-			return err
+			removeSnapshotCleanup(nsCtx, snaps, snapName, prepKey)
+			return false, err
 		}
-		if created {
-			res.CommittedKeys = append(res.CommittedKeys, c.ChainID)
-		}
-		return nil
+		return created, nil
 	default:
-		removeSnapshotCleanup(nsCtx, env.Client, env.Snapshotter, prepKey)
-		return fmt.Errorf("preparing snapshot: %w", err)
+		removeSnapshotCleanup(nsCtx, snaps, snapName, prepKey)
+		return false, fmt.Errorf("preparing snapshot: %w", err)
 	}
 }
 
@@ -445,7 +493,7 @@ func (nd *nydusDriver) prepareLayer(nsCtx context.Context, env *plugin.MountEnv,
 // data blob is committed as is. The bootstrap layer is unpacked into the
 // snapshot first. It reports whether this call created the committed snapshot;
 // on AlreadyExists it removes the unconsumed active snapshot prepKey.
-func (nd *nydusDriver) commitLayer(nsCtx context.Context, env *plugin.MountEnv, ref string, i int, layerDigest string, c plugin.ChainInfo, prepKey string, labels map[string]string, mounts []*types.Mount) (bool, error) {
+func (nd *nydusDriver) commitLayer(nsCtx context.Context, snaps snapshotsapi.SnapshotsClient, snapName string, env *plugin.MountEnv, ref string, i int, layerDigest string, c plugin.ChainInfo, prepKey string, labels map[string]string, mounts []*types.Mount) (bool, error) {
 	if labels[labelNydusBootstrap] != "true" && labels[labelNydusBlob] != "true" {
 		return false, fmt.Errorf("the snapshotter cannot serve layer %s: %w", layerDigest, client.ErrNotSupported)
 	}
@@ -475,14 +523,14 @@ func (nd *nydusDriver) commitLayer(nsCtx context.Context, env *plugin.MountEnv, 
 		}
 	}
 	labels["containerd.io/snapshot.ref"] = c.ChainID
-	_, err := env.Client.Commit(nsCtx, &snapshotsapi.CommitSnapshotRequest{
-		Snapshotter: env.Snapshotter,
+	_, err := snaps.Commit(nsCtx, &snapshotsapi.CommitSnapshotRequest{
+		Snapshotter: snapName,
 		Name:        c.ChainID,
 		Key:         prepKey,
 		Labels:      labels,
 	})
 	if status.Code(err) == codes.AlreadyExists {
-		removeSnapshotCleanup(nsCtx, env.Client, env.Snapshotter, prepKey)
+		removeSnapshotCleanup(nsCtx, snaps, snapName, prepKey)
 		return false, nil
 	}
 	if err != nil {

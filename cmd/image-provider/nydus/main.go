@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"go.ate.dev/substrate/internal/imageprovider/plugin"
+	"go.ate.dev/substrate/internal/imageprovider/plugin/snapshotter"
 )
 
 type mainConfig struct {
@@ -60,7 +61,7 @@ func main() {
 		fuseDevPath           = flag.String("fuse-dev", defaultFuseDevPath, "FUSE device checked at startup")
 		insecureRegistry      = flag.Bool("insecure-registry", false, "Allow plain HTTP for all registries; use only with local dev registries and never with production credentials")
 		workDir               = flag.String("work-dir", "", "Directory for the per-image work dirs (default "+plugin.DefaultBaseWorkDir+"/"+providerName+")")
-		namespace             = flag.String("namespace", plugin.DefaultNamespace, "containerd namespace sent to containerd-nydus-grpc")
+		namespace             = flag.String("namespace", snapshotter.DefaultNamespace, "containerd namespace sent to containerd-nydus-grpc")
 		snapshotterName       = flag.String("snapshotter-name", "nydus", "Snapshotter name sent in snapshot requests")
 		idleTTL               = flag.Duration("idle-ttl", plugin.DefaultIdleTTL, "How long to keep an unused image mounted")
 		credentialGracePeriod = flag.Duration("credential-grace-period", plugin.DefaultCredentialGracePeriod, "How long to keep credentials no holder uses")
@@ -128,10 +129,7 @@ func run(ctx context.Context, cfg mainConfig) error {
 		return fmt.Errorf("invalid --credential-renewal: %w", err)
 	}
 	opts := append([]plugin.Option{
-		plugin.WithSocketPath(cfg.snapshotterSocket),
-		plugin.WithNamespace(cfg.namespace),
 		plugin.WithMountRoots(cfg.mountRoots...),
-		plugin.WithSnapshotterName(cfg.snapshotterName),
 		plugin.WithIdleTTL(cfg.idleTTL),
 		plugin.WithCredentialGracePeriod(cfg.credentialGracePeriod),
 		plugin.WithDeclineTTL(cfg.declineTTL),
@@ -151,13 +149,16 @@ func run(ctx context.Context, cfg mainConfig) error {
 		opts = append(opts, plugin.WithWorkDirGeneration(gen))
 	}
 	d, err := newNydusDriver(config{
-		DockerConfigPath: cfg.dockerConfigPath,
-		FuseDevPath:      cfg.fuseDevPath,
-		InsecureRegistry: cfg.insecureRegistry,
-		UseKeychain:      cfg.credentialRenewal == plugin.CredentialRenewalSelf,
-		GenerationFile:   cfg.generationFile,
-		Generation:       gen,
-		DriverOpts:       opts,
+		SnapshotterSocket: cfg.snapshotterSocket,
+		SnapshotterName:   cfg.snapshotterName,
+		Namespace:         cfg.namespace,
+		DockerConfigPath:  cfg.dockerConfigPath,
+		FuseDevPath:       cfg.fuseDevPath,
+		InsecureRegistry:  cfg.insecureRegistry,
+		UseKeychain:       cfg.credentialRenewal == plugin.CredentialRenewalSelf,
+		GenerationFile:    cfg.generationFile,
+		Generation:        gen,
+		DriverOpts:        opts,
 	})
 	if err != nil {
 		return fmt.Errorf("starting the Nydus plugin: %w", err)

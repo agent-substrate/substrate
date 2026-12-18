@@ -141,11 +141,11 @@ func newTestDriver(t *testing.T, cfg config, snaps snapshotsapi.SnapshotsClient,
 	if cfg.DockerConfigPath == "" {
 		cfg.DockerConfigPath = filepath.Join(t.TempDir(), "config.json")
 	}
+	cfg.SnapshotsClient = snaps
 	baseOpts := []plugin.Option{
 		plugin.WithWorkDir(filepath.Join(t.TempDir(), "work")),
 		plugin.WithMountRoots(mountRoot),
 		plugin.WithMounter(mounter),
-		plugin.WithSnapshotsClient(snaps),
 	}
 	if !cfg.InsecureRegistry {
 		baseOpts = append(baseOpts, plugin.WithImageResolver(func(context.Context, string, authn.Keychain, *client.AuthConfig) (string, *v1.Config, []string, []string, error) {

@@ -26,7 +26,7 @@ import (
 	"sort"
 	"strings"
 
-	"go.ate.dev/substrate/internal/imageprovider/plugin"
+	"go.ate.dev/substrate/internal/imageprovider/plugin/snapshotter"
 	"github.com/containerd/containerd/api/types"
 )
 
@@ -43,7 +43,7 @@ func extractActiveMountDir(mounts []*types.Mount) string {
 			}
 		}
 	}
-	return plugin.ExtractMountDir(mounts)
+	return snapshotter.ExtractMountDir(mounts)
 }
 
 const (
