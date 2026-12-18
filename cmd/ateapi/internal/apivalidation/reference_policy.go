@@ -43,6 +43,11 @@ func ValidateDeleteExternalVolumeReferencePolicyRequest(ctx context.Context, gat
 	return Validate_DeleteExternalVolumeReferencePolicyRequest(ctx, op, nil, req, nil)
 }
 
+func ValidateReferencePolicyUpdate(ctx context.Context, gates *preview.Gates, p *field.Path, newVal, oldVal *ateapi.ReferencePolicy) field.ErrorList {
+	op := MakeUpdateOp(ctx, gates)
+	return Validate_ReferencePolicy(ctx, op, p, newVal, oldVal)
+}
+
 func ValidateCustom_CreateExternalVolumeReferencePolicyRequest(_ context.Context, _ operation.Operation, p *field.Path, req, _ *ateapi.CreateExternalVolumeReferencePolicyRequest) field.ErrorList {
 	return validateReferencePolicyParentAtespace(req.GetExternalVolume(), req.GetReferencePolicy(), p)
 }

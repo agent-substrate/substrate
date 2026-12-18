@@ -1685,10 +1685,10 @@ func TestValidateTagRequestPayloads(t *testing.T) {
 		{
 			name: "list: over-long page_token",
 			validate: func(ctx context.Context, op operation.Operation) field.ErrorList {
-				req := &ateapi.ListTagsRequest{Options: &ateapi.ListOptions{PageToken: strings.Repeat("t", 257)}}
+				req := &ateapi.ListTagsRequest{Options: &ateapi.ListOptions{PageToken: strings.Repeat("t", 513)}}
 				return Validate_ListTagsRequest(ctx, op, nil, req, nil)
 			},
-			want: field.ErrorList{field.TooLong(field.NewPath("options", "page_token"), nil, 256).WithOrigin("maxLength")},
+			want: field.ErrorList{field.TooLong(field.NewPath("options", "page_token"), nil, 512).WithOrigin("maxLength")},
 		},
 	}
 	gates := preview.NewForTest(t)

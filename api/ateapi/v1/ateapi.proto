@@ -3139,7 +3139,7 @@ message ListOptions {
   // Omit or leave empty for the first request.
   //
   // +k8s:optional
-  // +k8s:maxLength=256
+  // +k8s:maxLength=512
   string page_token = 2;
 }
 

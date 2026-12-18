@@ -7261,7 +7261,7 @@ func Validate_ListOptions(
 			if earlyReturn {
 				return // do not proceed
 			}
-			if e := validate.MaxLength(ctx, op, fldPath, obj, oldObj, 256); len(e) != 0 {
+			if e := validate.MaxLength(ctx, op, fldPath, obj, oldObj, 512); len(e) != 0 {
 				errs = append(errs, e...)
 			}
 			return
