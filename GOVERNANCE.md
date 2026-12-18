@@ -35,8 +35,8 @@ of Origin](https://developercertificate.org/) (see
 for by at least 2 Approvers. Granted `Read` access (if not already an
 organization member or repository collaborator) and listed under `reviewers` in
 the relevant `OWNERS` file(s): can review and comment on PRs and issues,
-provide the second-person review on an Approver's own non-`OWNERS` PR, apply
-[non-sensitive
+provide the second-person review on an Approver's own PR (outside `OWNERS` and
+`.github/`), apply [non-sensitive
 labels](https://github.com/agent-substrate/github-automation/blob/v1/docs/commands.md#label-and-remove-label)
 via `/label` and `/remove-label`, and run PR automation commands
 (`/ok-to-test`, `/retest`, `/enqueue`), but cannot independently approve PRs
@@ -96,7 +96,8 @@ To become a Contributor, you can either nominate yourself (via email to the
 Reviewers are Contributors who have made more significant contributions to the
 project and whose opinions are sought when reviewing other contributions.
 Being a Reviewer means you can review PRs and issues, provide the second-person
-review on an Approver's own non-`OWNERS` PR, apply [non-sensitive
+review on an Approver's own PR (outside `OWNERS` and `.github/`), apply
+[non-sensitive
 labels](https://github.com/agent-substrate/github-automation/blob/v1/docs/commands.md#label-and-remove-label)
 via `/label` and `/remove-label`, and run PR automation commands
 (`/ok-to-test`, `/retest`, `/enqueue`), but cannot independently approve PRs
@@ -142,12 +143,12 @@ requirements and can commit to ongoing participation.
 
 - **Code changes.** Every PR needs `OWNERS` coverage for all changed paths,
   two-person review, and green CI before merge. When an `OWNERS` approver
-  authors a PR touching non-`OWNERS` files they own, another Reviewer or
-  Approver listed in any `OWNERS` file in the repository can provide the
-  second-person approval; changes to `OWNERS` files themselves always require
-  another eligible approver. Authors should never merge their own PRs
-  unreviewed, unless something critical needs to be fixed urgently (e.g. a
-  build break) and no other reviewer is available.
+  authors a PR touching files they own outside `OWNERS` and `.github/`, another
+  Reviewer or Approver listed in any `OWNERS` file in the repository can
+  provide the second-person approval; changes to `OWNERS` and `.github/` paths
+  always require another eligible approver. Authors should never merge their
+  own PRs unreviewed, unless something critical needs to be fixed urgently
+  (e.g. a build break) and no other reviewer is available.
 - **Design changes.** File a GitHub issue or discussion describing the proposal
   and tag relevant Approvers. Allow at least one week for feedback.
   Significant cross-cutting changes require support from Maintainers (in
