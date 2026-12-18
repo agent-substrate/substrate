@@ -69,6 +69,17 @@ spec:
             ['.tar', '.tar.gz', '.tgz', '.tar.bz2', '.tbz2', '.tar.zst', '.tar.zstd']
               .exists(ext, v.assets[arch][name].url.split('#')[0].split('?')[0].endsWith(ext)))))
     message: "an asset with archivePath must have a url whose path ends with .tar, .tar.gz, .tgz, .tar.bz2, .tbz2, .tar.zst, or .tar.zstd"
+  # archivePath is extracted by atelet over anonymous gs://, http://, or
+  # https:// downloads without URL userinfo.
+  - expression: >-
+      object.spec.versions.all(v,
+        !has(v.assets) ||
+        v.assets.all(arch,
+          v.assets[arch].all(name,
+            !has(v.assets[arch][name].archivePath) ||
+            (isURL(v.assets[arch][name].url) &&
+             v.assets[arch][name].url.matches('^(?i)(gs|https?)://[^/?#@]+/.*')))))
+    message: "an asset with archivePath must use an anonymous gs://, http://, or https:// url without userinfo"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
