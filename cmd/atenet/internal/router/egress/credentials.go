@@ -95,18 +95,16 @@ func mapTokenExchangeError(err error) error {
 }
 
 // applyEffects resolves a matched rule's credential injections and returns the
-// header mutations to add to the request, or an error that denies it. Only a
-// header the request carries is replaced (headers is keyed by lowercased
-// name); a request without it goes out unchanged, and its credential is not
-// fetched.
+// header mutations to add to the request, or an error that denies it.
+// Replacement requires the request to carry the header.
 //
 // Any failure to produce a credential the request needs denies it, including
 // having no provider configured for a credential_uri entry. Actor JWTs and
 // token exchanges need no provider. Actor JWTs are bound to clientCert when
 // the rule selects one.
-func (h *Handler) applyEffects(ctx context.Context, ref resources.ActorRef, dest egresspolicy.Destination, headers map[string]string, effects *ateapi.HttpRuleEffects, clientCert *clientCert) ([]*corev3.HeaderValueOption, error) {
+func (h *Handler) applyEffects(ctx context.Context, ref resources.ActorRef, dest egresspolicy.Destination, requestTarget string, headers map[string]string, effects *ateapi.HttpRuleEffects, clientCert *clientCert) ([]*corev3.HeaderValueOption, error) {
 	var injections []*ateapi.CredentialHeader
-	for _, inj := range effects.GetReplaceHeaders() {
+	for _, inj := range egresspolicy.HeaderReplacementsForRequest(effects, requestTarget) {
 		if _, ok := headers[strings.ToLower(inj.GetHeader())]; ok {
 			injections = append(injections, inj)
 		}

@@ -118,7 +118,7 @@ func (h *Handler) handleRequest(ctx context.Context, md *extproc.RequestMetadata
 	if err != nil {
 		return extproc.Result{}, err
 	}
-	injected, err := h.applyEffects(effectsCtx, ref, dest, md.Headers, decision.Effects, clientCert)
+	injected, err := h.applyEffects(effectsCtx, ref, dest, md.Path, md.Headers, decision.Effects, clientCert)
 	if err != nil {
 		return extproc.Result{}, err
 	}
