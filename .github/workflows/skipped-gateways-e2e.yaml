@@ -1,0 +1,90 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Installs Agent Substrate on a kind cluster without one of the built-in
+# gateways, checks that the gateway's components are skipped, and verifies the
+# ate-api-server flags. Runs nightly on main instead of on every PR.
+name: skipped-gateways-e2e
+on:
+  schedule:
+    - cron: '53 5 * * *'
+  pull_request:
+    paths:
+      - '.github/workflows/skipped-gateways-e2e.yaml'
+      - '.github/scripts/skipped-gateways-e2e/**'
+      - 'internal/e2e/skippedgateways/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+# The event is in the group, so a run on demand and a nightly run do not wait
+# for each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  skipped-gateway:
+    if: github.event_name != 'schedule' || github.repository == 'agent-substrate/substrate'
+    name: Skipped gateway e2e (${{ matrix.gateway }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        gateway: [atenet-egress, atenet-router]
+    env:
+      E2E_SKIPPED_GATEWAY: ${{ matrix.gateway }}
+      ARTIFACTS: ${{ github.workspace }}/_artifacts
+    steps:
+    - name: Checkout
+      uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+    - name: Setup Go
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version-file: 'go.mod'
+        # setup-go saves from any ref. This workflow restores the cache that
+        # pr-workflow saves from main, and saves none.
+        cache: false
+    - name: Restore Go build cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: e2e-go-${{ runner.os }}-${{ github.sha }}
+        restore-keys: e2e-go-${{ runner.os }}-
+    - name: Create cluster
+      run: hack/create-kind-cluster.sh
+    - name: Install without ${{ matrix.gateway }}
+      run: .github/scripts/skipped-gateways-e2e/install.sh ${{ matrix.gateway }}
+    - name: Run the suite
+      env:
+        E2E_JUNIT_FILE: ${{ github.workspace }}/_artifacts/e2e-skipped-${{ matrix.gateway }}.xml
+      # The install enables no preview gates, and CI has to say so.
+      run: hack/run-e2e-kind.sh ./internal/e2e/skippedgateways -args --no-color --preview=""
+    - name: Require the suite to have run tests
+      if: always()
+      run: go -C tools/junittool run . verify -manifest "${ARTIFACTS}/expected-junit.txt"
+    - name: Summarize test failures
+      if: always()
+      run: go -C tools/junittool run . report "${ARTIFACTS}"
+    - name: Upload test results
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: test-results-skipped-gateways-e2e-${{ matrix.gateway }}
+        path: ${{ env.ARTIFACTS }}
+        if-no-files-found: error
+    - name: Dump diagnostics on failure
+      if: failure()
+      run: .github/scripts/upgrade-e2e/dump-diagnostics.sh
