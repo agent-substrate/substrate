@@ -2181,6 +2181,16 @@ func runReferencePolicyContractTests(t *testing.T, setup func(t *testing.T) stor
 			if diff := cmp.Diff(wantRefs, list(atespace)); diff != "" {
 				t.Errorf("ListUsableExternalVolumes(%s) mismatch (-want +got):\n%s", atespace, diff)
 			}
+			page, err := s.ListUsableExternalVolumes(ctx, atespace, store.ListOptions{})
+			if err != nil {
+				t.Fatalf("ListUsableExternalVolumes(%s, default) failed: %v", atespace, err)
+			}
+			if page.NextPageToken != "" {
+				t.Errorf("ListUsableExternalVolumes(%s, default) NextPageToken = %q, want empty", atespace, page.NextPageToken)
+			}
+			if diff := cmp.Diff(wantRefs, page.Items); diff != "" {
+				t.Errorf("ListUsableExternalVolumes(%s, default) mismatch (-want +got):\n%s", atespace, diff)
+			}
 		}
 		// Owned, listed and all-atespaces volumes, each once, in order.
 		check("team-b", "team-a/shared", "team-b/owned", "team-b/owned-public", "team-c/public")

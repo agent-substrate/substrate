@@ -300,10 +300,30 @@ func TestListUsableExternalVolumes(t *testing.T) {
 		}
 	}
 
-	want := []*ateapi.ObjectRef{volShared, volOwned, volPublic}
-	if diff := cmp.Diff(want, listAll(), protocmp.Transform()); diff != "" {
-		t.Errorf("ListUsableExternalVolumes(team-b) (-want +got):\n%s", diff)
+	check := func(label string, want []*ateapi.ObjectRef) {
+		t.Helper()
+		if diff := cmp.Diff(want, listAll(), protocmp.Transform()); diff != "" {
+			t.Errorf("ListUsableExternalVolumes(%s) paginated (-want +got):\n%s", label, diff)
+		}
+		resp, err := h.Control.ListUsableExternalVolumes(t.Context(), &ateapi.ListUsableExternalVolumesRequest{
+			Atespace: &ateapi.ObjectRef{Name: teamB},
+		})
+		if err != nil {
+			t.Fatalf("ListUsableExternalVolumes(%s, default): %v", label, err)
+		}
+		if resp.GetNextPageToken() != "" {
+			t.Errorf("ListUsableExternalVolumes(%s, default) NextPageToken = %q, want empty", label, resp.GetNextPageToken())
+		}
+		var got []*ateapi.ObjectRef
+		for _, item := range resp.GetExternalVolumes() {
+			got = append(got, item.GetExternalVolume())
+		}
+		if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
+			t.Errorf("ListUsableExternalVolumes(%s) single page (-want +got):\n%s", label, diff)
+		}
 	}
+
+	check("team-b", []*ateapi.ObjectRef{volShared, volOwned, volPublic})
 
 	// Revoking team-b drops volShared from the list.
 	if _, err := h.Control.UpdateExternalVolumeReferencePolicy(t.Context(), &ateapi.UpdateExternalVolumeReferencePolicyRequest{
@@ -314,10 +334,7 @@ func TestListUsableExternalVolumes(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpdateExternalVolumeReferencePolicy: %v", err)
 	}
-	wantAfter := []*ateapi.ObjectRef{volOwned, volPublic}
-	if diff := cmp.Diff(wantAfter, listAll(), protocmp.Transform()); diff != "" {
-		t.Errorf("ListUsableExternalVolumes(team-b) after revoke (-want +got):\n%s", diff)
-	}
+	check("team-b after revoke", []*ateapi.ObjectRef{volOwned, volPublic})
 
 	// Deleting volPublic's policy drops volPublic from the list as well.
 	if _, err := h.Control.DeleteExternalVolumeReferencePolicy(t.Context(), &ateapi.DeleteExternalVolumeReferencePolicyRequest{
@@ -326,10 +343,7 @@ func TestListUsableExternalVolumes(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("DeleteExternalVolumeReferencePolicy(public): %v", err)
 	}
-	wantAfterDelete := []*ateapi.ObjectRef{volOwned}
-	if diff := cmp.Diff(wantAfterDelete, listAll(), protocmp.Transform()); diff != "" {
-		t.Errorf("ListUsableExternalVolumes(team-b) after policy delete (-want +got):\n%s", diff)
-	}
+	check("team-b after policy delete", []*ateapi.ObjectRef{volOwned})
 }
 
 // Listing usable external volumes for an atespace with no owned or shared

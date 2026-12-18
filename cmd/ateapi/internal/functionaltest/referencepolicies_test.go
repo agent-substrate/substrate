@@ -121,7 +121,7 @@ func TestCreateExternalVolumeReferencePolicy_AlreadyExists(t *testing.T) {
 }
 
 // Creating a reference policy on an external volume that does not exist fails
-// with FAILED_PRECONDITION.
+// with FAILED_PRECONDITION and names the missing volume.
 func TestCreateExternalVolumeReferencePolicy_MissingVolume(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
@@ -133,6 +133,9 @@ func TestCreateExternalVolumeReferencePolicy_MissingVolume(t *testing.T) {
 	})
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Errorf("CreateExternalVolumeReferencePolicy for missing volume = %v, want FailedPrecondition", err)
+	}
+	if msg := status.Convert(err).Message(); !strings.Contains(msg, "vol-missing") {
+		t.Errorf("CreateExternalVolumeReferencePolicy error %q does not name missing volume %q", msg, "vol-missing")
 	}
 }
 

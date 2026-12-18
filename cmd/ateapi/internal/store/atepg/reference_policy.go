@@ -177,7 +177,7 @@ func (p *Persistence) ListUsableExternalVolumes(ctx context.Context, atespace st
 	rows, err := p.pool.Query(ctx, `
 		SELECT atespace, name FROM (
 			(SELECT atespace, name FROM external_volumes
-			 WHERE atespace = $1 AND ($2::text IS NULL OR (atespace, name) > ($2, $3))
+			 WHERE atespace = $1 AND ($2::text IS NULL OR $1 > $2 OR ($1 = $2 AND name > $3))
 			 ORDER BY atespace, name LIMIT $4)
 			UNION
 			(SELECT volume_atespace, volume_name FROM external_volume_atespace_grants
