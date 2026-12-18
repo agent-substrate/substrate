@@ -328,14 +328,35 @@ func TestRuntimeIndexUpdatesAssetLocation(t *testing.T) {
 
 	upstream := makeVer("https://github.com/kata-containers/kata-containers/releases/download/4.1.0/kata-static.tar.zst", "opt/kata/libexec/virtiofsd")
 	mirror := makeVer("gs://my-mirror/microvm/virtiofsd", "")
-	if upstream.hash != mirror.hash {
-		t.Fatalf("bundleHash differed across URL change: %s vs %s", upstream.hash, mirror.hash)
+	otherMirror := makeVer("https://other-pool.example/virtiofsd", "")
+	if upstream.hash != mirror.hash || upstream.hash != otherMirror.hash {
+		t.Fatalf("bundleHash differed across URL change: %s vs %s vs %s", upstream.hash, mirror.hash, otherMirror.hash)
 	}
 
-	if err := x.registerRuntimes("microvm", []hashedVersion{upstream}); err != nil {
+	if err := x.register("pod-1", advertisedClass{class: atev1.SandboxClassMicroVM, config: "microvm", hashed: []hashedVersion{upstream}}); err != nil {
 		t.Fatalf("register upstream: %v", err)
 	}
-	if err := x.registerRuntimes("microvm", []hashedVersion{mirror}); err != nil {
+
+	// Pre-build registerRuntimes must not overwrite an existing hash (even for
+	// another config with a broken mirror).
+	if err := x.registerRuntimes("other-microvm", []hashedVersion{otherMirror}); err != nil {
+		t.Fatalf("registerRuntimes other config: %v", err)
+	}
+	if rt, ok := x.lookup(upstream.hash); !ok || rt.rec.Assets["virtiofsd"].URL != upstream.rec.Assets["virtiofsd"].URL {
+		t.Fatalf("registerRuntimes overwrote existing entry: %+v", rt)
+	}
+
+	// Another config registering the same hash while pod-1 still advertises
+	// "microvm" keeps the active entry instead of churning across pools.
+	if err := x.register("pod-2", advertisedClass{class: atev1.SandboxClassMicroVM, config: "other-microvm", hashed: []hashedVersion{otherMirror}}); err != nil {
+		t.Fatalf("register other config: %v", err)
+	}
+	if rt, ok := x.lookup(upstream.hash); !ok || rt.rec.Assets["virtiofsd"].URL != upstream.rec.Assets["virtiofsd"].URL {
+		t.Fatalf("cross-pool register overwrote active entry: %+v", rt)
+	}
+
+	// Updating the same config via post-build register replaces and persists.
+	if err := x.register("pod-1", advertisedClass{class: atev1.SandboxClassMicroVM, config: "microvm", hashed: []hashedVersion{mirror}}); err != nil {
 		t.Fatalf("register mirror: %v", err)
 	}
 
@@ -361,10 +382,20 @@ func TestRuntimeIndexUpdatesAssetLocation(t *testing.T) {
 		t.Fatalf("persisted entry = %+v, want mirror URL with empty archivePath", got)
 	}
 
+	// Once no active worker advertises the previous config, a different config
+	// registering the hash can replace the stored record.
+	x.forget("pod-1")
+	if err := x.register("pod-2", advertisedClass{class: atev1.SandboxClassMicroVM, config: "other-microvm", hashed: []hashedVersion{otherMirror}}); err != nil {
+		t.Fatalf("register after previous config gone: %v", err)
+	}
+	if rt, ok := x.lookup(otherMirror.hash); !ok || rt.config != "other-microvm" || rt.rec.Assets["virtiofsd"].URL != otherMirror.rec.Assets["virtiofsd"].URL {
+		t.Fatalf("entry after previous config gone = %+v, want other-microvm URL", rt)
+	}
+
 	// If persisting a subsequent update fails, memory keeps the previous entry.
 	reopened.path = filepath.Join(t.TempDir(), "missing", "sandbox-runtime-index.json")
-	if err := reopened.registerRuntimes("microvm", []hashedVersion{upstream}); err == nil {
-		t.Fatal("registerRuntimes with unwritable path = nil, want error")
+	if err := reopened.register("pod-1", advertisedClass{class: atev1.SandboxClassMicroVM, config: "microvm", hashed: []hashedVersion{upstream}}); err == nil {
+		t.Fatal("register with unwritable path = nil, want error")
 	}
 	rt, _ = reopened.lookup(mirror.hash)
 	if rt.rec.Assets["virtiofsd"].URL != "gs://my-mirror/microvm/virtiofsd" {
@@ -374,8 +405,8 @@ func TestRuntimeIndexUpdatesAssetLocation(t *testing.T) {
 
 // TestRuntimeIndexDedupsHashWithinCall pins that when two versions in one
 // registerRuntimes or register call share a bundleHash with different URLs,
-// the first version wins (matching buildFile), while a later update to that
-// first version replaces the stored record.
+// the first version wins (matching buildFile), while a later post-build
+// register update replaces the stored record.
 func TestRuntimeIndexDedupsHashWithinCall(t *testing.T) {
 	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	ctx := context.Background()
@@ -420,8 +451,8 @@ func TestRuntimeIndexDedupsHashWithinCall(t *testing.T) {
 	}
 
 	updated := makeVer("v3", true, "https://mirror.example/v3/virtiofsd")
-	if err := reopened.registerRuntimes("microvm", []hashedVersion{updated, second}); err != nil {
-		t.Fatalf("registerRuntimes updated: %v", err)
+	if err := reopened.register("pod-1", advertisedClass{class: atev1.SandboxClassMicroVM, config: "microvm", hashed: []hashedVersion{updated, second}}); err != nil {
+		t.Fatalf("register updated: %v", err)
 	}
 	if rt, ok := reopened.lookup(first.hash); !ok || rt.rec.Assets["virtiofsd"].URL != updated.rec.Assets["virtiofsd"].URL {
 		t.Fatalf("after updating first version: got %+v, want updated URL", rt)
