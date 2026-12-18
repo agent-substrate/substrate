@@ -20,10 +20,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 )
 
 // memStore is an in-memory ObjectStorage for round-trip tests.
@@ -269,7 +272,7 @@ func TestSparseVersionRejected(t *testing.T) {
 	}
 	defer out.Close()
 	// readSparseZstd is called with the reader positioned just after the magic.
-	if _, err := readSparseZstd(out, bytes.NewReader(blob[len(sparseMagic):])); err == nil {
+	if _, err := readSparseZstd(out, bytes.NewReader(blob[len(sparseMagic):]), true); err == nil {
 		t.Fatal("expected an unsupported-version error, got nil")
 	}
 }
@@ -461,34 +464,37 @@ func TestWriteDecodeContentRoundTrip(t *testing.T) {
 			t.Errorf("writeContent logicalBytes=%d, want %d", wres.logicalBytes, size)
 		}
 
-		dstPath := filepath.Join(dir, "dst")
-		dst, err := os.Create(dstPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer dst.Close()
-		dres, err := decodeContent(dst, &buf)
-		if err != nil {
-			t.Fatalf("decodeContent: %v", err)
-		}
-		if !dres.sparse {
-			t.Error("decodeContent: sparse=false for a sparse-extent stream")
-		}
-		if dres.logicalBytes != size {
-			t.Errorf("decodeContent logicalBytes=%d, want %d", dres.logicalBytes, size)
-		}
+		encoded := buf.Bytes()
+		forEachDecodePath(t, func(t *testing.T, parallel bool) {
+			dstPath := filepath.Join(t.TempDir(), "dst")
+			dst, err := os.Create(dstPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dst.Close()
+			dres, err := decodeContent(dst, bytes.NewReader(encoded), parallel)
+			if err != nil {
+				t.Fatalf("decodeContent: %v", err)
+			}
+			if !dres.sparse {
+				t.Error("decodeContent: sparse=false for a sparse-extent stream")
+			}
+			if dres.logicalBytes != size {
+				t.Errorf("decodeContent logicalBytes=%d, want %d", dres.logicalBytes, size)
+			}
 
-		want, err := os.ReadFile(srcPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := os.ReadFile(dstPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got, want) {
-			t.Fatalf("sparse round-trip mismatch: len(got)=%d len(want)=%d", len(got), len(want))
-		}
+			want, err := os.ReadFile(srcPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(dstPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("sparse round-trip mismatch: len(got)=%d len(want)=%d", len(got), len(want))
+			}
+		})
 	})
 
 	t.Run("plain reader", func(t *testing.T) {
@@ -501,13 +507,16 @@ func TestWriteDecodeContentRoundTrip(t *testing.T) {
 		if wres.sparse {
 			t.Error("writeContent: sparse=true for a non-file reader")
 		}
-		var out bytes.Buffer
-		if _, err := decodeContent(&out, &buf); err != nil {
-			t.Fatalf("decodeContent: %v", err)
-		}
-		if !bytes.Equal(out.Bytes(), want) {
-			t.Fatalf("plain round-trip mismatch: len(got)=%d len(want)=%d", out.Len(), len(want))
-		}
+		encoded := buf.Bytes()
+		forEachDecodePath(t, func(t *testing.T, parallel bool) {
+			var out bytes.Buffer
+			if _, err := decodeContent(&out, bytes.NewReader(encoded), parallel); err != nil {
+				t.Fatalf("decodeContent: %v", err)
+			}
+			if !bytes.Equal(out.Bytes(), want) {
+				t.Fatalf("plain round-trip mismatch: len(got)=%d len(want)=%d", out.Len(), len(want))
+			}
+		})
 	})
 }
 
@@ -551,5 +560,160 @@ func TestCopyZstdSparseClearsStaleData(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("stale data not cleared / wrong size: len(got)=%d len(want)=%d", len(got), len(want))
+	}
+}
+
+// parZstdStream returns n bytes of incompressible data and its parZstd encoding.
+func parZstdStream(t *testing.T, n int) (data, stream []byte) {
+	t.Helper()
+	data = make([]byte, n)
+	rand.NewChaCha8([32]byte{}).Read(data)
+	var buf bytes.Buffer
+	zw := newParZstd(&buf, 2)
+	if _, err := zw.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return data, buf.Bytes()
+}
+
+type countingReader struct {
+	r io.Reader
+	n atomic.Int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n.Add(int64(n))
+	return n, err
+}
+
+func TestNewZstdReaderDecodesFramesConcurrently(t *testing.T) {
+	withGOMAXPROCS(t, 2)
+	waitFrameDecodeSlots()
+	data, stream := parZstdStream(t, 3*parZstdChunk)
+	src := &countingReader{r: bytes.NewReader(stream)}
+	zr, err := newZstdReader(src, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	first := make([]byte, 1)
+	if _, err := io.ReadFull(zr, first); err != nil {
+		t.Fatal(err)
+	}
+	// Only a frame-parallel decoder reads a whole frame before its first output.
+	if n := src.n.Load(); n < parZstdChunk {
+		t.Errorf("read %d bytes of input before the first output, want at least one frame (%d)", n, parZstdChunk)
+	}
+	rest, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(append(first, rest...), data) {
+		t.Fatal("decoded output differs from the input")
+	}
+}
+
+// blockingReader returns the first n bytes of r, then blocks until unblock is
+// closed.
+type blockingReader struct {
+	r       io.Reader
+	n       int
+	unblock chan struct{}
+}
+
+func (b *blockingReader) Read(p []byte) (int, error) {
+	if b.n == 0 {
+		<-b.unblock
+		return 0, errors.New("source closed")
+	}
+	p = p[:min(len(p), b.n)]
+	n, err := b.r.Read(p)
+	b.n -= n
+	return n, err
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, syscall.ENOSPC }
+
+func TestDecodeContentDoesNotWaitForSourceOnError(t *testing.T) {
+	withGOMAXPROCS(t, 2)
+	waitFrameDecodeSlots()
+	_, stream := parZstdStream(t, 3*parZstdChunk)
+	synctest.Test(t, func(t *testing.T) {
+		src := &blockingReader{r: bytes.NewReader(stream), n: len(stream) / 2, unblock: make(chan struct{})}
+		done := make(chan error, 1)
+		go func() {
+			_, err := decodeContent(failingWriter{}, src, true)
+			done <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if !errors.Is(err, syscall.ENOSPC) {
+				t.Errorf("decodeContent error = %v, want ENOSPC", err)
+			}
+		default:
+			t.Error("decodeContent waited for the blocked source")
+		}
+		close(src.unblock)
+	})
+}
+
+// waitFrameDecodeSlots waits until decoders that earlier tests closed in the
+// background free their frame decode slots.
+func waitFrameDecodeSlots() {
+	for range maxFrameDecodes {
+		frameDecodeSlots <- struct{}{}
+	}
+	for range maxFrameDecodes {
+		<-frameDecodeSlots
+	}
+}
+
+func TestNewZstdReaderLimitsFrameDecodes(t *testing.T) {
+	withGOMAXPROCS(t, 2)
+	// Hold every slot, as other downloads would.
+	for range maxFrameDecodes {
+		frameDecodeSlots <- struct{}{}
+	}
+	defer func() {
+		for range maxFrameDecodes {
+			select {
+			case <-frameDecodeSlots:
+			default:
+			}
+		}
+	}()
+	zr, err := newZstdReader(bytes.NewReader(nil), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := zr.(*frameDecoder); ok {
+		t.Error("newZstdReader returned a *frameDecoder with no free slot")
+	}
+	zr.Close()
+
+	<-frameDecodeSlots
+	zr, err = newZstdReader(bytes.NewReader(nil), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := zr.(*frameDecoder); !ok {
+		t.Fatalf("newZstdReader returned %T with a free slot, want *frameDecoder", zr)
+	}
+	if _, err := io.ReadAll(zr); err != nil {
+		t.Fatal(err)
+	}
+	zr.Close()
+	zr.Close()
+	select {
+	case frameDecodeSlots <- struct{}{}:
+	default:
+		t.Error("Close did not free the frame decode slot")
 	}
 }

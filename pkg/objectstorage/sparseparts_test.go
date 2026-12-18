@@ -61,7 +61,7 @@ func TestSparsePartsRoundTrip(t *testing.T) {
 			if _, _, err := writeSparseZstd(context.Background(), &want, src, 2); err != nil {
 				t.Fatal(err)
 			}
-			if g, w := decodeSparse(t, &got), decodeSparse(t, &want); !bytes.Equal(g, w) {
+			if g, w := decodeSparse(t, &got, true), decodeSparse(t, &want, true); !bytes.Equal(g, w) {
 				t.Errorf("range-split output differs from single stream (%d vs %d bytes)", len(g), len(w))
 			}
 		})
@@ -121,7 +121,7 @@ func sparseFileWith(t *testing.T, size int64, offsets []int64) *os.File {
 }
 
 // decodeSparse expands an encoded sparse stream back to the full file contents.
-func decodeSparse(t *testing.T, r io.Reader) []byte {
+func decodeSparse(t *testing.T, r io.Reader, parallel bool) []byte {
 	t.Helper()
 	magic := make([]byte, len(sparseMagic))
 	if _, err := io.ReadFull(r, magic); err != nil {
@@ -136,7 +136,7 @@ func decodeSparse(t *testing.T, r io.Reader) []byte {
 	}
 	defer os.Remove(out.Name())
 	defer out.Close()
-	if _, err := readSparseZstd(out, r); err != nil {
+	if _, err := readSparseZstd(out, r, parallel); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := out.Seek(0, io.SeekStart); err != nil {

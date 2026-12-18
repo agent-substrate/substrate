@@ -356,37 +356,43 @@ func BenchmarkDecodeSparse(b *testing.B) {
 		{"own", encodeSnapshot},
 		{"old-format", encodeSnapshotOldFormat},
 	} {
-		b.Run(tc.name, func(b *testing.B) {
-			stream := tc.encode(b, src, benchLogical, groups)
-			dst, err := os.Create(filepath.Join(dir, "restored-"+tc.name))
-			if err != nil {
-				b.Fatal(err)
+		for _, parallel := range []bool{false, true} {
+			name := tc.name + "/serial"
+			if parallel {
+				name = tc.name + "/parallel"
 			}
-			defer os.Remove(dst.Name())
-			defer dst.Close()
-			decode := func() {
-				size, err := readSparseZstd(dst, bytes.NewReader(stream[len(sparseMagic):]))
+			b.Run(name, func(b *testing.B) {
+				stream := tc.encode(b, src, benchLogical, groups)
+				dst, err := os.Create(filepath.Join(dir, "restored-"+tc.name))
 				if err != nil {
 					b.Fatal(err)
 				}
-				if size != benchLogical {
-					b.Fatalf("restored %d bytes, want %d", size, benchLogical)
+				defer os.Remove(dst.Name())
+				defer dst.Close()
+				decode := func() {
+					size, err := readSparseZstd(dst, bytes.NewReader(stream[len(sparseMagic):]), parallel)
+					if err != nil {
+						b.Fatal(err)
+					}
+					if size != benchLogical {
+						b.Fatalf("restored %d bytes, want %d", size, benchLogical)
+					}
 				}
-			}
-			decode()
-			peak := peakHeapMiB(decode)
-			b.SetBytes(populated)
-			b.ReportAllocs()
-			cpu := cpuTime(b)
-			b.ResetTimer()
-			for range b.N {
 				decode()
-			}
-			b.StopTimer()
-			b.ReportMetric(float64(cpuTime(b)-cpu)/float64(b.Elapsed()), "cpu-cores")
-			b.ReportMetric(peak, "peak-heap-MiB")
-			b.ReportMetric(float64(len(stream))/float64(populated), "ratio")
-		})
+				peak := peakHeapMiB(decode)
+				b.SetBytes(populated)
+				b.ReportAllocs()
+				cpu := cpuTime(b)
+				b.ResetTimer()
+				for range b.N {
+					decode()
+				}
+				b.StopTimer()
+				b.ReportMetric(float64(cpuTime(b)-cpu)/float64(b.Elapsed()), "cpu-cores")
+				b.ReportMetric(peak, "peak-heap-MiB")
+				b.ReportMetric(float64(len(stream))/float64(populated), "ratio")
+			})
+		}
 	}
 }
 
@@ -414,9 +420,11 @@ func TestSparseSnapshotFormatsDecode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stream := tc.encode(t, src, logical, groups)
-			if got := decodeSparse(t, bytes.NewReader(stream)); !bytes.Equal(got, want) {
-				t.Errorf("decoded snapshot differs from the source (%d vs %d bytes)", len(got), len(want))
-			}
+			forEachDecodePath(t, func(t *testing.T, parallel bool) {
+				if got := decodeSparse(t, bytes.NewReader(stream), parallel); !bytes.Equal(got, want) {
+					t.Errorf("decoded snapshot differs from the source (%d vs %d bytes)", len(got), len(want))
+				}
+			})
 		})
 	}
 }
