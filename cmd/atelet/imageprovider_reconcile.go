@@ -412,10 +412,11 @@ func (s *Atelet) runningActors(ctx context.Context, workersDir string, actors ma
 
 // activeWorkloads dials the worker podUID and lists the workloads it runs.
 func (s *Atelet) activeWorkloads(ctx context.Context, podUID string) (*ateworkerpb.GetActiveWorkloadStatsResponse, error) {
-	worker, err := s.dialWorker(ctx, podUID)
+	worker, release, err := s.dialWorker(podUID)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	return worker.GetActiveWorkloadStats(ctx, &ateworkerpb.GetActiveWorkloadStatsRequest{})
 }
 
