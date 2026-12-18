@@ -20,8 +20,8 @@ import unittest
 import summary
 
 
-class RenderTestSummaryTest(unittest.TestCase):
-    def test_render_test_summary_cases(self):
+class RenderSummaryTest(unittest.TestCase):
+    def test_render_status_line_and_details(self):
         locust_row = json.dumps({
             "timestamp": "2026-10-11T07:26:30Z",
             "tag": "abc1234",

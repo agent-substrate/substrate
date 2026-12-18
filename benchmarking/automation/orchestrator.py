@@ -1211,7 +1211,7 @@ def run_tests(
                         try:
                             write_run_output(run_out_dir, cm_data)
                             written_out_dir = str(run_out_dir)
-                        except OSError as e:
+                        except Exception as e:
                             print(f"Failed to write output for {test['name']}: {e}", flush=True)
                             out_failure = f"writing output failed: {e}"
                 except Exception as e:

@@ -319,6 +319,39 @@ class StoredArtifactsTest(unittest.TestCase):
             self.assertNotIn("no-dest", cm_calls[0][2] or "")
             self.assertEqual(json.loads(cm_calls[0][1])["alerts"], [])
 
+    def test_this_run_uri_without_dest_is_empty(self):
+        evs = [{
+            "name": "health",
+            "variables": [{"name": "v", "source": "cel", "source_cfg": {
+                "inputs": [{"name": "logs", "reader": "json_lines",
+                            "reader_cfg": {"file": "logs.txt"}}],
+                "values": [{"name": "u", "cel": "logs.uri"}],
+            }}],
+            "conditions": [{"name": "ok", "cel": "v.u == ''"}],
+        }]
+        with tempfile.TemporaryDirectory() as tmp:
+            cm_calls: list[tuple[str, str, str | None]] = []
+            argv = [
+                *self.ARGV, "--run-ts", "1791701190", "--status-configmap", "job-1",
+                "--test-entry", json.dumps({"name": "unit-run", "evaluations": evs}),
+            ]
+            with mock.patch.object(runner, "run_test", self.locust), \
+                 mock.patch.object(runner, "upload") as upload_mock, \
+                 mock.patch.object(runner, "append_trial_summary"), \
+                 mock.patch.object(runner, "extract_and_record_server_telemetry"), \
+                 mock.patch.object(runner, "append_ladder_steps", return_value=0), \
+                 mock.patch.object(runner, "write_status_configmap",
+                                   side_effect=lambda *a: cm_calls.append(a)), \
+                 mock.patch.object(sys, "argv", argv), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                runner.main(work_root=Path(tmp))
+            upload_mock.assert_not_called()
+            eval_files = list(Path(tmp).rglob("evaluation.json"))
+            self.assertEqual(len(eval_files), 1)
+            report = json.loads(eval_files[0].read_text())
+            self.assertEqual(report["evaluations"][0]["variables"][0]["values"]["u"], "")
+            self.assertNotIn("no-dest", cm_calls[0][2] or "")
+
 
 class StatusConfigMapTest(unittest.TestCase):
     def test_write_status_configmap_creates(self):

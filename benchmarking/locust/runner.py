@@ -32,6 +32,7 @@ import argparse
 from collections.abc import Iterator
 import contextlib
 import csv
+import dataclasses
 import functools
 import json
 import logging
@@ -371,14 +372,16 @@ def prepare_evaluations(
             raise ImportError(error)
 
         return _missing_evaluate
+    identity = rundir.identity_from_uri(uri)
     if args.dest:
         run_of = rundir.same_invocation(uri, tmp)
     else:
+        identity = dataclasses.replace(identity, uri="")
         def run_of(test: str) -> "evaluate.BenchmarkRunContext":
             raise LookupError(f"no run of {test}: from_test needs --dest")
 
     run = evaluate.BenchmarkRunContext(
-        rundir.identity_from_uri(uri),
+        identity,
         evaluate.LocalArtifacts(artifacts_dir),
         run_of=run_of,
     )

@@ -1963,12 +1963,14 @@ class AlertingIntegrationTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("=== summary ===", summary_out)
         self.assertIn("=== details ===", summary_out)
-        details_idx = summary_out.index("=== details ===")
-        self.assertLess(summary_out.index("t1: alert-failed"), details_idx)
-        self.assertLess(summary_out.index("Alerts failed: ev/c1 (exit_err): t1 boom"), details_idx)
-        self.assertLess(summary_out.index("t2: complete"), details_idx)
-        self.assertGreater(summary_out.index("m1"), details_idx)
-        self.assertGreater(summary_out.index("m2"), details_idx)
+        summary_section, details_section = summary_out.split("=== summary ===", 1)[1].split("=== details ===", 1)
+        self.assertIn("t1: alert-failed", summary_section)
+        self.assertIn("Alerts failed: ev/c1 (exit_err): t1 boom", summary_section)
+        self.assertIn("t2: complete", summary_section)
+        self.assertNotIn("    m1\n", summary_section)
+        self.assertNotIn("    m2\n", summary_section)
+        self.assertIn("    m1\n", details_section)
+        self.assertIn("    m2\n", details_section)
         cases = {tc.attrib["name"]: tc for tc in root.findall("./testcase")}
         self.assertEqual(set(cases), {"t1", "t2"})
         self.assertIsNotNone(cases["t1"].find("failure"))
@@ -2080,11 +2082,9 @@ class AlertingIntegrationTest(unittest.TestCase):
             self.assertEqual((run_dir / "stats.jsonl").read_text(encoding="utf-8"), stats)
 
     def test_without_out_writes_nothing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out_dir = Path(tmp) / "unused"
-            code, _, _, _ = self._run_main(_cm({"alerts": []}, stats_jsonl='{"m":1}\n'), out_dir=None, dest=None)
-            self.assertEqual(code, 0)
-            self.assertFalse(out_dir.exists())
+        code, _, order, _ = self._run_main(_cm({"alerts": []}, stats_jsonl='{"m":1}\n'), out_dir=None, dest=None)
+        self.assertEqual(code, 0)
+        self.assertNotIn("write_out", order)
 
     def test_failed_out_write_fails_test_and_keeps_alerts(self):
         cm = _cm({

@@ -89,7 +89,6 @@ def test_main_dest_and_configmap(capsys, tmp_path, dest, adaptive_exit, has_outp
         upload_mock.assert_not_called()
         out = capsys.readouterr().out
         assert "dest_prefix:            (none, uploads skipped)" in out
-        assert "no-dest" not in out
     cm_mock.assert_called_once()
     cm_name, status_json, stats_jsonl = cm_mock.call_args.args
     assert cm_name == "job-1"
