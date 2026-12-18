@@ -74,8 +74,8 @@ func imageLayers(digests []string) string {
 }
 
 // HasSnapshot reports whether key exists as a committed snapshot. It returns
-// an error if key exists with another kind. Pass a context carrying the
-// containerd-namespace gRPC metadata.
+// an error if key exists with another kind. Pass a context from
+// Backend.WithNamespaceContext.
 func HasSnapshot(ctx context.Context, client snapshotsapi.SnapshotsClient, snapshotter, key string) (bool, error) {
 	resp, err := client.Stat(ctx, &snapshotsapi.StatSnapshotRequest{
 		Snapshotter: snapshotter,
@@ -97,8 +97,8 @@ func HasSnapshot(ctx context.Context, client snapshotsapi.SnapshotsClient, snaps
 // RemoveSnapshot removes key from the snapshotter. It runs on cleanup paths,
 // so it logs failures instead of returning them, and caps each RPC at
 // cleanupTimeout so a stalled snapshotter cannot hang cleanup indefinitely.
-// A missing key is not a failure. Pass a context carrying the
-// containerd-namespace gRPC metadata.
+// A missing key is not a failure. Pass a context from
+// Backend.WithNamespaceContext.
 func RemoveSnapshot(ctx context.Context, client snapshotsapi.SnapshotsClient, snapshotter, key string) {
 	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > cleanupTimeout {
 		var cancel context.CancelFunc
