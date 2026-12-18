@@ -250,11 +250,15 @@ func CommitStamp(root string) (commit, date string, ok bool) {
 
 // BuildVersion is the VERSION environment variable, else `git describe`, or
 // "dev" when git has nothing to say. It is what ko stamps into the binaries.
+//
+// describe only considers v* tags, so a non-release tag near HEAD (such as the
+// rolling "nightly" tag the nightly workflow moves along main) never becomes
+// the stamped version; main builds describe as vX.Y.0-dev-<N>-g<sha>.
 func BuildVersion(root string) string {
 	if v := os.Getenv("VERSION"); v != "" {
 		return v
 	}
-	cmd := exec.Command("git", "describe", "--tags", "--always", "--dirty")
+	cmd := exec.Command("git", "describe", "--tags", "--match", "v[0-9]*", "--always", "--dirty")
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {

@@ -15,11 +15,15 @@
 # Publishes automated nightly images and kubectl-ate binaries from main for
 # early preview testing (see docs/dev/releasing.md and #4531).
 #
-# Runs daily after upgrade-e2e (05:23 UTC) and skips publishing when main's
-# head commit does not have green pr-workflow and upgrade-e2e suites. Does not
-# create v* git tags; images are tagged vX.Y.0-nightly.YYYYMMDD.g<short-sha>
+# Runs daily after upgrade-e2e (05:23 UTC) and publishes the newest commit on
+# main with green pr-workflow and upgrade-e2e suites (skipping if none). Does
+# not create v* git tags; images are tagged vX.Y.0-nightly.YYYYMMDD.g<short-sha>
 # in ghcr.io/agent-substrate/substrate and binaries are uploaded to the rolling
 # "nightly" GitHub pre-release.
+#
+# Off until a maintainer sets the NIGHTLY_ENABLED repository variable to
+# "true": without it the schedule does nothing and manual runs can only dry
+# run. Real publishes only ever happen from main.
 name: nightly
 on:
   schedule:
@@ -29,10 +33,6 @@ on:
     inputs:
       dry_run_images:
         description: 'Build nightly images into a local registry inside the job and discard them; nothing published'
-        type: boolean
-        default: false
-      skip_ci_check:
-        description: 'Skip the pr-workflow / upgrade-e2e green-commit check (manual testing only)'
         type: boolean
         default: false
       prune_dry_run:
@@ -46,7 +46,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   plan:
-    if: github.event_name != 'schedule' || github.repository == 'agent-substrate/substrate'
+    if: github.event_name != 'schedule' || (github.repository == 'agent-substrate/substrate' && vars.NIGHTLY_ENABLED == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -67,12 +67,15 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         GITHUB_REPOSITORY: ${{ github.repository }}
         BRANCH: ${{ github.ref_name }}
-        SKIP_CI_CHECK: ${{ inputs.skip_ci_check == true || inputs.dry_run_images == true }}
+        # Only a dry run, which publishes nothing, may skip the CI gate.
+        SKIP_CI_CHECK: ${{ inputs.dry_run_images == true }}
       run: .github/scripts/nightly/plan-nightly.sh
 
+  # binaries and prune run only after this job succeeds, so these conditions
+  # gate every write: upstream repo, main only, enabled, and a green commit.
   images:
     needs: plan
-    if: github.repository == 'agent-substrate/substrate' && needs.plan.outputs.should_publish == 'true' && !inputs.dry_run_images
+    if: github.repository == 'agent-substrate/substrate' && github.ref == 'refs/heads/main' && vars.NIGHTLY_ENABLED == 'true' && needs.plan.outputs.should_publish == 'true' && !inputs.dry_run_images
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
