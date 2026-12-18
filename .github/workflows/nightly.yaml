@@ -23,7 +23,8 @@
 #
 # Off until a maintainer sets the NIGHTLY_ENABLED repository variable to
 # "true": without it the schedule does nothing and manual runs can only dry
-# run. Real publishes only ever happen from main.
+# run. Real publishes only ever happen from main. Do not enable it until
+# 30-day retention pruning of nightly images has landed (#4531).
 name: nightly
 on:
   schedule:
@@ -33,10 +34,6 @@ on:
     inputs:
       dry_run_images:
         description: 'Build nightly images into a local registry inside the job and discard them; nothing published'
-        type: boolean
-        default: false
-      prune_dry_run:
-        description: 'Dry-run GHCR nightly image retention pruning without deleting anything'
         type: boolean
         default: false
 permissions:
@@ -71,8 +68,8 @@ jobs:
         SKIP_CI_CHECK: ${{ inputs.dry_run_images == true }}
       run: .github/scripts/nightly/plan-nightly.sh
 
-  # binaries and prune run only after this job succeeds, so these conditions
-  # gate every write: upstream repo, main only, enabled, and a green commit.
+  # binaries runs only after this job succeeds, so these conditions gate every
+  # write: upstream repo, main only, enabled, and a green commit.
   images:
     needs: plan
     if: github.repository == 'agent-substrate/substrate' && github.ref == 'refs/heads/main' && vars.NIGHTLY_ENABLED == 'true' && needs.plan.outputs.should_publish == 'true' && !inputs.dry_run_images
@@ -176,27 +173,3 @@ jobs:
         SHA: ${{ needs.plan.outputs.sha }}
         KO_DOCKER_REPO: ghcr.io/agent-substrate/substrate
       run: .github/scripts/nightly/publish-prerelease.sh bin/release
-
-  prune:
-    needs: [plan, images]
-    if: ${{ !cancelled() && !inputs.dry_run_images && github.repository == 'agent-substrate/substrate' && needs.images.result == 'success' }}
-    continue-on-error: true
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      packages: write
-    steps:
-    - name: Checkout
-      uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      with:
-        ref: ${{ needs.plan.outputs.sha }}
-        persist-credentials: false
-    - name: Prune expired nightly GHCR images
-      env:
-        GH_TOKEN: ${{ github.token }}
-        GH_ORG: agent-substrate
-        RETENTION_DAYS: '30'
-        MIN_KEEP: '5'
-        DRY_RUN: ${{ inputs.prune_dry_run == true }}
-      run: .github/scripts/nightly/prune-images.sh
