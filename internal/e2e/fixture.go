@@ -171,7 +171,10 @@ func DeploySubstrateFixture(t *testing.T, ctx context.Context, clients *Clients,
 	poolManifest := renderManifest(t, manifests.Pool, inline, blocks)
 	koApply(t, poolManifest)
 	t.Cleanup(func() {
-		delArgs := []string{"delete", "--ignore-not-found", "-f", poolManifest}
+		// Bound the delete wait so wedged Terminating worker pods do not stall
+		// cleanup until the suite timeout, while still letting normal teardown
+		// finish deleting deterministic namespaces before reuse.
+		delArgs := []string{"delete", "--ignore-not-found", "--timeout=60s", "-f", poolManifest}
 		if KubeContext != "" {
 			delArgs = append([]string{"--context=" + KubeContext}, delArgs...)
 		}

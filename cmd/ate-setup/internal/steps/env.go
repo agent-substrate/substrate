@@ -34,13 +34,15 @@ import (
 	"go.ate.dev/substrate/cmd/ate-setup/internal/log"
 )
 
-// Timeouts carried over from the --timeout values in the shell installer.
+// Default timeouts for install and teardown waits. Most carry over from the
+// --timeout values in the shell installer; bundled PostgreSQL was raised from
+// the 60s rollout default to BootstrapTimeout.
 const (
 	NamespaceTimeout = 60 * time.Second
-	// BootstrapTimeout covers the waits the scripts fixed at 120s rather than
-	// deriving from --rollout-timeout: the podcertificate controller and the
-	// CSI drivers. Pass it through Config.WaitTimeout, which lets the flag
-	// raise it without its shorter default lowering it.
+	// BootstrapTimeout covers the waits that default to 120s: the
+	// podcertificate controller, bundled PostgreSQL, and the CSI drivers.
+	// Pass it through Config.WaitTimeout, which lets --rollout-timeout
+	// override it when set explicitly.
 	BootstrapTimeout = 120 * time.Second
 	// TrustBundleTimeout bounds the wait for the podcertificate controller's
 	// first ClusterTrustBundles, shared across both bundles. The controller is

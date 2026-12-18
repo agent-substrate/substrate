@@ -34,7 +34,7 @@ These were treated as contracts and reproduced exactly:
   trust bundles (one deadline shared across both), 300s demo.
   `--rollout-timeout` now reaches the 120s and 300s waits too, which it did not
   in the shell, but only when it is passed: `Config.WaitTimeout` leaves each
-  site at its historical value otherwise, so the 60s default cannot shorten the
+  site at its default otherwise, so the 60s rollout default cannot shorten the
   slow bootstrap paths.
 - **Rendered bytes.** `authentication.yaml` is trimmed of its trailing newline
   because the shell built it inside `$(...)`, which strips them. Installing
@@ -293,6 +293,11 @@ dgst -sha256` over jsonpath output and `ate-setup` digests the ConfigMap and
 Secret contents directly. The value is opaque — only changes to it matter — so
 the only consequence is that the first `ate-setup` install over a
 shell-installed cluster rolls `ate-api-server` once.
+
+**Bundled PostgreSQL waits 120s by default.** `hack/install-ate.sh` waited
+`rollout_timeout` (60s) for the bundled `postgres` StatefulSet. `ate-setup`
+uses `steps.BootstrapTimeout` (120s) by default unless `--rollout-timeout`
+is passed explicitly.
 
 ## Testing
 
