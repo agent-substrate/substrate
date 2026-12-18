@@ -42,7 +42,7 @@ patches:
         path: /spec/template/spec/containers/0
         value:
           name: agentgateway
-          image: cr.agentgateway.dev/agentgateway:v0.0.0-alpha.9dcde506@sha256:73f8032edd52b7c9776e032f3e6663a74806eaf4974a9a193d034c85ea05d1e9
+          image: cr.agentgateway.dev/agentgateway:v0.0.0-alpha.92f45e31@sha256:9d71c7b4ce629f9a6613399df368aaf2a48ca5d523e84284dfb067abc9558f38
           args:
           - -f
           - /etc/agentgateway/config.yaml
@@ -121,7 +121,7 @@ patches:
         path: /spec/template/spec/containers/0
         value:
           name: agentgateway
-          image: cr.agentgateway.dev/agentgateway:v0.0.0-alpha.9dcde506@sha256:73f8032edd52b7c9776e032f3e6663a74806eaf4974a9a193d034c85ea05d1e9
+          image: cr.agentgateway.dev/agentgateway:v0.0.0-alpha.92f45e31@sha256:9d71c7b4ce629f9a6613399df368aaf2a48ca5d523e84284dfb067abc9558f38
           args:
           - -f
           - /etc/agentgateway/config.yaml
