@@ -4994,9 +4994,11 @@ func (*DurableDirVolumeSource) Descriptor() ([]byte, []int) {
 // lives only as long as the actor.
 type ExternalVolumeTemplate struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// capacity_bytes is the size of the volume to create, in bytes. Required.
+	// capacity_bytes is the size of the volume to create, in bytes. When
+	// omitted, the volume gets its class's `default_capacity_bytes`; if the class
+	// sets none, the driver chooses the size.
 	//
-	// +k8s:required
+	// +k8s:optional
 	// +k8s:minimum=1
 	CapacityBytes int64 `protobuf:"varint,1,opt,name=capacity_bytes,json=capacityBytes,proto3" json:"capacity_bytes,omitempty"`
 	// `external_volume_class` names the ExternalVolumeClass to create the volume
@@ -5067,9 +5069,16 @@ type ExternalVolumeClass struct {
 	//
 	// +k8s:optional
 	// +k8s:unionMember
-	Csi           *CsiExternalVolumeClass `protobuf:"bytes,2,opt,name=csi,proto3" json:"csi,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Csi *CsiExternalVolumeClass `protobuf:"bytes,2,opt,name=csi,proto3" json:"csi,omitempty"`
+	// `default_capacity_bytes` is the size of volumes this class provisions when
+	// their template omits `capacity_bytes`, in bytes. When unset, the driver
+	// chooses the size, which suits drivers that ignore capacity.
+	//
+	// +k8s:optional
+	// +k8s:minimum=1
+	DefaultCapacityBytes int64 `protobuf:"varint,3,opt,name=default_capacity_bytes,json=defaultCapacityBytes,proto3" json:"default_capacity_bytes,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *ExternalVolumeClass) Reset() {
@@ -5114,6 +5123,13 @@ func (x *ExternalVolumeClass) GetCsi() *CsiExternalVolumeClass {
 		return x.Csi
 	}
 	return nil
+}
+
+func (x *ExternalVolumeClass) GetDefaultCapacityBytes() int64 {
+	if x != nil {
+		return x.DefaultCapacityBytes
+	}
+	return 0
 }
 
 // CsiExternalVolumeClass holds CSI-specific provisioning settings for an
@@ -13369,10 +13385,11 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x16DurableDirVolumeSource\"\xad\x01\n" +
 	"\x16ExternalVolumeTemplate\x12%\n" +
 	"\x0ecapacity_bytes\x18\x01 \x01(\x03R\rcapacityBytes\x12R\n" +
-	"\x15external_volume_class\x18\x03 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\x13externalVolumeClassJ\x04\b\x02\x10\x03R\x12storage_class_name\"\xb6\x01\n" +
+	"\x15external_volume_class\x18\x03 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\x13externalVolumeClassJ\x04\b\x02\x10\x03R\x12storage_class_name\"\xec\x01\n" +
 	"\x13ExternalVolumeClass\x12A\n" +
 	"\bmetadata\x18\x01 \x01(\v2%.substrate.ateapi.v1.ResourceMetadataR\bmetadata\x12=\n" +
-	"\x03csi\x18\x02 \x01(\v2+.substrate.ateapi.v1.CsiExternalVolumeClassR\x03csi:\x1d\x82\xb5\x18\x19\x18\x02\"\x15ExternalVolumeClasses\"\x98\x02\n" +
+	"\x03csi\x18\x02 \x01(\v2+.substrate.ateapi.v1.CsiExternalVolumeClassR\x03csi\x124\n" +
+	"\x16default_capacity_bytes\x18\x03 \x01(\x03R\x14defaultCapacityBytes:\x1d\x82\xb5\x18\x19\x18\x02\"\x15ExternalVolumeClasses\"\x98\x02\n" +
 	"\x16CsiExternalVolumeClass\x12=\n" +
 	"\n" +
 	"csi_driver\x18\x01 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\tcsiDriver\x12[\n" +
