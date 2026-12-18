@@ -338,6 +338,47 @@ func TestActorEgressCredentialInjection(t *testing.T) {
 			})
 		}
 	}
+
+	t.Run("recreated actor gets fresh JWT and exchanged token", func(t *testing.T) {
+		if !e2e.CurrentAtenetDataplane().SupportsActorUIDTokenBinding() {
+			t.Skip("dataplane does not bind actor JWTs to actor UID")
+		}
+		checkTokens := func(t *testing.T, label, scheme string, want *ateapi.ResourceMetadata) {
+			t.Helper()
+			echoed := assertEchoedHeaders(t, label+" actor JWT fetch",
+				fetchEcho(t, ctx, rc, id, scheme+"://"+echoHost+"/echoheaders", withPlaceholder))
+			checkActorJWT(t, echoed[actorJWTHeader], want)
+
+			exchanged := assertEchoedHeaders(t, label+" actor token exchange fetch",
+				fetchEcho(t, ctx, rc, id, scheme+"://"+stsHost+"/echoheaders", withExchangePlaceholder))
+			got := exchanged[exchangedTokenHeader]
+			wantPrefix := wantExchangedTokenPrefix(want)
+			if !strings.HasPrefix(got, wantPrefix) {
+				t.Errorf("upstream received %s %q, want prefix %q", exchangedTokenHeader, got, wantPrefix)
+			}
+		}
+		// Warm the caches for the original UID so this subtest does not rely on
+		// earlier subtests when run alone or after the cache reuse window.
+		for _, leg := range legs {
+			checkTokens(t, "original", leg.scheme, actor.GetMetadata())
+		}
+		createAndResumeActor(t, ctx, clients, id, echoHost, stsHost)
+		waitForActorState(t, ctx, clients, id, ateapi.ActorState_ACTOR_STATE_RUNNING)
+		recreated, err := clients.SubstrateAPI.GetActor(ctx, &ateapi.GetActorRequest{
+			Actor: &ateapi.ObjectRef{Atespace: probeNamespace, Name: id},
+		})
+		if err != nil {
+			t.Fatalf("GetActor %q after recreate: %v", id, err)
+		}
+		if recreated.GetMetadata().GetUid() == actor.GetMetadata().GetUid() {
+			t.Fatalf("recreated actor UID %q equals original UID", recreated.GetMetadata().GetUid())
+		}
+		for _, leg := range legs {
+			t.Run(leg.scheme, func(t *testing.T) {
+				checkTokens(t, "recreated", leg.scheme, recreated.GetMetadata())
+			})
+		}
+	})
 }
 
 const echoRetryWindow = 2 * time.Minute
@@ -551,10 +592,10 @@ func createAndResumeActorWithRules(t *testing.T, ctx context.Context, clients *e
 		t.Fatalf("CreateActor %q: %v", id, err)
 	}
 	t.Cleanup(func() {
-		if _, err := clients.SubstrateAPI.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: ref}); err != nil {
+		if _, err := clients.SubstrateAPI.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: ref}); err != nil && status.Code(err) != codes.NotFound {
 			t.Logf("cleanup: SuspendActor %q: %v", id, err)
 		}
-		if _, err := clients.SubstrateAPI.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: ref}); err != nil {
+		if _, err := clients.SubstrateAPI.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: ref}); err != nil && status.Code(err) != codes.NotFound {
 			t.Logf("cleanup: DeleteActor %q failed, actor leaked (remove with: kubectl ate delete actor %s -a %s): %v", id, id, probeNamespace, err)
 		}
 	})

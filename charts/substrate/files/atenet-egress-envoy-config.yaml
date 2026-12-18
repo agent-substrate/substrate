@@ -264,9 +264,10 @@ envoy.yaml: |
                       inline_string: "%DYNAMIC_METADATA(dev.ate.egress:dialed_port)%"
                     omit_empty_values: true
                 # The actor UID the worker certificate carries, for the
-                # client certificate the MITM leg mints. Hashable, so the
-                # tunnel of an actor recreated under the same name does not
-                # reuse the connection pool that holds the old UID.
+                # request legs to bind minted client certificates and actor
+                # JWTs. Hashable, so the tunnel of an actor recreated under
+                # the same name does not reuse the connection pool that holds
+                # the old UID.
                 - object_key: dev.ate.actor.uid
                   factory_key: envoy.hashable_string
                   skip_if_empty: true
@@ -905,6 +906,7 @@ envoy.yaml: |
                 request_attributes:
                 - xds.filter_chain_name
                 - filter_state['dev.ate.actor.identity']
+                - filter_state['dev.ate.actor.uid']
                 - filter_state['dev.ate.connect.authority']
                 - connection.requested_server_name
                 processing_mode:

@@ -233,9 +233,9 @@ each step and what to do about a compromised key.
   [Token exchange](egress-credential-injection.md#token-exchange)), but it
   sends no client credentials or `actor_token`, so endpoints that require
   client authentication or delegation chains aren't supported.
-- **A recreated actor can get a stale UID.** The gateway caches tokens by actor
-  name. For up to two thirds of a token's lifetime after an actor is recreated,
-  the gateway can inject a token whose `actorUID` names the old actor
+- **Actor UID binding is Envoy-only.** The Envoy egress gateway binds actor
+  JWTs to the actor's UID from the worker certificate. The `agentgateway`
+  dataplane does not yet send `actor_uid` on `MintActorJwt`
   ([#2208](https://github.com/agent-substrate/substrate/issues/2208)).
 - **Rotation is manual.** Keys don't expire, and nothing rotates them on a
   schedule. An operator runs the steps under

@@ -157,7 +157,7 @@ keys only the router's generated Envoy config reads, which stay in `xds.go`.
 | `dev.ate.policy.egress.hash` | egress | filter state: the hash the inner listener looks that policy up by |
 | `dev.ate.egress:dialed_port` | egress | dynamic metadata: the CONNECT leg's answer, the port the passthrough chain dials the resolved SNI on |
 | `dev.ate.egress:actor_uid` | egress | dynamic metadata: the CONNECT leg's answer, the actor UID the worker certificate carries |
-| `dev.ate.actor.uid` | egress | filter state: that UID, which the MITM leg mints the actor's client certificate for |
+| `dev.ate.actor.uid` | egress | filter state: that UID, which the request legs bind minted client certificates and actor JWTs to |
 | `dev.ate.egress:dial` | egress | dynamic metadata: a request leg's answer, `name`, which picks the route |
 | `dev.ate.egress:host` | egress | dynamic metadata: the name the request was decided on, which the forward proxy dials on the port the actor dialed |
 | `dev.ate.egress.filter_chain` | egress | filter state: the egress-policy module's verdict, which selects the inner filter chain |
