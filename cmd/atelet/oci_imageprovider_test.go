@@ -31,8 +31,10 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/utils/clock"
 
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
+	"go.ate.dev/substrate/cmd/atelet/internal/snapshottracker"
 	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/imagecache"
 	"go.ate.dev/substrate/internal/preview"
@@ -106,6 +108,9 @@ func TestImageSourceEnsure(t *testing.T) {
 		canProvide func(context.Context, *providerclient.PrepareRequest) (bool, error)
 		// credsSet records the auth key's credentials as set already.
 		credsSet bool
+		// credsUnsupported records that the plugin does not implement
+		// SetCredentials.
+		credsUnsupported bool
 		// setErr is what SetCredentials returns.
 		setErr  error
 		prepare func(context.Context, *providerclient.PrepareRequest) (*providerclient.PrepareResult, error)
@@ -176,6 +181,25 @@ func TestImageSourceEnsure(t *testing.T) {
 		wantSets:     1,
 		wantPrepares: 1,
 		wantUnset:    true,
+	}, {
+		name:             "public image after SetCredentials unsupported",
+		credsUnsupported: true,
+		result:           pinnedResult,
+		anonymous:        true,
+		wantStreamed:     true,
+		wantOutcome:      ateattr.ImageProviderOutcomeSuccess,
+		wantPrepares:     1,
+		wantUnset:        true,
+	}, {
+		name:             "private image after SetCredentials unsupported",
+		credsUnsupported: true,
+		prepareErrs:      []error{fmt.Errorf("%w: no credentials", providerclient.ErrCredentialsRequired)},
+		result:           pinnedResult,
+		anonymous:        true,
+		wantOutcome:      ateattr.ImageProviderOutcomeDeclined,
+		wantPrepares:     1,
+		wantReleases:     1,
+		wantUnset:        true,
 	}, {
 		name:          "credentials required without fresh ones falls back",
 		credsSet:      true,
@@ -301,13 +325,16 @@ func TestImageSourceEnsure(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			inst, reader := newTestInstruments(t)
-			images := imageSource{cache: newImageVolumeStore(t), gates: gates, creds: &providerCredentials{}, instruments: inst}
+			images := imageSource{cache: newImageVolumeStore(t), gates: gates, holders: &providerHolderTracker{}, creds: &providerCredentials{}, instruments: inst}
 			wantAuthKey, err := providerclient.AuthKey(ref)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if tc.credsSet {
 				images.creds.add(wantAuthKey)
+			}
+			if tc.credsUnsupported {
+				images.creds.setUnsupported()
 			}
 			if tc.cached {
 				if _, err := images.cache.EnsureImage(ctx, ref); err != nil {
@@ -436,7 +463,7 @@ func TestPrepareOCIDirectoryProviderHolders(t *testing.T) {
 	provider.PrepareImageFunc = func(context.Context, *providerclient.PrepareRequest) (*providerclient.PrepareResult, error) {
 		return streamedResult(rootfs), nil
 	}
-	images := imageSource{cache: newImageVolumeStore(t), provider: provider, gates: preview.NewForTest(t, string(preview.GateImageProviderPlugin)), creds: &providerCredentials{}}
+	images := imageSource{cache: newImageVolumeStore(t), provider: provider, gates: preview.NewForTest(t, string(preview.GateImageProviderPlugin)), holders: &providerHolderTracker{}, creds: &providerCredentials{}}
 
 	// Two containers of one actor add a holder each on the same images.
 	for _, ctr := range []string{"app", "sidecar"} {
@@ -491,6 +518,179 @@ func TestPrepareOCIDirectoryProviderHolders(t *testing.T) {
 	}
 }
 
+// releaseProviderHolders removes the holders the actor's overlay specs record,
+// once.
+func TestReleaseProviderHolders(t *testing.T) {
+	useTempNodeDirs(t)
+	const actorUID = "actor-1"
+	for name, spec := range map[string]*imagecache.OverlaySpec{
+		"app": {
+			ImageRef:    "registry.example/app:1",
+			ImageDigest: "sha256:aaa",
+			HolderID:    "actor-1/app",
+			LowerDirs:   []string{"/plugin/layer-0"},
+			ImageVolumes: []imagecache.ImageVolumeOverlay{
+				{Name: "models", ImageRef: "registry.example/models:1", ImageDigest: "sha256:bbb", HolderID: "actor-1/app/models", LowerDirs: []string{"/plugin/layer-1"}},
+				{Name: "tools", ImageRef: "registry.example/tools:1", StoreLayers: []string{"/cache/layer-2"}},
+			},
+		},
+		"sidecar": {ImageRef: "registry.example/sidecar:1", StoreLayers: []string{"/cache/layer-3"}},
+	} {
+		bundle := ateletpath.OCIBundlePath(actorUID, name)
+		if err := os.MkdirAll(bundle, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := imagecache.WriteSpec(bundle, spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	provider := providermock.New("nydus")
+	s := &Atelet{imageProvider: provider}
+
+	s.releaseProviderHolders(t.Context(), actorUID)
+	var released []string
+	for _, r := range provider.ReleaseCalls {
+		released = append(released, r.HolderID)
+	}
+	slices.Sort(released)
+	if want := []string{"actor-1/app", "actor-1/app/models"}; !slices.Equal(released, want) {
+		t.Errorf("released %v, want %v", released, want)
+	}
+
+	s.releaseProviderHolders(t.Context(), actorUID)
+	if got := len(provider.ReleaseCalls); got != 2 {
+		t.Errorf("ReleaseImage calls = %d after a second release, want 2", got)
+	}
+
+	// The spec with holders is gone. The cache-only spec still roots its
+	// layers.
+	for name, want := range map[string]bool{"app": false, "sidecar": true} {
+		spec, err := imagecache.ReadSpec(ateletpath.OCIBundlePath(actorUID, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := spec != nil; got != want {
+			t.Errorf("%s spec present = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// A Run or Restore whose worker call fails keeps its provider holders and
+// specs, since the sandbox may have started. Terminate or the next reset
+// releases them.
+func TestActivationFailureAfterWorkerCallKeepsProviderHolders(t *testing.T) {
+	for _, rpc := range []string{"RunWorkload", "RestoreWorkload"} {
+		t.Run(rpc, func(t *testing.T) {
+			useTempNodeDirs(t)
+			const (
+				actorUID     = "0f6c2b0e-1b7e-4b3f-9a6a-1d2c3e4f5a64"
+				workerPodUID = "5f1c0d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
+				snapshotName = "pause-snap-1"
+			)
+			worker := &fakeWorker{
+				runErr:     status.Error(codes.DeadlineExceeded, "run timed out"),
+				restoreErr: status.Error(codes.DeadlineExceeded, "restore timed out"),
+			}
+			serveFakeWorker(t, worker)
+			release := newGVisorTestRelease(t)
+			rootfs := streamedRootfs(t)
+			provider := providermock.New("nydus")
+			provider.PrepareImageFunc = func(context.Context, *providerclient.PrepareRequest) (*providerclient.PrepareResult, error) {
+				return streamedResult(rootfs), nil
+			}
+			s := &Atelet{
+				workerDialer:      newWorkerDialer(1),
+				imageCache:        newImageVolumeStore(t),
+				imageProvider:     provider,
+				previewGates:      preview.NewForTest(t, string(preview.GateImageProviderPlugin)),
+				sandboxAssetCache: newTestAssetCache(t),
+				anonGCSClient:     fakeObjectStorage{data: release.tarball},
+				systemInfoVolumes: newSystemInfoVolumeRefresher(nil, nil),
+				snapshots:         snapshottracker.New(t.Context(), nil, clock.RealClock{}),
+			}
+			rec := testSandboxRecord(release)
+			advertiseRuntime(t, s, rec)
+			spec := &ateletpb.WorkloadSpec{
+				Containers: []*ateletpb.Container{{Name: "app", Image: "registry.example/app@" + testStreamedDigest}},
+			}
+
+			var err error
+			if rpc == "RunWorkload" {
+				_, err = s.Run(t.Context(), &ateletpb.RunRequest{
+					Atespace:       "team-a",
+					ActorName:      "actor-a",
+					ActorUid:       actorUID,
+					WorkerPodUid:   workerPodUID,
+					SandboxRuntime: runtimeFor(t, rec),
+					Spec:           spec,
+				})
+			} else {
+				writeLocalSnapshot(t, ateletpath.LocalSnapshotDir(actorUID, snapshotName), sandboxAssetsRecord{
+					SandboxClass:  "gvisor",
+					Assets:        map[string]assetEntry{gvisorAssetName: release.entry},
+					SnapshotFiles: []string{"checkpoint.img"},
+				}, map[string]string{"checkpoint.img": "guest-memory"})
+				_, err = s.Restore(t.Context(), &ateletpb.RestoreRequest{
+					Atespace:       "team-a",
+					ActorName:      "actor-a",
+					ActorUid:       actorUID,
+					WorkerPodUid:   workerPodUID,
+					SandboxRuntime: runtimeFor(t, rec),
+					Spec:           spec,
+					Snapshot:       lifecycleSnapshot(actorUID, snapshotName, 1, ateletpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY),
+				})
+			}
+			if err == nil {
+				t.Fatalf("%s failed but the activation succeeded", rpc)
+			}
+			if worker.actorDirs[rpc] == nil {
+				t.Fatalf("activation failed before %s: %v", rpc, err)
+			}
+			if len(provider.ReleaseCalls) != 0 {
+				t.Errorf("ReleaseImage calls = %d, want 0", len(provider.ReleaseCalls))
+			}
+			got, err := imagecache.ReadSpec(ateletpath.OCIBundlePath(actorUID, "app"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := actorUID + "/app"; got == nil || got.HolderID != want {
+				t.Errorf("overlay spec = %+v, want one recording holder %q", got, want)
+			}
+		})
+	}
+}
+
+// A plugin that answers SetCredentials with ErrNotSupported gets no more
+// SetCredentials until it reports a new instance_id. atelet then sends an
+// empty auth key, and declines when the plugin needs credentials.
+func TestImageSourceSetCredentialsUnsupported(t *testing.T) {
+	provider := providermock.New("nydus")
+	provider.SetCredentialsFunc = func(context.Context, *providerclient.SetCredentialsRequest) (*providerclient.SetCredentialsResult, error) {
+		return nil, fmt.Errorf("%w: unimplemented", providerclient.ErrNotSupported)
+	}
+	images := imageSource{provider: provider, creds: &providerCredentials{}}
+	const ref = "registry.example/app:1"
+	if _, err := images.setCredentials(t.Context(), ref, false); !errors.Is(err, providerclient.ErrNotSupported) {
+		t.Errorf("first setCredentials error = %v, want ErrNotSupported", err)
+	}
+	if key, err := images.setCredentials(t.Context(), "registry.example/tools:1", false); key != "" || err != nil {
+		t.Errorf("setCredentials after ErrNotSupported = %q, %v; want an empty auth key", key, err)
+	}
+	if _, err := images.setCredentials(t.Context(), ref, true); !errors.Is(err, providerclient.ErrNotSupported) {
+		t.Errorf("fresh setCredentials after ErrNotSupported error = %v, want ErrNotSupported", err)
+	}
+	if got := len(provider.SetCredentialsCalls); got != 1 {
+		t.Errorf("SetCredentials calls = %d, want 1", got)
+	}
+	images.creds.reset()
+	if _, err := images.setCredentials(t.Context(), ref, false); !errors.Is(err, providerclient.ErrNotSupported) {
+		t.Errorf("setCredentials after reset error = %v, want ErrNotSupported", err)
+	}
+	if got := len(provider.SetCredentialsCalls); got != 2 {
+		t.Errorf("SetCredentials calls after reset = %d, want 2", got)
+	}
+}
+
 // ensure rewrites localhost refs with --localhost-registry-replacement before
 // calling the image provider plugin, and keeps the original ref on fallback so
 // imagecache still permits plain HTTP for the replaced registry.
@@ -534,6 +734,7 @@ func TestImageSourceEnsureRewritesLocalhostRegistry(t *testing.T) {
 				cache:    store,
 				provider: provider,
 				gates:    preview.NewForTest(t, string(preview.GateImageProviderPlugin)),
+				holders:  &providerHolderTracker{},
 				creds:    &providerCredentials{},
 			}
 			img, err := images.ensure(t.Context(), origRef, "actor-1/app")

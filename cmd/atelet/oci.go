@@ -57,8 +57,8 @@ const (
 	// removes its holders.
 	providerReleaseTimeout = 30 * time.Second
 	// providerFailedReleaseTimeout bounds the release after a failed
-	// PrepareImage, so a hung plugin delays the cache pull less. A holder whose release does not finish
-	// stays on the plugin.
+	// PrepareImage, so a hung plugin delays the cache pull less. The periodic reconcile drops a holder
+	// whose release does not finish.
 	providerFailedReleaseTimeout = 5 * time.Second
 	// providerCanProvideTimeout, providerSetCredentialsTimeout and
 	// providerPrepareTimeout bound the plugin calls that prepare an image, so
@@ -87,6 +87,9 @@ type imageSource struct {
 	provider providerclient.Client
 	// gates holds the --preview gates.
 	gates *preview.Gates
+	// holders tracks the provider holders added but not yet recorded in a
+	// spec.
+	holders *providerHolderTracker
 	// creds records the auth keys whose credentials the plugin holds.
 	creds       *providerCredentials
 	instruments *Instruments
@@ -199,6 +202,9 @@ func (s imageSource) prepare(ctx context.Context, ref, holderID string) (*imagec
 // prepareImage calls PrepareImage with authKey. On failure, it removes the
 // holder.
 func (s imageSource) prepareImage(ctx context.Context, ref, holderID, authKey string) (*providerclient.PrepareResult, error) {
+	// The holder is tracked before PrepareImage stamps its sequence, so a
+	// reconcile either lists it or snapshots an earlier sequence.
+	s.holders.take(holderID)
 	prepCtx, cancel := context.WithTimeout(ctx, providerPrepareTimeout)
 	res, err := s.provider.PrepareImage(prepCtx, &providerclient.PrepareRequest{ImageRef: ref, HolderID: holderID, AuthKey: authKey})
 	cancel()
@@ -227,6 +233,14 @@ func (s imageSource) setCredentials(ctx context.Context, ref string, fresh bool)
 	if !fresh && s.creds.has(authKey) {
 		return authKey, nil
 	}
+	if s.creds.isUnsupported() {
+		// PrepareImage serves a public image without credentials, and
+		// reports a private one as needing them.
+		if !fresh {
+			return "", nil
+		}
+		return "", fmt.Errorf("%w: SetCredentials", providerclient.ErrNotSupported)
+	}
 	setCtx, cancel := context.WithTimeout(ctx, providerSetCredentialsTimeout)
 	_, err = s.provider.SetCredentials(setCtx, &providerclient.SetCredentialsRequest{AuthKey: authKey, ImageRef: ref})
 	cancel()
@@ -241,8 +255,9 @@ func (s imageSource) setCredentials(ctx context.Context, ref string, fresh bool)
 			slog.String("auth_key", authKey), slog.String("provider", s.provider.Name()), slog.Any("err", err))
 		return authKey, nil
 	case errors.Is(err, providerclient.ErrNotSupported):
-		slog.WarnContext(ctx, "Image provider plugin cannot take registry credentials; atelet declines this image",
+		slog.WarnContext(ctx, "Image provider plugin cannot take registry credentials; atelet declines private images until it reports a new instance_id",
 			slog.String("auth_key", authKey), slog.String("provider", s.provider.Name()), slog.Any("err", err))
+		s.creds.setUnsupported()
 		return "", err
 	case err != nil:
 		if _, ok := status.FromError(err); !ok {
@@ -281,6 +296,7 @@ func (s imageSource) release(ctx context.Context, holderID string) {
 
 // releaseWithin is release with a timeout for the ReleaseImage call.
 func (s imageSource) releaseWithin(ctx context.Context, holderID string, timeout time.Duration) {
+	s.holders.forget(holderID)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 	if err := s.provider.ReleaseImage(ctx, &providerclient.ReleaseRequest{HolderID: holderID}); err != nil {
@@ -295,6 +311,9 @@ func (s imageSource) releaseWithin(ctx context.Context, holderID string, timeout
 type providerCredentials struct {
 	mu  sync.Mutex
 	set map[string]bool
+	// unsupported is set when the plugin answered SetCredentials with
+	// ErrNotSupported.
+	unsupported bool
 }
 
 func (c *providerCredentials) has(authKey string) bool {
@@ -320,6 +339,29 @@ func (c *providerCredentials) drop(authKeys ...string) {
 	for _, k := range authKeys {
 		delete(c.set, k)
 	}
+}
+
+// reset forgets every auth key, and that the plugin does not implement
+// SetCredentials, for a plugin with a new instance_id.
+func (c *providerCredentials) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.set)
+	c.unsupported = false
+}
+
+// setUnsupported records that the plugin does not implement SetCredentials
+// or does not serve atelet's mount root.
+func (c *providerCredentials) setUnsupported() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unsupported = true
+}
+
+func (c *providerCredentials) isUnsupported() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.unsupported
 }
 
 // providerHolderID names the provider holder on a container's image, or on
@@ -462,7 +504,14 @@ func prepareOCIDirectory(ctx context.Context, images imageSource, actorUID, cont
 	}); err != nil {
 		return nil, "", fmt.Errorf("while writing overlay spec: %w", err)
 	}
-
+	if img.HolderID != "" {
+		images.holders.forget(img.HolderID)
+	}
+	for _, v := range imageVolumes {
+		if v.HolderID != "" {
+			images.holders.forget(v.HolderID)
+		}
+	}
 	return img, cwd, nil
 }
 

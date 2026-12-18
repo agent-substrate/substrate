@@ -91,7 +91,8 @@ const (
 
 	// GateImageProviderPlugin controls whether atelet prepares images through
 	// the node's image provider plugin. When disabled, atelet pulls every
-	// image into its image cache and adds no new plugin holders.
+	// image into its image cache and adds no new plugin holders, but still
+	// removes the holders its actors have.
 	GateImageProviderPlugin Gate = "ImageProviderPlugin"
 
 	// GateIngressCache controls whether the ingress router caches actor to
