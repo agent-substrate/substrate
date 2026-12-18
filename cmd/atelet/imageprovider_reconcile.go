@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -81,25 +82,29 @@ func forEachOverlaySpec(actorsDir string, fn func(actorUID string, spec *imageca
 	return errors.Join(errs...)
 }
 
-// activeProviderHolders returns the IDs of the provider holders that the
-// overlay specs under actorsDir record, sorted.
-func activeProviderHolders(actorsDir string) ([]string, error) {
-	var ids []string
+// providerHolder is a provider holder that an overlay spec records.
+type providerHolder struct {
+	holderID string
+	imageRef string
+}
+
+// activeProviderHolders returns the provider holders that the overlay specs
+// under actorsDir record, sorted by holder ID. If it cannot read some specs,
+// it returns the holders it read and the errors.
+func activeProviderHolders(actorsDir string) ([]providerHolder, error) {
+	var holders []providerHolder
 	err := forEachOverlaySpec(actorsDir, func(_ string, spec *imagecache.OverlaySpec) {
 		if spec.HolderID != "" {
-			ids = append(ids, spec.HolderID)
+			holders = append(holders, providerHolder{spec.HolderID, spec.ImageRef})
 		}
 		for _, v := range spec.ImageVolumes {
 			if v.HolderID != "" {
-				ids = append(ids, v.HolderID)
+				holders = append(holders, providerHolder{v.HolderID, v.ImageRef})
 			}
 		}
 	})
-	if err != nil {
-		return nil, err
-	}
-	slices.Sort(ids)
-	return ids, nil
+	slices.SortFunc(holders, func(a, b providerHolder) int { return strings.Compare(a.holderID, b.holderID) })
+	return holders, err
 }
 
 // imageProviderNeeded reports whether atelet needs a client for the image
@@ -200,13 +205,15 @@ func (t *providerHolderTracker) listForReconcile(actorsDir string, sequence func
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	snapshot := sequence()
-	ids, err := activeProviderHolders(actorsDir)
+	holders, err := activeProviderHolders(actorsDir)
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	recorded := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		recorded[id] = true
+	recorded := make(map[string]bool, len(holders))
+	ids := make([]string, 0, len(holders)+len(t.inflight))
+	for _, h := range holders {
+		recorded[h.holderID] = true
+		ids = append(ids, h.holderID)
 	}
 	for id := range t.inflight {
 		if !recorded[id] {
@@ -262,13 +269,18 @@ type providerCheck struct {
 	// when the monitor tries again.
 	failures int
 	retryAt  time.Time
+	// needing holds the auth keys, sorted, that the plugin last reported
+	// as needing credentials.
+	needing []string
 }
 
 // checkImageProvider asks the plugin for its info, and reconciles its holders
 // when it reports a new instance_id or providerReconcilePeriod after the last
 // reconcile. It retries a failed reconcile with a backoff from
-// providerReconcileRetryMin to providerReconcileRetryMax.
-func (s *Atelet) checkImageProvider(ctx context.Context, actorsDir string, c *providerCheck, now time.Time) {
+// providerReconcileRetryMin to providerReconcileRetryMax. When the plugin
+// reports a new set of auth keys that need credentials, it sends on refreshNow
+// unless a refresh is already due.
+func (s *Atelet) checkImageProvider(ctx context.Context, actorsDir string, c *providerCheck, now time.Time, refreshNow chan<- struct{}) {
 	infoCtx, cancel := context.WithTimeout(ctx, imageProviderInfoTimeout)
 	info, err := s.imageProvider.Info(infoCtx)
 	cancel()
@@ -276,9 +288,19 @@ func (s *Atelet) checkImageProvider(ctx context.Context, actorsDir string, c *pr
 		slog.WarnContext(ctx, "Failed to get image provider plugin info", slog.Any("err", err))
 		return
 	}
-	// The next PrepareImage with each of these auth keys sets its
-	// credentials first.
-	s.providerCreds.drop(info.AuthKeysNeedingCredentials...)
+	keys := slices.Sorted(slices.Values(info.AuthKeysNeedingCredentials))
+	if len(keys) > 0 {
+		s.providerCreds.drop(keys...)
+		s.providerAuth.require(keys)
+		if !slices.Equal(keys, c.needing) {
+			select {
+			case refreshNow <- struct{}{}:
+			default:
+				// A refresh is already due.
+			}
+		}
+	}
+	c.needing = keys
 	if info.InstanceID == "" {
 		// A zero info means there is no plugin socket.
 		noPlugin := info.ProviderName == "" && info.State == imageprovider.PluginState_PLUGIN_STATE_UNSPECIFIED && len(info.AuthKeysNeedingCredentials) == 0
@@ -295,6 +317,7 @@ func (s *Atelet) checkImageProvider(ctx context.Context, actorsDir string, c *pr
 		// returns ErrCredentialsRequired and atelet sets them again. A new
 		// plugin may also implement SetCredentials.
 		s.providerCreds.reset()
+		s.providerAuth.clearUnsupported()
 		c.credsInstanceID = info.InstanceID
 	}
 	isNew := info.InstanceID != c.instanceID
@@ -317,13 +340,17 @@ func (s *Atelet) checkImageProvider(ctx context.Context, actorsDir string, c *pr
 }
 
 // monitorImageProvider checks the plugin every imageProviderMonitorPeriod
-// until ctx ends.
-func (s *Atelet) monitorImageProvider(ctx context.Context, actorsDir string) {
+// until ctx ends. A goroutine refreshes the registry credentials of the auth
+// keys that need it every providerAuthRefreshPeriod, and right after the
+// plugin reports auth keys that need credentials.
+func (s *Atelet) monitorImageProvider(ctx context.Context, socket, actorsDir string) {
+	refreshNow := make(chan struct{}, 1)
+	go s.runProviderAuthRefresh(ctx, socket, actorsDir, refreshNow)
 	var c providerCheck
 	ticker := time.NewTicker(imageProviderMonitorPeriod)
 	defer ticker.Stop()
 	for {
-		s.checkImageProvider(ctx, actorsDir, &c, time.Now())
+		s.checkImageProvider(ctx, actorsDir, &c, time.Now(), refreshNow)
 		select {
 		case <-ctx.Done():
 			return

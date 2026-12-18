@@ -91,7 +91,10 @@ type imageSource struct {
 	// spec.
 	holders *providerHolderTracker
 	// creds records the auth keys whose credentials the plugin holds.
-	creds       *providerCredentials
+	creds *providerCredentials
+	// authModes records what the provider reports in auth_refresh for each
+	// auth key.
+	authModes   *providerAuthModes
 	instruments *Instruments
 }
 
@@ -181,7 +184,8 @@ func (s imageSource) prepare(ctx context.Context, ref, holderID string) (*imagec
 		case freshKey != "":
 			slog.InfoContext(ctx, "Image provider plugin needs fresh credentials; retrying with them",
 				slog.String("image", ref), slog.String("provider", s.provider.Name()), slog.Any("err", err))
-			res, err = s.prepareImage(ctx, ref, holderID, freshKey)
+			authKey = freshKey
+			res, err = s.prepareImage(ctx, ref, holderID, authKey)
 		}
 	}
 	d := time.Since(start)
@@ -195,6 +199,9 @@ func (s imageSource) prepare(ctx context.Context, ref, holderID string) (*imagec
 	if err != nil {
 		s.release(ctx, holderID)
 		return nil, d, err
+	}
+	if authKey != "" {
+		s.authModes.prepared(authKey, res.AuthRefresh)
 	}
 	return img, d, nil
 }

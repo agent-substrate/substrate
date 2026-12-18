@@ -119,7 +119,7 @@ var (
 	imageCredentialProviderBinDir = pflag.String("image-credential-provider-bin-dir", "", "Directory holding the credential provider executables named by --image-credential-provider-config. Required when that flag is set.")
 
 	localhostRegistryReplacement = pflag.String("localhost-registry-replacement", "", "The replacement registry endpoint for localhost and/or loopback IP addresses, useful for local development. for example kind-registry:5000")
-	imageProviderSocket          = pflag.String("image-provider-socket", providerclient.DefaultSocketPath, "Absolute path of the node's image provider plugin socket. With the ImageProviderPlugin preview gate on, while the socket exists, atelet asks the plugin to prepare each image, and pulls into the image cache when the plugin declines or fails. With the gate off, atelet uses the plugin only to remove and reconcile the holders left from when the gate was on. Empty disables the plugin.")
+	imageProviderSocket          = pflag.String("image-provider-socket", providerclient.DefaultSocketPath, "Absolute path of the node's image provider plugin socket. With the ImageProviderPlugin preview gate on, while the socket exists, atelet asks the plugin to prepare each image, and pulls into the image cache when the plugin declines or fails. With the gate off, atelet uses the plugin only to remove, reconcile and refresh the holders left from when the gate was on. Empty disables the plugin.")
 	imageCacheDir                = pflag.String("image-cache-dir", ateletpath.ImageCacheDir, "Directory for the node-local OCI image layer cache. Must be on the volume shared with the worker pods (the cached layers are their overlay lowerdirs), and on a disk sized for both capacity and IOPS: unpack throughput is gated by the volume's IOPS.")
 
 	showVersion  = pflag.Bool("version", false, "Print version and exit.")
@@ -500,7 +500,7 @@ func main() {
 	store.s = wmService
 	trashReaper.Start(ateletpath.ActorsTrashDir(), ateletpath.SnapshotsTrashDir())
 	if imageProvider != nil {
-		go wmService.monitorImageProvider(ctx, nodepath.ActorsDir)
+		go wmService.monitorImageProvider(ctx, *imageProviderSocket, nodepath.ActorsDir)
 	}
 	snapshots.Start()
 	go systemInfoVolumes.run(ctx)
@@ -776,6 +776,9 @@ type Atelet struct {
 	// providerCreds records the auth keys whose credentials the plugin
 	// holds.
 	providerCreds providerCredentials
+	// providerAuth is what the plugin reported in auth_refresh for each
+	// auth key.
+	providerAuth providerAuthModes
 	// sandboxAssetCache holds every sandbox asset on the node once; actors get hard
 	// links into their own directories (see ensureSandboxAssets).
 	sandboxAssetCache *filecache.Store
@@ -2462,7 +2465,7 @@ func (s *Atelet) releaseProviderHolders(ctx context.Context, actorUID string) {
 }
 
 func (s *Atelet) imageSource() imageSource {
-	return imageSource{cache: s.imageCache, provider: s.imageProvider, gates: s.previewGates, holders: &s.providerHolders, creds: &s.providerCreds, instruments: s.instruments}
+	return imageSource{cache: s.imageCache, provider: s.imageProvider, gates: s.previewGates, holders: &s.providerHolders, creds: &s.providerCreds, authModes: &s.providerAuth, instruments: s.instruments}
 }
 
 // dialWorker opens (or reuses) a pooled gRPC connection to the target worker

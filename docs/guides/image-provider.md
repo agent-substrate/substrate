@@ -48,13 +48,14 @@ at version 2 for plugin images, which older workers reject.
 
 With the gate off, atelet pulls every image into the image cache. It creates no
 plugin client at startup unless an overlay spec still records a holder from
-when the gate was on. Then it removes and reconciles those holders, but adds no
-new ones. atelet decides at startup, so it keeps the client until it restarts.
-Once atelet restarts with no holders left, the remaining differences from a
-release without the plugin are the `--image-provider-socket` flag, the
-read-only `/run/ate/image-provider` mount, and idle metric instruments.
-ate-setup passes `ATE_PREVIEW` to the worker pods too, so changing it rolls
-every WorkerPool. Actors that resume after the roll use the image cache.
+when the gate was on. Then it removes, reconciles and refreshes those holders,
+but adds no new ones. atelet decides at startup, so it keeps the client until
+it restarts. Once atelet restarts with no holders left, the remaining
+differences from a release without the plugin are the `--image-provider-socket`
+flag, the read-only `/run/ate/image-provider` mount, and idle metric
+instruments. ate-setup passes `ATE_PREVIEW` to the worker pods too, so changing
+it rolls every WorkerPool. Actors that resume after the roll use the image
+cache.
 
 Before you roll atelet back to a release without the gate, turn the gate off
 and wait until no actor holds a plugin image. Keep `--image-provider-socket`
@@ -107,3 +108,13 @@ retries a failed reconcile with a backoff from 2 seconds to a minute, and
 counts it on `ate.imageprovider.reconcile.failures`. A restarted plugin
 restores its holders from disk before it serves, so activations do not wait for
 the reconcile.
+
+## Refreshing credentials
+
+While the plugin reports `AUTH_REFRESH_REQUIRED` for an auth key, atelet sends
+fresh credentials with one `SetCredentials` per auth key every minute. It also
+refreshes right away the auth keys that `GetPluginInfo` returns in
+`auth_keys_needing_credentials`, for example after the plugin restarts. atelet
+skips an auth key it finds no credentials for, such as a public repository, and
+tries again on the next refresh. It counts the other failures on
+`ate.imageprovider.set_credentials.failures`.

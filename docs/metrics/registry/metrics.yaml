@@ -1836,6 +1836,35 @@ groups:
         requirement_level:
           conditionally_required: *imageprovider_error_type
 
+  - id: metric.ate.imageprovider.set_credentials.failures
+    type: metric
+    metric_name: ate.imageprovider.set_credentials.failures
+    instrument: counter
+    unit: "{failure}"
+    stability: development
+    brief: >
+      The number of failed SetCredentials calls that refresh the registry
+      credentials of image provider holders on the node.
+    note: >
+      atelet refreshes the holders of a lazily loading plugin every minute. A
+      rising count means the plugin will read the registry with expired
+      credentials once the old ones run out. error.type holds the gRPC status
+      code of the failed call, not_supported for a plugin without
+      SetCredentials, or keychain when atelet could not resolve the
+      credentials. Unavailable means the plugin was busy, and the next pass
+      retries it, so alert on a sustained rate rather than on single failures.
+    annotations:
+      substrate:
+        emitted_by: [atelet]
+        golden_signals: [errors]
+        code_anchor: cmd/atelet/metrics.go
+        cuj: Does the image provider plugin keep valid registry credentials?
+    attributes:
+      - ref: ate.imageprovider.provider
+        requirement_level: required
+      - ref: error.type
+        requirement_level: required
+
   - id: metric.ate.imageprovider.reconcile.failures
     type: metric
     metric_name: ate.imageprovider.reconcile.failures

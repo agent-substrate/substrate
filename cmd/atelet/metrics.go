@@ -27,11 +27,12 @@ import (
 )
 
 const (
-	restoreDurationMetric                = "ate.actor.restore.duration"
-	checkpointDurationMetric             = "ate.actor.checkpoint.duration"
-	imageProviderRequestsMetric          = "ate.imageprovider.requests"
-	imageProviderDurationMetric          = "ate.imageprovider.duration"
-	imageProviderReconcileFailuresMetric = "ate.imageprovider.reconcile.failures"
+	restoreDurationMetric                     = "ate.actor.restore.duration"
+	checkpointDurationMetric                  = "ate.actor.checkpoint.duration"
+	imageProviderRequestsMetric               = "ate.imageprovider.requests"
+	imageProviderDurationMetric               = "ate.imageprovider.duration"
+	imageProviderReconcileFailuresMetric      = "ate.imageprovider.reconcile.failures"
+	imageProviderSetCredentialsFailuresMetric = "ate.imageprovider.set_credentials.failures"
 )
 
 // snapshotPhaseBuckets have to cover both ends of a phase breakdown: a warm OCI
@@ -42,11 +43,12 @@ var snapshotPhaseBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1
 // Instruments holds atelet's cold-start instruments. A nil *Instruments is a
 // valid no-op, so call sites need no guard.
 type Instruments struct {
-	restoreDuration                metric.Float64Histogram
-	checkpointDuration             metric.Float64Histogram
-	imageProviderRequests          metric.Int64Counter
-	imageProviderDuration          metric.Float64Histogram
-	imageProviderReconcileFailures metric.Int64Counter
+	restoreDuration                     metric.Float64Histogram
+	checkpointDuration                  metric.Float64Histogram
+	imageProviderRequests               metric.Int64Counter
+	imageProviderDuration               metric.Float64Histogram
+	imageProviderReconcileFailures      metric.Int64Counter
+	imageProviderSetCredentialsFailures metric.Int64Counter
 }
 
 func NewInstruments(meter metric.Meter) (*Instruments, error) {
@@ -89,6 +91,15 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 		return nil, fmt.Errorf("create %s histogram: %w", imageProviderDurationMetric, err)
 	}
 
+	imageProviderSetCredentialsFailures, err := meter.Int64Counter(
+		imageProviderSetCredentialsFailuresMetric,
+		metric.WithUnit("{failure}"),
+		metric.WithDescription("Number of failed SetCredentials calls that refresh the registry credentials of image provider holders on the node."),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create %s counter: %w", imageProviderSetCredentialsFailuresMetric, err)
+	}
+
 	imageProviderReconcileFailures, err := meter.Int64Counter(
 		imageProviderReconcileFailuresMetric,
 		metric.WithUnit("{failure}"),
@@ -99,11 +110,12 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 	}
 
 	return &Instruments{
-		restoreDuration:                restoreDuration,
-		checkpointDuration:             checkpointDuration,
-		imageProviderRequests:          imageProviderRequests,
-		imageProviderDuration:          imageProviderDuration,
-		imageProviderReconcileFailures: imageProviderReconcileFailures,
+		restoreDuration:                     restoreDuration,
+		checkpointDuration:                  checkpointDuration,
+		imageProviderRequests:               imageProviderRequests,
+		imageProviderDuration:               imageProviderDuration,
+		imageProviderReconcileFailures:      imageProviderReconcileFailures,
+		imageProviderSetCredentialsFailures: imageProviderSetCredentialsFailures,
 	}, nil
 }
 
@@ -123,6 +135,16 @@ func (i *Instruments) recordImageProvider(ctx context.Context, provider, outcome
 	opt := metric.WithAttributes(attrs...)
 	i.imageProviderRequests.Add(ctx, 1, opt)
 	i.imageProviderDuration.Record(ctx, d.Seconds(), opt)
+}
+
+// recordImageProviderSetCredentialsFailure records one failed SetCredentials
+// call that refreshes credentials.
+func (i *Instruments) recordImageProviderSetCredentialsFailure(ctx context.Context, provider, errorType string) {
+	if i == nil {
+		return
+	}
+	i.imageProviderSetCredentialsFailures.Add(ctx, 1, metric.WithAttributes(
+		ateattr.ImageProviderKey.String(provider), ateattr.ErrorTypeKey.String(errorType)))
 }
 
 // recordImageProviderReconcileFailure records one failed reconcile of the

@@ -54,8 +54,8 @@ func writeTestBundle(t *testing.T, actorsDir, actorUID, container string, spec *
 // The plugin learns every holder the bundles record with a snapshot
 // sequence, and nothing about images from the cache.
 func TestReconcileProviderHolders(t *testing.T) {
-	actorsDir := t.TempDir()
 	const app, tools, local = "registry.example/app:1", "registry.example/tools:1", "registry.example/local:1"
+	actorsDir := t.TempDir()
 	writeTestBundle(t, actorsDir, "actor-1", "main", &imagecache.OverlaySpec{
 		ImageRef: app, ImageDigest: "sha256:aaa", HolderID: "actor-1/main", LowerDirs: []string{"/plugin/app/0"},
 		ImageVolumes: []imagecache.ImageVolumeOverlay{{
@@ -246,7 +246,7 @@ func TestReconcileProviderHoldersDuringPrepare(t *testing.T) {
 // atelet reconciles when the plugin reports a new instance_id, retries a
 // failed reconcile on the next check, and reconciles the same instance every
 // providerReconcilePeriod. A new instance_id clears the auth keys whose
-// credentials atelet set, and so does an auth key that needs credentials.
+// credentials atelet set. Auth keys that need credentials kick a refresh.
 func TestCheckImageProvider(t *testing.T) {
 	provider := providermock.New("nydus")
 	var info *providerclient.PluginInfo
@@ -264,6 +264,7 @@ func TestCheckImageProvider(t *testing.T) {
 	var c providerCheck
 	now := time.Now()
 	unavailable := status.Error(codes.Unavailable, "provider down")
+	refreshNow := make(chan struct{}, 1)
 
 	for _, step := range []struct {
 		name         string
@@ -273,6 +274,7 @@ func TestCheckImageProvider(t *testing.T) {
 		reconcileErr error
 		authKeys     []string
 		wantCalls    int
+		wantKick     bool
 		// wantCredsReset says the check forgets the auth keys with
 		// credentials set.
 		wantCredsReset bool
@@ -282,9 +284,10 @@ func TestCheckImageProvider(t *testing.T) {
 		{name: "same instance", after: imageProviderMonitorPeriod, instanceID: "a", wantCalls: 1},
 		{name: "info fails", after: imageProviderMonitorPeriod, infoErr: errors.New("timeout"), wantCalls: 1},
 		{name: "reconcile period", after: providerReconcilePeriod, instanceID: "a", wantCalls: 2},
-		{name: "plugin restarts, reconcile unavailable", after: imageProviderMonitorPeriod, instanceID: "b", reconcileErr: unavailable, wantCalls: 3, wantCredsReset: true},
+		{name: "plugin restarts, reconcile unavailable", after: imageProviderMonitorPeriod, instanceID: "b", reconcileErr: unavailable, authKeys: []string{"registry.example/app"}, wantCalls: 3, wantKick: true, wantCredsReset: true},
 		{name: "retry", after: imageProviderMonitorPeriod, instanceID: "b", wantCalls: 4},
-		{name: "plugin needs credentials", after: imageProviderMonitorPeriod, instanceID: "b", authKeys: []string{"registry.example/other"}, wantCalls: 4, wantCredsReset: true},
+		{name: "plugin needs credentials", after: imageProviderMonitorPeriod, instanceID: "b", authKeys: []string{"registry.example/app"}, wantCalls: 4, wantKick: true},
+		{name: "same auth keys again", after: imageProviderMonitorPeriod, instanceID: "b", authKeys: []string{"registry.example/app"}, wantCalls: 4},
 		{name: "same instance after retry", after: imageProviderMonitorPeriod, instanceID: "b", wantCalls: 4},
 		{name: "periodic reconcile fails", after: providerReconcilePeriod, instanceID: "b", reconcileErr: unavailable, wantCalls: 5},
 		{name: "retry fails", after: providerReconcileRetryMin, instanceID: "b", reconcileErr: unavailable, wantCalls: 6},
@@ -301,12 +304,21 @@ func TestCheckImageProvider(t *testing.T) {
 		infoErr, reconcileErr = step.infoErr, step.reconcileErr
 		const otherKey = "registry.example/other"
 		s.providerCreds.add(otherKey)
-		s.checkImageProvider(t.Context(), t.TempDir(), &c, now)
+		s.checkImageProvider(t.Context(), t.TempDir(), &c, now, refreshNow)
 		if got := !s.providerCreds.has(otherKey); got != step.wantCredsReset {
 			t.Errorf("%s: credentials reset = %v, want %v", step.name, got, step.wantCredsReset)
 		}
 		if got := len(provider.ReconcileCalls); got != step.wantCalls {
 			t.Fatalf("%s: %d ReconcileImages calls, want %d", step.name, got, step.wantCalls)
+		}
+		kicked := false
+		select {
+		case <-refreshNow:
+			kicked = true
+		default:
+		}
+		if kicked != step.wantKick {
+			t.Errorf("%s: refresh kicked = %v, want %v", step.name, kicked, step.wantKick)
 		}
 	}
 	// The restart, the periodic pass and the first retry failed.

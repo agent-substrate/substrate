@@ -475,6 +475,13 @@ func TestRecordImageProviderCounters(t *testing.T) {
 		want   attribute.Set
 	}{
 		{
+			name: imageProviderSetCredentialsFailuresMetric,
+			record: func(i *Instruments) {
+				i.recordImageProviderSetCredentialsFailure(context.Background(), "riptide", "Unavailable")
+			},
+			want: attribute.NewSet(ateattr.ImageProviderKey.String("riptide"), ateattr.ErrorTypeKey.String("Unavailable")),
+		},
+		{
 			name: imageProviderReconcileFailuresMetric,
 			record: func(i *Instruments) {
 				i.recordImageProviderReconcileFailure(context.Background(), "riptide", "overlay_spec")

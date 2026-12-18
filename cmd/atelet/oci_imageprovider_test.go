@@ -325,7 +325,7 @@ func TestImageSourceEnsure(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			inst, reader := newTestInstruments(t)
-			images := imageSource{cache: newImageVolumeStore(t), gates: gates, holders: &providerHolderTracker{}, creds: &providerCredentials{}, instruments: inst}
+			images := imageSource{cache: newImageVolumeStore(t), gates: gates, holders: &providerHolderTracker{}, creds: &providerCredentials{}, authModes: &providerAuthModes{}, instruments: inst}
 			wantAuthKey, err := providerclient.AuthKey(ref)
 			if err != nil {
 				t.Fatal(err)
@@ -463,7 +463,7 @@ func TestPrepareOCIDirectoryProviderHolders(t *testing.T) {
 	provider.PrepareImageFunc = func(context.Context, *providerclient.PrepareRequest) (*providerclient.PrepareResult, error) {
 		return streamedResult(rootfs), nil
 	}
-	images := imageSource{cache: newImageVolumeStore(t), provider: provider, gates: preview.NewForTest(t, string(preview.GateImageProviderPlugin)), holders: &providerHolderTracker{}, creds: &providerCredentials{}}
+	images := imageSource{cache: newImageVolumeStore(t), provider: provider, gates: preview.NewForTest(t, string(preview.GateImageProviderPlugin)), holders: &providerHolderTracker{}, creds: &providerCredentials{}, authModes: &providerAuthModes{}}
 
 	// Two containers of one actor add a holder each on the same images.
 	for _, ctr := range []string{"app", "sidecar"} {
@@ -731,11 +731,12 @@ func TestImageSourceEnsureRewritesLocalhostRegistry(t *testing.T) {
 			}
 
 			images := imageSource{
-				cache:    store,
-				provider: provider,
-				gates:    preview.NewForTest(t, string(preview.GateImageProviderPlugin)),
-				holders:  &providerHolderTracker{},
-				creds:    &providerCredentials{},
+				cache:     store,
+				provider:  provider,
+				gates:     preview.NewForTest(t, string(preview.GateImageProviderPlugin)),
+				holders:   &providerHolderTracker{},
+				creds:     &providerCredentials{},
+				authModes: &providerAuthModes{},
 			}
 			img, err := images.ensure(t.Context(), origRef, "actor-1/app")
 			if err != nil {
