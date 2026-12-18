@@ -23,9 +23,11 @@ import (
 	"strings"
 	"testing"
 
+	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
 	"go.ate.dev/substrate/internal/imageprovider/client"
 	"go.ate.dev/substrate/internal/imageprovider/plugin"
 	snapshotsapi "github.com/containerd/containerd/api/services/snapshots/v1"
+	"github.com/google/go-containerregistry/pkg/authn"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -188,7 +190,8 @@ func TestBackendDriverIntegration(t *testing.T) {
 		plugin.WithMountRoots(root),
 		plugin.WithMounter(nopMounter{}),
 		plugin.WithIdleTTL(0),
-		plugin.WithImageResolver(func(context.Context, string, *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+		plugin.WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED),
+		plugin.WithImageResolver(func(context.Context, string, authn.Keychain, *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 			return "sha256:deadbeef", &v1.Config{Entrypoint: []string{"/bin/app"}}, testDiffIDs, testDiffIDs, nil
 		}),
 	)
@@ -241,7 +244,11 @@ func TestBackendProbeNeedsSocket(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	root := t.TempDir()
-	opts := append(b.Options(), plugin.WithWorkDir(t.TempDir()), plugin.WithMountRoots(root))
+	opts := append(b.Options(),
+		plugin.WithWorkDir(t.TempDir()),
+		plugin.WithMountRoots(root),
+		plugin.WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED),
+	)
 	d, err := plugin.NewDriver("test-provider", opts...)
 	if err != nil {
 		t.Fatalf("NewDriver: %v", err)

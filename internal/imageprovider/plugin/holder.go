@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -32,6 +33,7 @@ import (
 
 	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
 	"go.ate.dev/substrate/internal/imageprovider/client"
+	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 )
 
@@ -71,6 +73,8 @@ func (d *Driver) stoppingLocked() bool {
 //
 // The driver reads the image with the credentials that SetCredentials set
 // for req.AuthKey under mountRoot, or anonymously when req.AuthKey is empty.
+// A self-renewing driver reads it with its own keychain when req.AuthKey is
+// set.
 // A mounted image is reused, but the first call with an auth key under
 // mountRoot (or after its credentials change) resolves the image with its
 // credentials first, so the registry decides who gets the image. Only an
@@ -113,8 +117,10 @@ func (d *Driver) PrepareImage(ctx context.Context, mountRoot string, req *client
 		d.mu.Unlock()
 		return nil, err
 	}
-
-	if warm == nil || needBind {
+	if warm != nil && req.AuthKey != "" {
+		err = d.syncWarmImageCredsLocked(ctx, warm, plan.ref)
+	}
+	if err == nil && (warm == nil || needBind) {
 		var bindRoots []string
 		remount := false
 		if warm != nil {
@@ -133,10 +139,23 @@ func (d *Driver) PrepareImage(ctx context.Context, mountRoot string, req *client
 				err = d.bindRootfs(warm.key, warm.workDir, warm.rootfs, mountRoot, bindRoots)
 			}
 		} else {
-			err = d.prepareImageCold(ctx, mountRoot, plan.ref, plan.meta, plan.auth)
+			err = d.prepareImageCold(ctx, mountRoot, plan.ref, plan.meta, plan.keychain, plan.auth)
 		}
 
 		d.mu.Lock()
+		if warm == nil && err == nil && plan.auth != nil && d.selfRenewal == 0 {
+			if img := d.images[plan.imageKey]; img != nil {
+				img.pushedScope = scope
+				img.pushedGen = plan.authGen
+				img.hasPushed = true
+			}
+		}
+		if warm == nil && errors.Is(err, client.ErrCredentialsRejected) && plan.auth != nil {
+			if c := d.creds[scope]; c != nil && c.generation == plan.authGen {
+				c.failed = true
+				d.forgetCheckedScopeLocked(scope)
+			}
+		}
 		switch {
 		case warm == nil:
 		case err == nil:
@@ -164,13 +183,15 @@ func (d *Driver) PrepareImage(ctx context.Context, mountRoot string, req *client
 // preparePlan holds the resolved metadata and credential state for one
 // PrepareImage call.
 type preparePlan struct {
-	ref      string
-	imageKey string
-	meta     *resolvedImageMeta
-	auth     *client.AuthConfig
-	authGen  int64
-	checked  bool
-	pinned   bool
+	ref        string
+	imageKey   string
+	meta       *resolvedImageMeta
+	keychain   authn.Keychain
+	auth       *client.AuthConfig
+	authGen    int64
+	authFailed bool
+	checked    bool
+	pinned     bool
 }
 
 // pinnedImageMetaLocked returns the mounted image key and metadata for an
@@ -215,7 +236,13 @@ func (d *Driver) resolveForPrepare(ctx context.Context, mountRoot string, key ho
 		d.mu.Unlock()
 		return nil, nil, fmt.Errorf("plugin is shutting down: %w", client.ErrNotSupported)
 	}
-	if req.AuthKey != "" {
+	switch {
+	case req.AuthKey == "":
+	case d.selfRenewal > 0:
+		// A self-renewing driver reads the registry with its own keychain
+		// only.
+		plan.keychain = d.Keychain()
+	default:
 		c := d.credsLocked(scope)
 		if c == nil {
 			d.mu.Unlock()
@@ -223,6 +250,7 @@ func (d *Driver) resolveForPrepare(ctx context.Context, mountRoot string, key ho
 		}
 		plan.auth = c.auth
 		plan.authGen = c.generation
+		plan.authFailed = c.failed
 	}
 	// A reconcile keeps the holder from now on, though it is not added yet.
 	d.pending[key]++
@@ -241,7 +269,7 @@ func (d *Driver) resolveForPrepare(ctx context.Context, mountRoot string, key ho
 	} else if meta := d.resolvedMeta[ref]; meta != nil {
 		plan.meta = meta
 		ak := accessKey{mountRoot: mountRoot, authKey: req.AuthKey, imageKey: CanonicalImageRef(ref, meta.digest)}
-		if checkedGen, ok := d.checked[ak]; ok && (req.AuthKey == "" || checkedGen == plan.authGen) {
+		if checkedGen, ok := d.checked[ak]; ok && (req.AuthKey == "" || d.selfRenewal > 0 || (!plan.authFailed && checkedGen == plan.authGen)) {
 			plan.checked = true
 		}
 	}
@@ -250,8 +278,16 @@ func (d *Driver) resolveForPrepare(ctx context.Context, mountRoot string, key ho
 	if !plan.checked {
 		// Resolve with the auth key's credentials, so a cached image is
 		// served only to auth keys the registry accepts.
-		meta, err := d.resolveImage(ctx, ref, plan.auth)
+		meta, err := d.resolveImage(ctx, ref, plan.keychain, plan.auth)
 		if err != nil {
+			if errors.Is(err, client.ErrCredentialsRejected) {
+				d.mu.Lock()
+				if c := d.creds[scope]; c != nil && c.generation == plan.authGen {
+					c.failed = true
+					d.forgetCheckedScopeLocked(scope)
+				}
+				d.mu.Unlock()
+			}
 			releasePending()
 			return nil, nil, err
 		}
@@ -464,18 +500,30 @@ func (d *Driver) checkHolderLocked(key holderKey, holder holderInfo) error {
 	return fmt.Errorf("holder %q exists for image %s with auth key %q: %w", key.holderID, held.imageRef, held.authKey, ErrHolderConflict)
 }
 
-// resolveImage resolves ref with auth. It returns an error wrapping
-// client.ErrCredentialsRejected when the registry answers 401 or 403.
-func (d *Driver) resolveImage(ctx context.Context, ref string, auth *client.AuthConfig) (*resolvedImageMeta, error) {
-	digest, cfg, diffIDs, layerDigests, err := d.imageResolver(ctx, ref, auth)
+// resolveImage resolves ref with keychain or auth. It returns an error wrapping
+// client.ErrCredentialsRejected when the registry answers 401 or 403 to auth.
+func (d *Driver) resolveImage(ctx context.Context, ref string, keychain authn.Keychain, auth *client.AuthConfig) (*resolvedImageMeta, error) {
+	digest, cfg, diffIDs, layerDigests, err := d.imageResolver(ctx, ref, keychain, auth)
 	var terr *transport.Error
 	if errors.As(err, &terr) && (terr.StatusCode == http.StatusUnauthorized || terr.StatusCode == http.StatusForbidden) {
 		if auth == nil {
-			// There are no credentials to reject, so the caller pulls
+			// There are no caller credentials to reject, so the caller pulls
 			// the image itself.
-			return nil, fmt.Errorf("resolving image %s anonymously: %v: %w", ref, err, client.ErrNotSupported)
+			return nil, fmt.Errorf("resolving image %s: %v: %w", ref, err, client.ErrNotSupported)
 		}
 		return nil, fmt.Errorf("resolving image %s: %v: %w", ref, err, client.ErrCredentialsRejected)
+	}
+	if err != nil && keychain != nil {
+		// Preserve cancellation, network errors, and non-auth HTTP responses
+		// (such as 429 or 5xx) as transient errors instead of declining the
+		// image.
+		var netErr net.Error
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) || (errors.As(err, &terr) && terr.StatusCode > 0) {
+			return nil, fmt.Errorf("resolving image %s: %w", ref, err)
+		}
+		// The plugin's own credentials cannot read the image, so it could
+		// not keep reading it either.
+		return nil, fmt.Errorf("resolving image %s with the plugin's credentials: %v: %w", ref, err, client.ErrNotSupported)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("resolving image %s: %w", ref, err)
@@ -496,9 +544,9 @@ func (d *Driver) recordResolvedLocked(scope authScope, plan *preparePlan) {
 		d.resolvedMeta[plan.ref] = plan.meta
 	}
 	if !plan.checked {
-		if scope.authKey == "" {
-			d.checked[accessKey{mountRoot: scope.mountRoot, imageKey: plan.imageKey}] = 0
-		} else if c := d.creds[scope]; c != nil && c.generation == plan.authGen {
+		if scope.authKey == "" || d.selfRenewal > 0 {
+			d.checked[accessKey{mountRoot: scope.mountRoot, authKey: scope.authKey, imageKey: plan.imageKey}] = 0
+		} else if c := d.creds[scope]; c != nil && c.generation == plan.authGen && !c.failed {
 			d.checked[accessKey{mountRoot: scope.mountRoot, authKey: scope.authKey, imageKey: plan.imageKey}] = c.generation
 		}
 	}
@@ -520,6 +568,7 @@ func (d *Driver) recordHolderLocked(img *mountedImage, key holderKey, holder hol
 		Config:       img.meta.config.DeepCopy(),
 		Rootfs:       &client.Rootfs{Dir: d.bindDir(key.mountRoot, img.workDir)},
 		ProviderName: d.name,
+		AuthRefresh:  d.prepareAuthRefresh(holder.authKey),
 	}, prev, held
 }
 
@@ -728,7 +777,7 @@ func (d *Driver) unmountImage(workDir string, roots []string) error {
 // prepareImageCold mounts the image that ref resolved to as meta, and
 // bind-mounts it under mountRoot and under the other mount roots with holders
 // on it.
-func (d *Driver) prepareImageCold(ctx context.Context, mountRoot, ref string, meta *resolvedImageMeta, auth *client.AuthConfig) error {
+func (d *Driver) prepareImageCold(ctx context.Context, mountRoot, ref string, meta *resolvedImageMeta, keychain authn.Keychain, auth *client.AuthConfig) error {
 	start := time.Now()
 	digest := meta.digest
 	imageKey := CanonicalImageRef(ref, digest)
@@ -765,6 +814,7 @@ func (d *Driver) prepareImageCold(ctx context.Context, mountRoot, ref string, me
 		ImageDigest:  digest,
 		ImageWorkDir: imageWorkDir,
 		AuthConfig:   auth,
+		Keychain:     keychain,
 		ChainInfos:   ComputeChainIDs(meta.diffIDs),
 		LayerDigests: meta.layerDigests,
 	}
@@ -978,6 +1028,7 @@ func (d *Driver) ReleaseImage(ctx context.Context, mountRoot string, req *client
 			d.mu.Unlock()
 			return nil
 		}
+		prevWinner := d.credsScopeLocked(img.key)
 		delete(d.holders, key)
 		d.touchCredsLocked(authScope{mountRoot: mountRoot, authKey: holder.authKey})
 		needUnbind := img.bindRoots[mountRoot] && !img.unknownRoots[mountRoot] && d.rootHolderCountLocked(mountRoot, img.key) == 0
@@ -1012,7 +1063,20 @@ func (d *Driver) ReleaseImage(ctx context.Context, mountRoot string, req *client
 			d.mu.Unlock()
 			return ErrClosed
 		}
-		if d.inUseLocked(img) || d.startIdleTimerLocked(img) {
+		if d.inUseLocked(img) {
+			var failoverScope authScope
+			if d.images[img.key] == img && d.authRefreshHook != nil && d.selfRenewal == 0 && d.holderCountLocked(img.key) > 0 {
+				if newWinner := d.credsScopeLocked(img.key); newWinner != (authScope{}) && newWinner != prevWinner {
+					failoverScope = newWinner
+				}
+			}
+			d.mu.Unlock()
+			if failoverScope != (authScope{}) {
+				d.pushImageCreds(ctx, failoverScope, img.key)
+			}
+			return nil
+		}
+		if d.startIdleTimerLocked(img) {
 			d.mu.Unlock()
 			return nil
 		}
@@ -1168,11 +1232,16 @@ func (d *Driver) forgetImage(ctx context.Context, img *mountedImage) {
 	d.runCleanupHook(ctx, img.providerState)
 }
 
-// Close stops the idle and credential timers and runs registered close hooks.
-// It leaves images mounted, so a restarted plugin can take them over.
+// Close stops the idle timers, credential sweep timer, and the self renewal
+// loop, and runs registered close hooks. It leaves images mounted, so a
+// restarted plugin can take them over.
 //
 // A Driver cannot be used after Close.
 func (d *Driver) Close() error {
+	if d.stopRenewal != nil {
+		d.stopRenewal()
+		<-d.renewalDone
+	}
 	d.mu.Lock()
 	if d.closed {
 		d.mu.Unlock()

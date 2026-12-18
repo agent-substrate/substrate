@@ -12,5 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package plugin is a library for writing image provider plugins.
+// Package plugin is a backend-neutral library for writing image provider
+// plugins. A plugin binary wraps its provider in a Driver and serves the
+// ImageProviderPlugin API with ServeUnixSocket. Containerd remote snapshotter
+// helpers live in plugin/snapshotter.
 package plugin

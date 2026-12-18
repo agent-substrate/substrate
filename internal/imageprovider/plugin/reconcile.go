@@ -362,7 +362,7 @@ func (d *Driver) restoreImages(ctx context.Context) error {
 
 // ErrUnavailable reports that ReconcileImages or SetCredentials cannot
 // complete now and the caller should retry.
-var ErrUnavailable = errors.New("cannot check the holders now")
+var ErrUnavailable = errors.New("provider is temporarily unavailable")
 
 // ReconcileImages replaces the driver's holders under mountRoot with the
 // holders holderIDs names, which the client's surviving workloads need.
@@ -446,6 +446,13 @@ func (d *Driver) ReconcileImages(ctx context.Context, mountRoot string, holderID
 		if exists, statted := onDisk[img]; op.repreparing || (img != nil && statted && !exists) {
 			d.mu.Unlock()
 			return nil, fmt.Errorf("image %s is in flight: %w", h.imageKey, ErrUnavailable)
+		}
+	}
+	var prevWinners map[string]authScope
+	if d.authRefreshHook != nil && d.selfRenewal == 0 {
+		prevWinners = make(map[string]authScope, len(d.images))
+		for imageKey := range d.images {
+			prevWinners[imageKey] = d.credsScopeLocked(imageKey)
 		}
 	}
 	changedImgs := make(map[*mountedImage]bool)
@@ -567,9 +574,26 @@ func (d *Driver) ReconcileImages(ctx context.Context, mountRoot string, holderID
 			idle = append(idle, pending{img: u.img, op: d.beginImageTeardownLocked(u.img)})
 		}
 	}
+	type failover struct {
+		scope    authScope
+		imageKey string
+	}
+	var failovers []failover
+	if !d.closed && len(prevWinners) > 0 {
+		for imageKey, prevWinner := range prevWinners {
+			if d.images[imageKey] != nil && d.holderCountLocked(imageKey) > 0 {
+				if newWinner := d.credsScopeLocked(imageKey); newWinner != (authScope{}) && newWinner != prevWinner {
+					failovers = append(failovers, failover{scope: newWinner, imageKey: imageKey})
+				}
+			}
+		}
+	}
 	d.mu.Unlock()
 	for _, t := range idle {
 		d.finishImageTeardown(ctx, t.img, t.op)
+	}
+	for _, f := range failovers {
+		d.pushImageCreds(ctx, f.scope, f.imageKey)
 	}
 	return res, nil
 }

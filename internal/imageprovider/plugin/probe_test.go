@@ -25,6 +25,7 @@ import (
 
 	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
 	"go.ate.dev/substrate/internal/imageprovider/client"
+	"github.com/google/go-containerregistry/pkg/authn"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 )
 
@@ -183,7 +184,7 @@ func TestDriverExpiredDeclineReResolvesMovedTag(t *testing.T) {
 		cur.Store(digestOf("plain-v1"))
 		d, snap := newTestDriver(t,
 			WithDeclineTTL(time.Minute),
-			WithImageResolver(func(_ context.Context, _ string, _ *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+			WithImageResolver(func(_ context.Context, _ string, _ authn.Keychain, _ *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 				return cur.Load().(string), &v1.Config{Entrypoint: []string{"/bin/agent"}}, testDiffIDs, testDiffIDs, nil
 			}))
 		const ref = "example.com/app:latest"

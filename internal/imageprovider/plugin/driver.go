@@ -28,7 +28,9 @@ import (
 	"time"
 	"unicode"
 
+	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
 	"go.ate.dev/substrate/internal/imageprovider/client"
+	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
@@ -90,8 +92,12 @@ type MountEnv struct {
 	// image.json, holders.json and rootfs in it.
 	ImageWorkDir string
 	// AuthConfig is the credentials of the holder's auth key, or nil when
-	// the holder reads the image anonymously.
-	AuthConfig   *client.AuthConfig
+	// the holder reads the image anonymously or under self renewal.
+	AuthConfig *client.AuthConfig
+	// Keychain is the driver's keychain when self renewal is enabled and the
+	// holder has a non-empty auth key, or nil otherwise (including for
+	// anonymous holders).
+	Keychain     authn.Keychain
 	ChainInfos   []ChainInfo
 	LayerDigests []string
 }
@@ -128,9 +134,9 @@ type CleanupHookFunc func(ctx context.Context, state json.RawMessage)
 type CloseHookFunc func() error
 
 // ImageResolverFunc resolves an image reference to its manifest digest,
-// config, layer DiffIDs and layer digests. A nil auth reads the image
-// anonymously.
-type ImageResolverFunc func(ctx context.Context, ref string, auth *client.AuthConfig) (digest string, cfg *v1.Config, diffIDs, layerDigests []string, err error)
+// config, layer DiffIDs and layer digests. It reads the image with auth if
+// set, else with keychain if set, and otherwise anonymously.
+type ImageResolverFunc func(ctx context.Context, ref string, keychain authn.Keychain, auth *client.AuthConfig) (digest string, cfg *v1.Config, diffIDs, layerDigests []string, err error)
 
 // Option configures a Driver.
 type Option func(*Driver)
@@ -214,6 +220,41 @@ func WithCloseHook(fn CloseHookFunc) Option {
 	}
 }
 
+// AuthRefreshHookFunc gives a provider fresh credentials for a held image.
+// SetCredentials passes the caller's credentials as auth, with imageRef set
+// to the reference of a holder on the image with the auth key. In self
+// renewal, auth is nil, imageRef is the reference of an authenticated holder
+// on the image, and the provider resolves credentials with its keychain.
+type AuthRefreshHookFunc func(ctx context.Context, canonicalRef, imageRef string, auth *client.AuthConfig) error
+
+// WithAuthRefresh sets what PrepareImage and SetCredentials report in
+// auth_refresh while a holder uses the auth key. Every driver must set it.
+func WithAuthRefresh(r imageprovider.AuthRefresh) Option {
+	return func(d *Driver) { d.authRefresh = r }
+}
+
+// WithAuthRefreshHook sets the hook that applies fresh credentials. A driver
+// that reports AUTH_REFRESH_REQUIRED or renews credentials itself must set
+// it.
+func WithAuthRefreshHook(fn AuthRefreshHookFunc) Option {
+	return func(d *Driver) { d.authRefreshHook = fn }
+}
+
+// WithSelfRenewal makes the driver keep registry credentials fresh with its
+// own keychain instead of the caller's. It ignores the credentials callers
+// set, resolves images for holders with an auth key with the keychain, and
+// calls the auth refresh hook with no credentials for each held image every
+// interval. It requires AUTH_REFRESH_NOT_NEEDED and an auth refresh hook.
+func WithSelfRenewal(interval time.Duration) Option {
+	return func(d *Driver) { d.selfRenewal = interval }
+}
+
+// WithKeychain sets the keychain that Keychain returns. Without it, Keychain
+// defaults to authn.DefaultKeychain.
+func WithKeychain(k authn.Keychain) Option {
+	return func(d *Driver) { d.keychain = k }
+}
+
 // ProbeHookFunc is a health check for the provider, for example of a backing
 // snapshotter or local P2P proxy.
 type ProbeHookFunc func(ctx context.Context) error
@@ -257,6 +298,11 @@ type mountedImage struct {
 	providerState json.RawMessage
 	layers        []string
 	workDir       string
+	// pushedScope and pushedGen identify the credentials last delivered to the
+	// provider via cold mount or authRefreshHook when hasPushed is true.
+	pushedScope authScope
+	pushedGen   int64
+	hasPushed   bool
 	// rootfs is the image's root filesystem: its only layer, or an overlay
 	// of its layers in the work dir.
 	rootfs string
@@ -309,6 +355,12 @@ type resolvedImageMeta struct {
 	layerDigests []string
 }
 
+// pushLock serializes auth refresh hook calls for one image key.
+type pushLock struct {
+	ch   chan struct{}
+	refs int
+}
+
 // imageOp serializes per-image operations (cold prepare, warm bind, unbind,
 // and teardown) for one image key. Other calls for the image wait on done.
 type imageOp struct {
@@ -342,9 +394,13 @@ type Driver struct {
 	idleTTL         time.Duration
 	credentialGrace time.Duration
 	imageResolver   ImageResolverFunc
+	keychain        authn.Keychain
 	layerMounter    LayerMounterFunc
 	cleanupHook     CleanupHookFunc
 	closeHooks      []CloseHookFunc
+	authRefresh     imageprovider.AuthRefresh
+	authRefreshHook AuthRefreshHookFunc
+	selfRenewal     time.Duration
 	probeHooks      []ProbeHookFunc
 	declineTTL      time.Duration
 	startupTimeout  time.Duration
@@ -371,6 +427,10 @@ type Driver struct {
 	// pending counts the PrepareImage calls for each holder that have not
 	// added it yet.
 	pending map[holderKey]int
+	// pushLocks holds a refcounted per-image turn lock while SetCredentials
+	// or holder-release failover calls authRefreshHook, so slower calls cannot
+	// overwrite newer credentials without blocking unrelated images.
+	pushLocks map[string]*pushLock
 	// resolvedMeta caches image resolution by ref, so preparing an image
 	// again after its holder ended skips the registry. A tag resolves again
 	// once the driver removes its image.
@@ -385,6 +445,11 @@ type Driver struct {
 	// ops maps image keys to their in-flight operation barrier.
 	ops          map[string]*imageOp
 	persistLocks [persistLockStripes]sync.Mutex
+
+	// stopRenewal stops the self renewal loop, and renewalDone is closed
+	// when it returns. Both are nil without self renewal.
+	stopRenewal context.CancelFunc
+	renewalDone chan struct{}
 }
 
 // NewDriver returns a Driver for the provider name. Callers must supply at
@@ -406,6 +471,7 @@ func NewDriver(name string, opts ...Option) (*Driver, error) {
 		images:          make(map[string]*mountedImage),
 		holders:         make(map[holderKey]holderInfo),
 		pending:         make(map[holderKey]int),
+		pushLocks:       make(map[string]*pushLock),
 		servedRoots:     make(map[string]bool),
 		creds:           make(map[authScope]*storedCreds),
 		resolvedMeta:    make(map[string]*resolvedImageMeta),
@@ -439,14 +505,37 @@ func NewDriver(name string, opts ...Option) (*Driver, error) {
 		}
 		d.servedRoots[r] = true
 	}
+	switch d.authRefresh {
+	case imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED:
+	case imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED:
+		if d.authRefreshHook == nil {
+			return nil, errors.New("an auth refresh hook is required with AUTH_REFRESH_REQUIRED")
+		}
+	default:
+		return nil, fmt.Errorf("auth refresh must be NOT_NEEDED or REQUIRED, got %v", d.authRefresh)
+	}
+	if d.selfRenewal < 0 {
+		return nil, fmt.Errorf("self renewal interval must not be negative, got %v", d.selfRenewal)
+	}
+	if d.selfRenewal > 0 {
+		if d.authRefresh != imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED {
+			return nil, errors.New("self renewal requires AUTH_REFRESH_NOT_NEEDED")
+		}
+		if d.authRefreshHook == nil {
+			return nil, errors.New("self renewal requires an auth refresh hook")
+		}
+	}
 	if d.layerMounter == nil {
 		return nil, errors.New("a layer mounter is required")
 	}
 	if d.imageResolver == nil {
-		d.imageResolver = d.defaultImageResolver
+		d.imageResolver = defaultImageResolver
 	}
 	if d.mounter == nil {
 		d.mounter = systemMounter{}
+	}
+	if d.selfRenewal > 0 {
+		d.startSelfRenewal()
 	}
 	return d, nil
 }
@@ -456,6 +545,14 @@ func (d *Driver) Name() string {
 	return d.name
 }
 
+// Keychain returns the keychain set with WithKeychain, or authn.DefaultKeychain.
+func (d *Driver) Keychain() authn.Keychain {
+	if d.keychain != nil {
+		return d.keychain
+	}
+	return authn.DefaultKeychain
+}
+
 // persistLock returns the mutex serializing workDir disk operations for
 // imageKey across image replacements.
 func (d *Driver) persistLock(imageKey string) *sync.Mutex {
@@ -463,13 +560,13 @@ func (d *Driver) persistLock(imageKey string) *sync.Mutex {
 	_, _ = h.Write([]byte(imageKey))
 	return &d.persistLocks[h.Sum32()%persistLockStripes]
 }
-func (d *Driver) defaultImageResolver(ctx context.Context, refStr string, authConfig *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+
+func defaultImageResolver(ctx context.Context, refStr string, keychain authn.Keychain, authConfig *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 	ref, err := name.ParseReference(refStr)
 	if err != nil {
 		return "", nil, nil, nil, fmt.Errorf("parsing reference %q: %w", refStr, err)
 	}
-	opts := RemoteOptions(ctx, nil, authConfig)
-	img, err := remote.Image(ref, opts...)
+	img, err := remote.Image(ref, RemoteOptions(ctx, keychain, authConfig)...)
 	if err != nil {
 		return "", nil, nil, nil, fmt.Errorf("fetching image: %w", err)
 	}

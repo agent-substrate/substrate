@@ -27,7 +27,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
 	"go.ate.dev/substrate/internal/imageprovider/client"
+	"github.com/google/go-containerregistry/pkg/authn"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 )
 
@@ -41,6 +43,7 @@ func restartDriver(t *testing.T, d *Driver, snap *fakeProvider, opts ...Option) 
 		WithMountRoots(d.mountRoots...),
 		WithMounter(d.mounter),
 		WithImageResolver(staticResolver(testDiffIDs)),
+		WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED),
 	)
 	opts = append(base, opts...)
 	nd, err := NewDriver(d.name, opts...)
@@ -156,6 +159,38 @@ func TestDriverReconcileAfterRestart(t *testing.T) {
 	}
 	if exists(workDirOf(nd, used)) {
 		t.Error("work dir still exists after the last holder was released")
+	}
+}
+
+// After a restart, the plugin lists the auth keys of the restored holders
+// until the client sets their credentials.
+func TestDriverRestartNeedsCredentials(t *testing.T) {
+	required := []Option{
+		WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED),
+		WithAuthRefreshHook(func(context.Context, string, string, *client.AuthConfig) error { return nil }),
+	}
+	d, snap := newTestDriver(t, required...)
+	prepare(t, d, "example.com/app:v1", "a")
+	setCreds(t, d, rootB(d), "other", testAuth, 1)
+	if _, err := d.PrepareImage(t.Context(), rootB(d), &client.PrepareRequest{ImageRef: "example.com/app:v1", HolderID: "b", AuthKey: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.PrepareImage(t.Context(), rootB(d), &client.PrepareRequest{ImageRef: "example.com/public:v1", HolderID: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := authKeysNeeding(d); len(got) != 0 {
+		t.Errorf("auth keys needing credentials before a restart = %q, want none", got)
+	}
+
+	nd := restartDriver(t, d, snap, required...)
+	// restartDriver sets the credentials of testAuthKey. An anonymous
+	// holder needs none.
+	if got, want := authKeysNeeding(nd), []string{rootB(nd) + " other"}; !slices.Equal(got, want) {
+		t.Errorf("auth keys needing credentials after a restart = %q, want %q", got, want)
+	}
+	setCreds(t, nd, rootB(nd), "other", testAuth, 2)
+	if got := authKeysNeeding(nd); len(got) != 0 {
+		t.Errorf("auth keys needing credentials after SetCredentials = %q, want none", got)
 	}
 }
 
@@ -355,7 +390,7 @@ func TestDriverKeepsUnknownRootsAcrossRestarts(t *testing.T) {
 }
 
 // A layer stat that fails with anything but not-exist fails ReconcileImages
-// with errUnavailable, and changes no holders.
+// with ErrUnavailable, and changes no holders.
 func TestDriverReconcileStatError(t *testing.T) {
 	var statFails atomic.Bool
 	d, _ := newTestDriver(t, WithIdleTTL(0), withStat(func(name string) (os.FileInfo, error) {
@@ -732,9 +767,9 @@ func TestDriverReconcileKeepsResolvingHolder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		block := make(chan struct{})
 		resolve := staticResolver(testDiffIDs)
-		d, _ := newTestDriver(t, WithImageResolver(func(ctx context.Context, ref string, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+		d, _ := newTestDriver(t, WithImageResolver(func(ctx context.Context, ref string, keychain authn.Keychain, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 			<-block
-			return resolve(ctx, ref, auth)
+			return resolve(ctx, ref, keychain, auth)
 		}))
 		done := make(chan error, 1)
 		go func() {
@@ -1022,9 +1057,9 @@ func TestDriverCloseDuringReconcileStat(t *testing.T) {
 func TestLifecycleReviewFixes(t *testing.T) {
 	t.Run("draining declines before creds and resolve", func(t *testing.T) {
 		var resolved atomic.Bool
-		d, _ := newTestDriver(t, WithImageResolver(func(ctx context.Context, ref string, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+		d, _ := newTestDriver(t, WithImageResolver(func(ctx context.Context, ref string, k authn.Keychain, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 			resolved.Store(true)
-			return staticResolver(testDiffIDs)(ctx, ref, auth)
+			return staticResolver(testDiffIDs)(ctx, ref, k, auth)
 		}))
 		d.draining.Store(true)
 		_, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: "example.com/app:v1", HolderID: "h1", AuthKey: "missing"})
@@ -1044,7 +1079,7 @@ func TestLifecycleReviewFixes(t *testing.T) {
 		var d *Driver
 		d, fake = newTestDriver(t,
 			WithDeclineTTL(0),
-			WithImageResolver(func(_ context.Context, _ string, _ *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+			WithImageResolver(func(_ context.Context, _ string, _ authn.Keychain, _ *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 				return *cur.Load(), &v1.Config{}, testDiffIDs, testDiffIDs, nil
 			}),
 			WithLayerMounter(func(ctx context.Context, env *MountEnv) (*MountedLayers, error) {

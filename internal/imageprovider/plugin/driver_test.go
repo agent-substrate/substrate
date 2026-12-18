@@ -36,6 +36,7 @@ import (
 
 	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
 	"go.ate.dev/substrate/internal/imageprovider/client"
+	"github.com/google/go-containerregistry/pkg/authn"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 )
@@ -65,7 +66,7 @@ func digestOf(ref string) string {
 }
 
 func staticResolver(diffIDs []string) ImageResolverFunc {
-	return func(_ context.Context, ref string, _ *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+	return func(_ context.Context, ref string, _ authn.Keychain, _ *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 		return digestOf(ref), &v1.Config{Entrypoint: []string{"/bin/agent"}}, diffIDs, diffIDs, nil
 	}
 }
@@ -81,11 +82,17 @@ func newTestDriverWithLayers(t *testing.T, diffIDs []string, opts ...Option) (*D
 	t.Helper()
 	fake := newFakeProvider(t, diffIDs)
 	dir := t.TempDir()
+	mountInfo := filepath.Join(dir, "mountinfo")
+	if err := os.WriteFile(mountInfo, []byte("1 0 0:1 / / rw shared:1 - ext4 /dev/root rw\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	base := append(fake.options(),
 		WithWorkDir(filepath.Join(dir, "work")),
 		WithMountRoots(filepath.Join(dir, "root-a"), filepath.Join(dir, "root-b")),
+		WithMountInfoFile(mountInfo),
 		WithMounter(newFakeMounter()),
 		WithImageResolver(staticResolver(diffIDs)),
+		WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED),
 	)
 	opts = append(base, opts...)
 	d, err := NewDriver("test-provider", opts...)
@@ -234,7 +241,7 @@ func TestDriverSharesImagesByDigest(t *testing.T) {
 func TestDriverResolvesAgainAfterEviction(t *testing.T) {
 	var digest atomic.Value
 	digest.Store(digestOf("v1"))
-	d, _ := newTestDriver(t, WithIdleTTL(0), WithImageResolver(func(context.Context, string, *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+	d, _ := newTestDriver(t, WithIdleTTL(0), WithImageResolver(func(context.Context, string, authn.Keychain, *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 		return digest.Load().(string), &v1.Config{}, testDiffIDs, testDiffIDs, nil
 	}))
 	const ref = "example.com/app:latest"
@@ -266,7 +273,7 @@ func TestDriverResolvesAgainAfterFailedPrepare(t *testing.T) {
 	var fake *fakeProvider
 	var d *Driver
 	d, fake = newTestDriver(t,
-		WithImageResolver(func(context.Context, string, *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+		WithImageResolver(func(context.Context, string, authn.Keychain, *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 			return digest.Load().(string), &v1.Config{}, testDiffIDs, testDiffIDs, nil
 		}),
 		WithLayerMounter(func(ctx context.Context, env *MountEnv) (*MountedLayers, error) {
@@ -291,12 +298,12 @@ func TestDriverResolvesAgainAfterFailedPrepare(t *testing.T) {
 func TestDriverChecksAuthKeyOfCachedImage(t *testing.T) {
 	var resolves atomic.Int32
 	resolve := staticResolver(testDiffIDs)
-	d, _ := newTestDriver(t, WithImageResolver(func(ctx context.Context, ref string, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+	d, _ := newTestDriver(t, WithImageResolver(func(ctx context.Context, ref string, keychain authn.Keychain, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 		resolves.Add(1)
 		if auth != nil && auth.Password == "bad" {
 			return "", nil, nil, nil, errors.New("unauthorized")
 		}
-		return resolve(ctx, ref, auth)
+		return resolve(ctx, ref, keychain, auth)
 	}))
 	const ref = "example.com/app:v1"
 	prepare(t, d, ref, "a")
@@ -465,6 +472,9 @@ func TestDriverMountRoots(t *testing.T) {
 	if _, err := d.PrepareImage(t.Context(), "/not/served", &client.PrepareRequest{ImageRef: ref, HolderID: "z", AuthKey: testAuthKey}); !errors.Is(err, client.ErrNotSupported) {
 		t.Errorf("PrepareImage under a root the driver does not serve = %v, want ErrNotSupported", err)
 	}
+	if _, err := d.SetCredentials(t.Context(), "/not/served", &client.SetCredentialsRequest{AuthKey: testAuthKey, AuthConfig: testAuth, Generation: 2}); !errors.Is(err, client.ErrNotSupported) {
+		t.Errorf("SetCredentials under a root the driver does not serve = %v, want ErrNotSupported", err)
+	}
 
 	// The last release under a root unmounts the image from it only.
 	releaseIn(t, d, rootB(d), "y")
@@ -544,7 +554,8 @@ func TestNewDriverMountRoots(t *testing.T) {
 		{name: "one of two not clean", roots: []string{"/var/lib/ate/image-provider", "/var/lib/../ray"}, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d, err := NewDriver("test-provider", WithWorkDir(t.TempDir()), WithMountRoots(tc.roots...), WithLayerMounter(nopLayerMounter))
+			d, err := NewDriver("test-provider", WithWorkDir(t.TempDir()),
+				WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED), WithMountRoots(tc.roots...), WithLayerMounter(nopLayerMounter))
 			if err == nil {
 				_ = d.Close()
 			}
@@ -593,14 +604,41 @@ func TestDriverSetCredentials(t *testing.T) {
 	}
 }
 
+func TestNewDriverAuthRefresh(t *testing.T) {
+	hook := WithAuthRefreshHook(func(context.Context, string, string, *client.AuthConfig) error { return nil })
+	for _, tc := range []struct {
+		name    string
+		opts    []Option
+		wantErr bool
+	}{
+		{name: "unset", wantErr: true},
+		{name: "not needed", opts: []Option{WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED)}},
+		{name: "required with a hook", opts: []Option{WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED), hook}},
+		{name: "required without a hook", opts: []Option{WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED)}, wantErr: true},
+		{name: "self renewal", opts: []Option{WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED), hook, WithSelfRenewal(time.Minute)}},
+		{name: "self renewal with required", opts: []Option{WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED), hook, WithSelfRenewal(time.Minute)}, wantErr: true},
+		{name: "self renewal without a hook", opts: []Option{WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED), WithSelfRenewal(time.Minute)}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := NewDriver("test-provider", append([]Option{WithWorkDir(t.TempDir()), WithMountRoots("/var/lib/ate/image-provider"), WithLayerMounter(nopLayerMounter)}, tc.opts...)...)
+			if err == nil {
+				_ = d.Close()
+			}
+			if gotErr := err != nil; gotErr != tc.wantErr {
+				t.Errorf("NewDriver error = %v, want error %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 // The driver keeps the credentials with the highest generation, and reads
 // images with them.
 func TestDriverSetCredentialsGeneration(t *testing.T) {
 	var got []string
 	resolve := staticResolver(testDiffIDs)
-	d, _ := newTestDriver(t, WithImageResolver(func(ctx context.Context, ref string, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+	d, _ := newTestDriver(t, WithImageResolver(func(ctx context.Context, ref string, keychain authn.Keychain, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 		got = append(got, auth.Password)
-		return resolve(ctx, ref, auth)
+		return resolve(ctx, ref, keychain, auth)
 	}))
 	set := func(password string, generation int64) int64 {
 		res, err := d.SetCredentials(t.Context(), rootA(d), &client.SetCredentialsRequest{AuthKey: "k", AuthConfig: &client.AuthConfig{Username: "u", Password: password}, Generation: generation})
@@ -653,12 +691,12 @@ func TestDriverPrepareImageCredentials(t *testing.T) {
 			resolved := false
 			var gotAuth *client.AuthConfig
 			resolve := staticResolver(testDiffIDs)
-			d, _ := newTestDriver(t, WithImageResolver(func(ctx context.Context, ref string, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+			d, _ := newTestDriver(t, WithImageResolver(func(ctx context.Context, ref string, keychain authn.Keychain, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 				resolved, gotAuth = true, auth
 				if tc.resolveErr != nil {
 					return "", nil, nil, nil, fmt.Errorf("fetching image: %w", tc.resolveErr)
 				}
-				return resolve(ctx, ref, auth)
+				return resolve(ctx, ref, keychain, auth)
 			}))
 			setCreds(t, d, rootA(d), "k", testAuth, 1)
 			_, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: ref, HolderID: "a", AuthKey: tc.authKey})
@@ -696,9 +734,9 @@ func TestDriverColdPrepareUsesNewestCredentials(t *testing.T) {
 		var fake *fakeProvider
 		var d *Driver
 		d, fake = newTestDriver(t,
-			WithImageResolver(func(ctx context.Context, ref string, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+			WithImageResolver(func(ctx context.Context, ref string, keychain authn.Keychain, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 				<-block
-				return resolve(ctx, ref, auth)
+				return resolve(ctx, ref, keychain, auth)
 			}),
 			WithLayerMounter(func(ctx context.Context, env *MountEnv) (*MountedLayers, error) {
 				mounted = env.AuthConfig.Password
@@ -773,6 +811,249 @@ func TestDriverKeepsHighestSequence(t *testing.T) {
 	d.mu.Unlock()
 	if got != 7 {
 		t.Errorf("holder sequence = %d, want 7", got)
+	}
+}
+
+// pushCall is one call of an AuthRefreshHookFunc.
+type pushCall struct {
+	imageRef string
+	auth     client.AuthConfig
+}
+
+// refreshRecorder is an AuthRefreshHookFunc that records its calls.
+type refreshRecorder struct {
+	mu    sync.Mutex
+	err   error
+	calls map[string]pushCall
+}
+
+func (r *refreshRecorder) hook(_ context.Context, canonicalRef, imageRef string, auth *client.AuthConfig) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.calls == nil {
+		r.calls = make(map[string]pushCall)
+	}
+	r.calls[canonicalRef] = pushCall{imageRef: imageRef, auth: *auth}
+	return r.err
+}
+
+func (r *refreshRecorder) setErr(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.err = err
+}
+
+// take returns the calls since the last take, by canonical reference.
+func (r *refreshRecorder) take() map[string]pushCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	calls := r.calls
+	r.calls = nil
+	return calls
+}
+
+// SetCredentials gives the hook the held credentials for every image with a
+// holder with the auth key under the mount root.
+func TestDriverSetCredentialsPushes(t *testing.T) {
+	rec := &refreshRecorder{}
+	d, _ := newTestDriver(t,
+		WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED),
+		WithAuthRefreshHook(rec.hook))
+	const app, other, unrelated = "example.com/app:v1", "example.com/other:v1", "example.com/unrelated:v1"
+	prepare(t, d, app, "a")
+	prepare(t, d, other, "b")
+	setCreds(t, d, rootA(d), "unrelated", testAuth, 1)
+	if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: unrelated, HolderID: "c", AuthKey: "unrelated"}); err != nil {
+		t.Fatal(err)
+	}
+	rec.take()
+	set := func(password string, generation int64) (*client.SetCredentialsResult, error) {
+		return d.SetCredentials(t.Context(), rootA(d), &client.SetCredentialsRequest{AuthKey: testAuthKey, AuthConfig: &client.AuthConfig{Username: "u", Password: password}, Generation: generation})
+	}
+	wantPushed := func(password string) {
+		t.Helper()
+		calls := rec.take()
+		if len(calls) != 2 {
+			t.Errorf("hook calls = %v, want the two images with the auth key", calls)
+		}
+		for _, ref := range []string{app, other} {
+			if c, ok := calls[CanonicalImageRef(ref, digestOf(ref))]; !ok || c.imageRef != ref || c.auth.Password != password {
+				t.Errorf("hook got %+v for %s, want the image and password %q", c, ref, password)
+			}
+		}
+	}
+
+	res, err := set("fresh", 2)
+	if err != nil || res.Generation != 2 || res.AuthRefresh != imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED {
+		t.Fatalf("SetCredentials = %+v, %v; want generation 2 and AUTH_REFRESH_REQUIRED", res, err)
+	}
+	wantPushed("fresh")
+
+	// An older generation changes nothing.
+	if res, err := set("older", 1); err != nil || res.Generation != 2 {
+		t.Errorf("SetCredentials with an older generation = %+v, %v; want generation 2", res, err)
+	}
+	if calls := rec.take(); len(calls) != 0 {
+		t.Errorf("hook calls for an older generation = %v, want none", calls)
+	}
+	// An equal generation gives the hook the held credentials again.
+	if _, err := set("ignored", 2); err != nil {
+		t.Fatal(err)
+	}
+	wantPushed("fresh")
+
+	// A failing hook keeps the credentials and lists the auth key.
+	rec.setErr(errors.New("writing credentials failed"))
+	if _, err := set("newer", 3); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("SetCredentials with a failing hook = %v, want ErrUnavailable", err)
+	}
+	if got, want := authKeysNeeding(d), []string{rootA(d) + " " + testAuthKey}; !slices.Equal(got, want) {
+		t.Errorf("auth keys needing credentials = %q, want %q", got, want)
+	}
+	rec.setErr(nil)
+	rec.take()
+	if _, err := set("ignored", 3); err != nil {
+		t.Fatalf("retried SetCredentials: %v", err)
+	}
+	wantPushed("newer")
+	if got := authKeysNeeding(d); len(got) != 0 {
+		t.Errorf("auth keys needing credentials after a retry = %q, want none", got)
+	}
+
+	// Without holders the credentials stay, and need no refresh.
+	release(t, d, "a")
+	release(t, d, "b")
+	if res, err := set("later", 4); err != nil || res.AuthRefresh != imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED {
+		t.Errorf("SetCredentials without holders = %+v, %v; want AUTH_REFRESH_NOT_NEEDED", res, err)
+	}
+	if calls := rec.take(); len(calls) != 0 {
+		t.Errorf("hook calls without holders = %v, want none", calls)
+	}
+	if d.hasHolder(rootA(d), "a") || d.hasHolder(rootA(d), "b") {
+		t.Error("SetCredentials added a holder")
+	}
+}
+
+// authKeysNeeding returns d.AuthKeysNeedingCredentials as "mountRoot authKey".
+func authKeysNeeding(d *Driver) []string {
+	var out []string
+	for _, k := range d.AuthKeysNeedingCredentials() {
+		out = append(out, k.GetMountRoot()+" "+k.GetAuthKey())
+	}
+	return out
+}
+
+// A same-repository image that holders with several auth keys share gets the
+// credentials with the highest generation, with the reference of a holder with
+// them.
+func TestDriverSetCredentialsUsesNewestKey(t *testing.T) {
+	rec := &refreshRecorder{}
+	d, _ := newTestDriver(t,
+		WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED),
+		WithAuthRefreshHook(rec.hook))
+	const tag = "example.com/app:v1"
+	sameRepo := "example.com/app@" + digestOf(tag)
+	prepare(t, d, tag, "a")
+	setCreds(t, d, rootA(d), "other", testAuth, 5)
+	if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: sameRepo, HolderID: "b", AuthKey: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	rec.take()
+
+	for _, tc := range []struct {
+		authKey    string
+		generation int64
+		wantRef    string
+	}{
+		// "other" has a higher generation, so the image keeps its
+		// credentials.
+		{authKey: testAuthKey, generation: 2},
+		{authKey: "other", generation: 6, wantRef: sameRepo},
+		{authKey: testAuthKey, generation: 7, wantRef: tag},
+	} {
+		setCreds(t, d, rootA(d), tc.authKey, testAuth, tc.generation)
+		calls := rec.take()
+		if tc.wantRef == "" {
+			if len(calls) != 0 {
+				t.Errorf("SetCredentials(%s, %d) hook calls = %v, want none", tc.authKey, tc.generation, calls)
+			}
+			continue
+		}
+		if c, ok := calls[CanonicalImageRef(tc.wantRef, digestOf(tag))]; len(calls) != 1 || !ok || c.imageRef != tc.wantRef {
+			t.Errorf("SetCredentials(%s, %d) hook calls = %v, want one for %s", tc.authKey, tc.generation, calls, tc.wantRef)
+		}
+	}
+}
+
+// When the provider did not take the newest credentials of an image, other
+// auth keys holding it can still give it theirs.
+func TestDriverSetCredentialsSkipsFailedKey(t *testing.T) {
+	rec := &refreshRecorder{}
+	d, _ := newTestDriver(t,
+		WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED),
+		WithAuthRefreshHook(rec.hook))
+	const tag = "example.com/app:v1"
+	sameRepo := "example.com/app@" + digestOf(tag)
+	prepare(t, d, tag, "a")
+	setCreds(t, d, rootA(d), "other", testAuth, 5)
+	if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: sameRepo, HolderID: "b", AuthKey: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	rec.setErr(errors.New("writing credentials failed"))
+	if _, err := d.SetCredentials(t.Context(), rootA(d), &client.SetCredentialsRequest{AuthKey: "other", AuthConfig: testAuth, Generation: 6}); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("SetCredentials with a failing hook = %v, want ErrUnavailable", err)
+	}
+	rec.setErr(nil)
+	rec.take()
+	setCreds(t, d, rootA(d), testAuthKey, testAuth, 2)
+	if c, ok := rec.take()[CanonicalImageRef(tag, digestOf(tag))]; !ok || c.imageRef != tag {
+		t.Errorf("hook calls after the newest key failed: got %+v, want one for %s", c, tag)
+	}
+}
+
+// PrepareImage never gives the hook credentials, so it does not change the
+// credentials of a mounted image.
+func TestDriverPrepareKeepsAuth(t *testing.T) {
+	rec := &refreshRecorder{}
+	d, _ := newTestDriver(t,
+		WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED),
+		WithAuthRefreshHook(rec.hook))
+	const app, other = "example.com/app:v1", "example.com/other:v1"
+	prepare(t, d, app, "a")
+	setCreds(t, d, rootA(d), testAuthKey, &client.AuthConfig{Username: "u", Password: "fresh"}, 2)
+	rec.take()
+	prepare(t, d, other, "b")
+	prepare(t, d, app, "c")
+	if calls := rec.take(); len(calls) != 0 {
+		t.Errorf("hook calls after PrepareImage = %v, want none", calls)
+	}
+}
+
+// A rejected credential is listed until the client sets new ones.
+func TestDriverListsRejectedCredentials(t *testing.T) {
+	rec := &refreshRecorder{}
+	reject := atomic.Bool{}
+	resolve := staticResolver(testDiffIDs)
+	d, _ := newTestDriver(t,
+		WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED),
+		WithAuthRefreshHook(rec.hook),
+		WithImageResolver(func(ctx context.Context, ref string, keychain authn.Keychain, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+			if reject.Load() {
+				return "", nil, nil, nil, &transport.Error{StatusCode: http.StatusUnauthorized}
+			}
+			return resolve(ctx, ref, keychain, auth)
+		}))
+	prepare(t, d, "example.com/app:v1", "a")
+	reject.Store(true)
+	if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: "example.com/other:v1", HolderID: "b", AuthKey: testAuthKey}); !errors.Is(err, client.ErrCredentialsRejected) {
+		t.Fatalf("PrepareImage = %v, want ErrCredentialsRejected", err)
+	}
+	if got, want := authKeysNeeding(d), []string{rootA(d) + " " + testAuthKey}; !slices.Equal(got, want) {
+		t.Errorf("auth keys needing credentials = %q, want %q", got, want)
+	}
+	setCreds(t, d, rootA(d), testAuthKey, testAuth, 2)
+	if got := authKeysNeeding(d); len(got) != 0 {
+		t.Errorf("auth keys needing credentials after SetCredentials = %q, want none", got)
 	}
 }
 
@@ -1040,11 +1321,11 @@ func TestDriverEvictsAfterFailedUnbind(t *testing.T) {
 // even when another holder keeps the image mounted.
 func TestDriverRechecksRotatedCredentials(t *testing.T) {
 	resolve := staticResolver(testDiffIDs)
-	d, _ := newTestDriver(t, WithImageResolver(func(ctx context.Context, ref string, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+	d, _ := newTestDriver(t, WithImageResolver(func(ctx context.Context, ref string, keychain authn.Keychain, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 		if auth != nil && auth.Password == "revoked" {
 			return "", nil, nil, nil, &transport.Error{StatusCode: http.StatusUnauthorized}
 		}
-		return resolve(ctx, ref, auth)
+		return resolve(ctx, ref, keychain, auth)
 	}))
 	const ref = "example.com/private:v1"
 	setCreds(t, d, rootA(d), "tenant-a", &client.AuthConfig{Username: "a", Password: "good"}, 1)
@@ -1068,7 +1349,7 @@ func TestDriverRechecksRotatedCredentials(t *testing.T) {
 func TestDriverResolveDoesNotReturnStaleDigest(t *testing.T) {
 	var cur atomic.Value
 	cur.Store(digestOf("v1"))
-	d, _ := newTestDriver(t, WithImageResolver(func(_ context.Context, _ string, _ *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+	d, _ := newTestDriver(t, WithImageResolver(func(_ context.Context, _ string, _ authn.Keychain, _ *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 		return cur.Load().(string), &v1.Config{Entrypoint: []string{"/bin/agent"}}, testDiffIDs, testDiffIDs, nil
 	}))
 	const ref = "example.com/app:latest"
@@ -1122,6 +1403,52 @@ func TestDriverFlightWaiterRetriesOnCredentialsNotSupported(t *testing.T) {
 		}
 		if err := <-errB; err != nil {
 			t.Errorf("caller B error = %v, want nil", err)
+		}
+	})
+}
+
+// SetCredentials calls give the hook credentials one at a time per image, and
+// each gives the newest it holds, so an older call that finishes last cannot
+// replace newer credentials.
+func TestDriverSetCredentialsKeepsNewestCredentials(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		block := make(chan struct{})
+		var mu sync.Mutex
+		var last string
+		d, _ := newTestDriver(t,
+			WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED),
+			WithAuthRefreshHook(func(_ context.Context, _, _ string, auth *client.AuthConfig) error {
+				if auth.Password == "old" {
+					<-block
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				last = auth.Password
+				return nil
+			}))
+		prepare(t, d, "example.com/app:v1", "a")
+		refresh := func(password string, generation int64) <-chan error {
+			errc := make(chan error, 1)
+			go func() {
+				_, err := d.SetCredentials(t.Context(), rootA(d), &client.SetCredentialsRequest{AuthKey: testAuthKey, AuthConfig: &client.AuthConfig{Username: "u", Password: password}, Generation: generation})
+				errc <- err
+			}()
+			return errc
+		}
+		oldDone := refresh("old", 2)
+		synctest.Wait()
+		newDone := refresh("new", 3)
+		synctest.Wait()
+		close(block)
+		for _, errc := range []<-chan error{oldDone, newDone} {
+			if err := <-errc; err != nil {
+				t.Errorf("SetCredentials = %v, want nil", err)
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if last != "new" {
+			t.Errorf("hook got %q last, want the newest credentials", last)
 		}
 	})
 }
@@ -1244,23 +1571,94 @@ func TestDriverSweepsIdleCredentials(t *testing.T) {
 	})
 }
 
+// SetCredentials waits for the preparations of its own images only, so a
+// slow mount does not hold up calls for other auth keys.
+func TestDriverSetCredentialsWaitsForOwnImagesOnly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const app, slow = "example.com/app:v1", "example.com/slow:v1"
+		block := make(chan struct{})
+		rec := &refreshRecorder{}
+		var fake *fakeProvider
+		var d *Driver
+		d, fake = newTestDriver(t,
+			WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED),
+			WithAuthRefreshHook(rec.hook),
+			WithLayerMounter(func(ctx context.Context, env *MountEnv) (*MountedLayers, error) {
+				if env.ImageRef == slow {
+					<-block
+				}
+				return fake.mountLayers(ctx, env)
+			}))
+		prepare(t, d, app, "a")
+		setCreds(t, d, rootA(d), "slow", testAuth, 1)
+		prepared := make(chan error, 1)
+		go func() {
+			_, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: slow, HolderID: "s", AuthKey: "slow"})
+			prepared <- err
+		}()
+		synctest.Wait()
+		slowSet := make(chan error, 1)
+		go func() {
+			_, err := d.SetCredentials(t.Context(), rootA(d), &client.SetCredentialsRequest{AuthKey: "slow", AuthConfig: testAuth, Generation: 2})
+			slowSet <- err
+		}()
+		synctest.Wait()
+		appSet := make(chan error, 1)
+		go func() {
+			_, err := d.SetCredentials(t.Context(), rootA(d), &client.SetCredentialsRequest{AuthKey: testAuthKey, AuthConfig: testAuth, Generation: 2})
+			appSet <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-appSet:
+			if err != nil {
+				t.Errorf("SetCredentials for another auth key = %v, want nil", err)
+			}
+		default:
+			t.Error("SetCredentials for another auth key waits for a preparation of an image it does not hold")
+			defer func() { <-appSet }()
+		}
+		close(block)
+		for _, errc := range []<-chan error{prepared, slowSet} {
+			if err := <-errc; err != nil {
+				t.Errorf("got %v, want nil", err)
+			}
+		}
+		if _, ok := rec.take()[CanonicalImageRef(slow, digestOf(slow))]; !ok {
+			t.Errorf("SetCredentials did not give the hook the credentials of %s after its preparation", slow)
+		}
+	})
+}
+
 // NewDriver rejects invalid provider names, missing layer mounter, and "/"
 // mount root, and PrepareImage returns an isolated deep copy of Config.
 func TestDriverValidationAndConfigDeepCopy(t *testing.T) {
 	for _, name := range []string{"", ".", "..", "a/b", `a\b`} {
-		if _, err := NewDriver(name, WithMountRoots("/var/lib/ate"), WithLayerMounter(nopLayerMounter)); err == nil {
+		if _, err := NewDriver(name, WithMountRoots("/var/lib/ate"), WithLayerMounter(nopLayerMounter), WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED)); err == nil {
 			t.Errorf("NewDriver(%q) succeeded, want error", name)
 		}
 	}
-	if _, err := NewDriver("ok", WithMountRoots("/"), WithLayerMounter(nopLayerMounter)); err == nil {
+	if _, err := NewDriver("ok", WithMountRoots("/"), WithLayerMounter(nopLayerMounter), WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED)); err == nil {
 		t.Error("NewDriver with mount root / succeeded, want error")
 	}
 	if _, err := NewDriver("ok", WithMountRoots("/var/lib/ate")); err == nil {
 		t.Error("NewDriver without WithLayerMounter succeeded, want error")
 	}
 
-	d, _ := newTestDriver(t)
+	d, _ := newTestDriver(t,
+		WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED),
+		WithAuthRefreshHook(func(context.Context, string, string, *client.AuthConfig) error { return nil }))
 	res1 := prepare(t, d, "example.com/app:v1", "a")
+	if res1.AuthRefresh != imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED {
+		t.Errorf("PrepareImage AuthRefresh for authenticated holder = %v, want REQUIRED", res1.AuthRefresh)
+	}
+	resAnon, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: "example.com/app:v1", HolderID: "anon"})
+	if err != nil {
+		t.Fatalf("PrepareImage anonymous: %v", err)
+	}
+	if resAnon.AuthRefresh != imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED {
+		t.Errorf("PrepareImage AuthRefresh for anonymous holder = %v, want NOT_NEEDED", resAnon.AuthRefresh)
+	}
 	res1.Config.Entrypoint[0] = "/mutated"
 	res2 := prepare(t, d, "example.com/app:v1", "b")
 	if res2.Config.Entrypoint[0] != "/bin/agent" {
@@ -1272,7 +1670,7 @@ func TestDriverExistingHolderPinnedOnTagMove(t *testing.T) {
 	var cur atomic.Pointer[string]
 	d1, d2 := digestOf("v1"), digestOf("v2")
 	cur.Store(&d1)
-	d, _ := newTestDriver(t, WithIdleTTL(0), WithImageResolver(func(_ context.Context, _ string, _ *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+	d, _ := newTestDriver(t, WithIdleTTL(0), WithImageResolver(func(_ context.Context, _ string, _ authn.Keychain, _ *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 		return *cur.Load(), &v1.Config{}, testDiffIDs, testDiffIDs, nil
 	}))
 	setCreds(t, d, rootA(d), "other-key", testAuth, 1)
@@ -1314,11 +1712,11 @@ func TestDriverWaiterRetriesAfterCredentialRotation(t *testing.T) {
 	var fake *fakeProvider
 	var d *Driver
 	d, fake = newTestDriver(t,
-		WithImageResolver(func(ctx context.Context, ref string, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+		WithImageResolver(func(ctx context.Context, ref string, k authn.Keychain, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 			if resolves.Add(1) == 2 {
 				defer close(h2Resolved)
 			}
-			return staticResolver(testDiffIDs)(ctx, ref, auth)
+			return staticResolver(testDiffIDs)(ctx, ref, k, auth)
 		}),
 		WithLayerMounter(func(ctx context.Context, env *MountEnv) (*MountedLayers, error) {
 			if calls.Add(1) == 1 {
@@ -1359,12 +1757,12 @@ func TestDriverReleaseMissingImageAndConflictResolutionCache(t *testing.T) {
 	aDone := make(chan struct{})
 	d, _ := newTestDriver(t,
 		WithCredentialGracePeriod(time.Hour),
-		WithImageResolver(func(ctx context.Context, ref string, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+		WithImageResolver(func(ctx context.Context, ref string, k authn.Keychain, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 			if ref == "example.com/b:v1" {
 				close(bResolving)
 				<-aDone
 			}
-			return staticResolver(testDiffIDs)(ctx, ref, auth)
+			return staticResolver(testDiffIDs)(ctx, ref, k, auth)
 		}),
 	)
 	conflictCh := make(chan error, 1)
@@ -1419,6 +1817,7 @@ func TestDriverCloseHooks(t *testing.T) {
 		WithWorkDir(filepath.Join(dir, "work")),
 		WithMountRoots(filepath.Join(dir, "root-a")),
 		WithLayerMounter(nopLayerMounter),
+		WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED),
 		WithCloseHook(func() error { order = append(order, "a"); return errA }),
 		WithCloseHook(nil),
 		WithCloseHook(func() error { order = append(order, "b"); return errB }),
@@ -1461,4 +1860,210 @@ func TestDriverBindRootfsUnmountsStaleDir(t *testing.T) {
 	if err := d.bindRootfs("example.com/img@sha256:test", workDir, rootfs, rootA(d), nil); err != nil {
 		t.Fatalf("bindRootfs over stale mount: %v", err)
 	}
+}
+
+func TestDriverSetCredentialsAfterClose(t *testing.T) {
+	d, _ := newTestDriver(t)
+	prepare(t, d, "example.com/app:v1", "a")
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SetCredentials(t.Context(), rootA(d), &client.SetCredentialsRequest{AuthKey: testAuthKey, AuthConfig: testAuth, Generation: 2}); !errors.Is(err, ErrClosed) {
+		t.Errorf("SetCredentials after Close = %v, want ErrClosed", err)
+	}
+}
+
+// Distinct repositories resolving to the same digest refresh independently,
+// and releasing the winning scope on a shared same-repo image fails over
+// credentials to the remaining scope.
+func TestDriverSetCredentialsSeparatesReposAndFailsOver(t *testing.T) {
+	rec := &refreshRecorder{}
+	d, _ := newTestDriver(t,
+		WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED),
+		WithAuthRefreshHook(rec.hook))
+	const repoA = "example.com/app:v1"
+	repoASame := "example.com/app@" + digestOf(repoA)
+	mirror := "mirror.example.com/app@" + digestOf(repoA)
+
+	setCreds(t, d, rootA(d), "scope-a", &client.AuthConfig{Username: "a", Password: "pa"}, 2)
+	setCreds(t, d, rootA(d), "scope-b", &client.AuthConfig{Username: "b", Password: "pb"}, 5)
+	setCreds(t, d, rootA(d), "mirror", &client.AuthConfig{Username: "m", Password: "pm"}, 10)
+
+	if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: repoA, HolderID: "h-a", AuthKey: "scope-a"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: repoASame, HolderID: "h-b", AuthKey: "scope-b"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: mirror, HolderID: "h-m", AuthKey: "mirror"}); err != nil {
+		t.Fatal(err)
+	}
+	rec.take()
+
+	// Mirror has generation 10, but repoA is a distinct repository so scope-b (gen 6) still refreshes repoA.
+	setCreds(t, d, rootA(d), "scope-b", &client.AuthConfig{Username: "b", Password: "pb2"}, 6)
+	calls := rec.take()
+	if c, ok := calls[CanonicalImageRef(repoA, digestOf(repoA))]; len(calls) != 1 || !ok || c.auth.Password != "pb2" {
+		t.Errorf("repoA refresh calls = %+v, want only repoA with pb2", calls)
+	}
+
+	// Releasing h-b (winning scope-b) fails over repoA credentials to remaining scope-a.
+	if err := d.ReleaseImage(t.Context(), rootA(d), &client.ReleaseRequest{HolderID: "h-b"}); err != nil {
+		t.Fatal(err)
+	}
+	calls = rec.take()
+	if c, ok := calls[CanonicalImageRef(repoA, digestOf(repoA))]; len(calls) != 1 || !ok || c.auth.Password != "pa" {
+		t.Errorf("failover calls after ReleaseImage = %+v, want repoA with pa", calls)
+	}
+
+	// Re-add h-b (gen 6 beats gen 2) and drop it via ReconcileImages to verify reconcile failover.
+	if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: repoASame, HolderID: "h-b2", AuthKey: "scope-b", Sequence: 1}); err != nil {
+		t.Fatal(err)
+	}
+	rec.take()
+	if _, err := d.ReconcileImages(t.Context(), rootA(d), []string{"h-a", "h-m"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	calls = rec.take()
+	if c, ok := calls[CanonicalImageRef(repoA, digestOf(repoA))]; len(calls) != 1 || !ok || c.auth.Password != "pa" {
+		t.Errorf("failover calls after ReconcileImages = %+v, want repoA with pa", calls)
+	}
+}
+
+// Canceled pushCreds, in-flight retries after failure, and mounter
+// ErrCredentialsRejected keep the auth key marked failed until a push succeeds.
+func TestDriverFailedCredentialsTracking(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var rejectMount atomic.Bool
+		blockHook := make(chan struct{})
+		enteredHook := make(chan struct{}, 4)
+		var hookBlocked atomic.Bool
+		var fake *fakeProvider
+		var d *Driver
+		d, fake = newTestDriver(t,
+			WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED),
+			WithLayerMounter(func(ctx context.Context, env *MountEnv) (*MountedLayers, error) {
+				if rejectMount.Load() {
+					return nil, client.ErrCredentialsRejected
+				}
+				return fake.mountLayers(ctx, env)
+			}),
+			WithAuthRefreshHook(func(_ context.Context, _, _ string, _ *client.AuthConfig) error {
+				if hookBlocked.Load() {
+					enteredHook <- struct{}{}
+					<-blockHook
+				}
+				return nil
+			}))
+
+		// 1. Mounter returning ErrCredentialsRejected marks scope failed.
+		const ref1 = "example.com/reject:v1"
+		prepare(t, d, "example.com/held:v1", "held")
+		rejectMount.Store(true)
+		if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: ref1, HolderID: "r", AuthKey: testAuthKey}); !errors.Is(err, client.ErrCredentialsRejected) {
+			t.Fatalf("PrepareImage with mounter rejection = %v, want ErrCredentialsRejected", err)
+		}
+		rejectMount.Store(false)
+		if got, want := authKeysNeeding(d), []string{rootA(d) + " " + testAuthKey}; !slices.Equal(got, want) {
+			t.Fatalf("auth keys needing creds after mounter rejection = %q, want %q", got, want)
+		}
+
+		// Attach "other" before blocking the hook so warm PrepareImage finishes
+		// syncing "other" while the hook is unblocked.
+		setCreds(t, d, rootA(d), "other", testAuth, 1)
+		if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: "example.com/held:v1", HolderID: "o", AuthKey: "other"}); err != nil {
+			t.Fatal(err)
+		}
+
+		// 2. Replacing failed credentials keeps them marked failed until hook succeeds.
+		hookBlocked.Store(true)
+		retryDone := make(chan error, 1)
+		go func() {
+			_, err := d.SetCredentials(t.Context(), rootA(d), &client.SetCredentialsRequest{
+				AuthKey:    testAuthKey,
+				AuthConfig: &client.AuthConfig{Username: "u", Password: "p2"},
+				Generation: 2,
+			})
+			retryDone <- err
+		}()
+		<-enteredHook
+		if got, want := authKeysNeeding(d), []string{rootA(d) + " " + testAuthKey}; !slices.Equal(got, want) {
+			t.Errorf("auth keys needing creds while retry hook blocked = %q, want %q", got, want)
+		}
+		// 3. A canceled SetCredentials waiting on the push lock marks its own scope failed.
+		cancelCtx, cancel := context.WithCancel(t.Context())
+		canceledDone := make(chan error, 1)
+		go func() {
+			_, err := d.SetCredentials(cancelCtx, rootA(d), &client.SetCredentialsRequest{
+				AuthKey:    "other",
+				AuthConfig: &client.AuthConfig{Username: "u", Password: "p3"},
+				Generation: 2,
+			})
+			canceledDone <- err
+		}()
+		synctest.Wait()
+		cancel()
+		if err := <-canceledDone; !errors.Is(err, ErrUnavailable) {
+			t.Errorf("canceled SetCredentials = %v, want ErrUnavailable", err)
+		}
+		if got := authKeysNeeding(d); !slices.Contains(got, rootA(d)+" other") {
+			t.Errorf("auth keys needing creds after canceled push = %q, want other included", got)
+		}
+
+		hookBlocked.Store(false)
+		close(blockHook)
+		if err := <-retryDone; err != nil {
+			t.Fatalf("retry SetCredentials: %v", err)
+		}
+		if got, want := authKeysNeeding(d), []string{rootA(d) + " other"}; !slices.Equal(got, want) {
+			t.Errorf("auth keys needing creds after retry succeeded = %q, want %q", got, want)
+		}
+	})
+}
+
+// Per-image push locks allow SetCredentials calls for unrelated images to run
+// concurrently without head-of-line blocking.
+func TestDriverSetCredentialsConcurrentUnrelatedImages(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const imgA, imgB = "example.com/a:v1", "example.com/b:v1"
+		blockA := make(chan struct{})
+		enteredA := make(chan struct{})
+		var pushedB atomic.Bool
+		d, _ := newTestDriver(t,
+			WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED),
+			WithAuthRefreshHook(func(_ context.Context, _, imageRef string, _ *client.AuthConfig) error {
+				if imageRef == imgA {
+					close(enteredA)
+					<-blockA
+				}
+				if imageRef == imgB {
+					pushedB.Store(true)
+				}
+				return nil
+			}))
+		setCreds(t, d, rootA(d), "key-a", testAuth, 1)
+		setCreds(t, d, rootA(d), "key-b", testAuth, 1)
+		if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: imgA, HolderID: "a", AuthKey: "key-a"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: imgB, HolderID: "b", AuthKey: "key-b"}); err != nil {
+			t.Fatal(err)
+		}
+		doneA := make(chan error, 1)
+		go func() {
+			_, err := d.SetCredentials(t.Context(), rootA(d), &client.SetCredentialsRequest{AuthKey: "key-a", AuthConfig: testAuth, Generation: 2})
+			doneA <- err
+		}()
+		<-enteredA
+		if _, err := d.SetCredentials(t.Context(), rootA(d), &client.SetCredentialsRequest{AuthKey: "key-b", AuthConfig: testAuth, Generation: 2}); err != nil {
+			t.Fatalf("SetCredentials for unrelated image B blocked or failed: %v", err)
+		}
+		if !pushedB.Load() {
+			t.Error("hook was not called for unrelated image B")
+		}
+		close(blockA)
+		if err := <-doneA; err != nil {
+			t.Fatalf("SetCredentials for image A: %v", err)
+		}
+	})
 }

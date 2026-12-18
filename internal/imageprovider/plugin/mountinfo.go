@@ -194,3 +194,34 @@ func (d *Driver) readMountInfo() []mountInfo {
 	}
 	return mounts
 }
+
+// prepareMountRoots creates each mount root and checks that it is on a mount
+// with shared propagation. Otherwise the bind mounts the driver makes under
+// it would not reach the clients.
+func (d *Driver) prepareMountRoots() error {
+	data, err := os.ReadFile(d.mountInfoFile)
+	if err != nil {
+		return fmt.Errorf("reading mounts: %w", err)
+	}
+	mounts, err := parseMountInfo(string(data))
+	if err != nil {
+		return fmt.Errorf("parsing %s: %w", d.mountInfoFile, err)
+	}
+	for _, root := range d.mountRoots {
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			return fmt.Errorf("creating mount root: %w", err)
+		}
+		path, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return fmt.Errorf("resolving mount root: %w", err)
+		}
+		m, ok := mountOf(mounts, path)
+		if !ok {
+			return fmt.Errorf("mount root %s is on no mount in %s", root, d.mountInfoFile)
+		}
+		if !m.shared {
+			return fmt.Errorf("mount root %s is on mount %s, which does not have shared propagation; mount it with Bidirectional mount propagation", root, m.mountPoint)
+		}
+	}
+	return nil
+}
