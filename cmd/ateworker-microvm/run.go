@@ -194,6 +194,7 @@ type actorContainer struct {
 	id           string // see ocispec.GuestContainerID
 	bundle       string
 	bundleRootfs string
+	overlaySpec  *imagecache.OverlaySpec
 	// spec is the container's OCI spec shaped for micro-VM execution.
 	spec *specs.Spec
 	// imageMounts are the image volumes this container mounts, and where.
@@ -511,7 +512,7 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 		return err
 	}
 	defer leaf.Close()
-	vfsdProc, err := s.stageMergedRootfs(ctx, rr, actorUID, p.actorDirs, ctrs, containers, leaf.SysProcAttr())
+	vfsdProc, err := s.stageMergedRootfs(ctx, rr, actorUID, p.actorDirs, ctrs, containers, leaf.SysProcAttr(), false)
 	if err != nil {
 		return err
 	}
@@ -662,25 +663,21 @@ func (s *AteWorkerService) buildActorContainers(actorUID string, actorDirs *atew
 		if err := ocispec.ShapeMicroVM(spec, ocispec.MicroVMOptions{ActorDirs: actorDirs, ContainerName: cn}); err != nil {
 			return nil, fmt.Errorf("while shaping the OCI spec for %q: %w", cn, err)
 		}
-		// Compose the bundle rootfs from the node's cached image layers (an
-		// overlay mounted in this pod's namespace; no-op for bundles without an
-		// overlay spec). Everything downstream — the /etc writes below,
-		// the bind into virtiofsd's shared dir, the read-only remount — then
-		// sees the composed tree, with host-side writes landing in the bundle's
-		// private upper. The guest still builds its own writable upper on top.
-		if err := imagecache.SetupBundleRootfs(bundle); err != nil {
-			return nil, fmt.Errorf("while composing rootfs for %q: %w", cn, err)
+		// Finalize cached Store layers and mount image volumes without
+		// mounting <bundle>/rootfs. stageMergedRootfs mounts a single host
+		// overlay directly over overlaySpec.LowerDirs so plugin-supplied
+		// overlays stay within Linux's FILESYSTEM_MAX_STACK_DEPTH (2).
+		overlaySpec, err := imagecache.PrepareBundle(bundle)
+		if err != nil {
+			return nil, fmt.Errorf("while preparing bundle for %q: %w", cn, err)
 		}
 		bundleRootfs := filepath.Join(bundle, "rootfs")
-		// Set guest DNS and hosts before serving the rootfs over virtio-fs, on boot and restore.
-		if err := actornet.WriteRootfsEtcFiles(bundleRootfs, ocispec.Hostname); err != nil {
-			return nil, fmt.Errorf("while writing guest /etc files for %q: %w", cn, err)
-		}
 		ctrs[i] = actorContainer{
 			name:         cn,
 			id:           ocispec.GuestContainerID(cn),
 			bundle:       bundle,
 			bundleRootfs: bundleRootfs,
+			overlaySpec:  overlaySpec,
 			spec:         spec,
 			imageMounts:  c.GetImageVolumeMounts(),
 		}
@@ -697,11 +694,15 @@ func (s *AteWorkerService) buildActorContainers(actorUID string, actorDirs *atew
 // wipes SharedDir) and stageRootfsUpper (which owns the upper contents). The returned virtiofsd cmd outlives this call (CH
 // demand-pages from it); the caller owns it (tracked on runningActor, killed
 // in teardownActor).
-func (s *AteWorkerService) stageMergedRootfs(ctx context.Context, rr resolvedRuntime, id string, actorDirs *ateworkerpb.ActorDirs, ctrs []actorContainer, containers []*ateworkerpb.Container, procAttr *syscall.SysProcAttr) (*child.Process, error) {
+func (s *AteWorkerService) stageMergedRootfs(ctx context.Context, rr resolvedRuntime, id string, actorDirs *ateworkerpb.ActorDirs, ctrs []actorContainer, containers []*ateworkerpb.Container, procAttr *syscall.SysProcAttr, isRestore bool) (*child.Process, error) {
 	upperBase := rootfsUpperDir(actorDirs)
 	for _, c := range ctrs {
-		if err := kata.StageMergedRootfs(ctx, c.bundleRootfs, upperBase, c.name, id, c.id); err != nil {
+		if err := kata.StageMergedRootfs(ctx, c.bundleRootfs, c.overlaySpec, upperBase, c.name, id, c.id, isRestore); err != nil {
 			return nil, fmt.Errorf("while staging merged rootfs for %q: %w", c.name, err)
+		}
+		// Set guest DNS and hosts on the merged rootfs before serving over virtio-fs.
+		if err := actornet.WriteRootfsEtcFiles(kata.SharedRootfsDir(id, c.id), ocispec.Hostname); err != nil {
+			return nil, fmt.Errorf("while writing guest /etc files for %q: %w", c.name, err)
 		}
 		for _, vm := range c.imageMounts {
 			src := imagecache.ImageVolumeMountPath(c.bundle, vm.GetName())
