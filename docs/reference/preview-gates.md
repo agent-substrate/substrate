@@ -84,6 +84,10 @@ Lets an `ActorTemplate` define outbound network rules (`golden_egress_policy`) f
 - Version: introduced in v1.0 (off by default).
 - Docs: [Golden Egress Policy](api-guide.md#golden-egress-policy-goldenegresspolicy)
 
+### `ImageProviderPlugin`
+
+`ImageProviderPlugin` lets `atelet` prepare actor root filesystems through a node-local image provider plugin on `--image-provider-socket` instead of pulling every image into the local image cache. Enable it when worker nodes run an image provider plugin and you want `atelet` to fall back to the cache when the plugin is absent or declines an image. Enable `--preview=ImageProviderPlugin` on the server; no client opt-in is required. See [Image Provider Plugin](../guides/image-provider.md).
+
 ### `IngressCache`
 
 Caches `<atespace>/<actor>` to worker IP bindings in `atenet-router` (`--atenet-dataplane=envoy`) so bodiless HTTP requests—and requests with a body that opt in via `x-ate-no-router-replay: true`—bypass `ext_proc`, lowering ingress latency and reducing `ResumeActor` load on `ate-api-server`.
