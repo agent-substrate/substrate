@@ -1,0 +1,239 @@
+{{/*
+Copyright 2026 The Agent Substrate Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/}}
+
+{{- /*
+The bootstrap Job does the setup that the chart cannot render. It is a plain
+Job, not a Helm hook, so Argo CD, Flux and helm template run it the same way.
+Its name has a hash of its pod template and of the SandboxConfigs, so a change
+to them runs a new Job, and an unchanged Job does not run again.
+*/}}
+{{- $b := .Values.bootstrap }}
+{{- $podcertNamespace := include "substrate.podcertNamespace" . }}
+{{- $sandboxConfigs := include (print $.Template.BasePath "/sandboxconfigs.yaml") . }}
+{{- $doSandboxConfigs := and $b.applySandboxConfigs (ne (trim $sandboxConfigs) "") }}
+{{- $doKeyPools := $b.createKeyPools }}
+{{- $doPodcertCAs := and $b.createKeyPools .Values.podcertificateController.enabled }}
+{{- /* ateApi.authentication renders the ConfigMap, so the Job leaves it alone. */}}
+{{- $doAuthConfig := and $b.createAuthConfig .Values.ateApi.enabled (not (include "substrate.authenticationProviders" .)) }}
+{{- if or $doSandboxConfigs $doKeyPools $doAuthConfig }}
+{{- if not (has $b.sandboxConfigMode (list "createIfMissing" "apply")) }}
+{{- fail (printf "bootstrap.sandboxConfigMode must be createIfMissing or apply, got %q" $b.sandboxConfigMode) }}
+{{- end }}
+{{- if not (has $b.actorJWTAlgorithm (list "ES256" "RS256")) }}
+{{- fail (printf "bootstrap.actorJWTAlgorithm must be ES256 or RS256, got %q" $b.actorJWTAlgorithm) }}
+{{- end }}
+{{- $name := include "substrate.fullname" (list "ate-bootstrap" .) }}
+{{- $podTemplate := include "substrate.bootstrapPodTemplate" (dict
+  "ctx" .
+  "name" $name
+  "podcertNamespace" $podcertNamespace
+  "doSandboxConfigs" $doSandboxConfigs
+  "doKeyPools" $doKeyPools
+  "doPodcertCAs" $doPodcertCAs
+  "doAuthConfig" $doAuthConfig) }}
+{{- /* A Job name has at most 63 characters: 54, a dash and 8 of the hash. */}}
+{{- $jobName := printf "%s-%s" ($name | trunc 54 | trimSuffix "-") (print $podTemplate $sandboxConfigs | sha256sum | trunc 8) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+{{- if or $doKeyPools $doAuthConfig }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+rules:
+{{- if $doKeyPools }}
+# RBAC cannot limit create to resource names.
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["create"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames: ["actor-id-jwt-pool", "actor-id-ca-pool", "actor-id-ca-certs", "egress-mitm-ca-pool"]
+  verbs: ["get"]
+{{- end }}
+{{- if $doAuthConfig }}
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["create"]
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames: ["ate-api-authentication"]
+  verbs: ["get"]
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+- kind: ServiceAccount
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if $doPodcertCAs }}
+---
+# A name of its own, for when the podcertificate-controller namespace is the
+# release namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "substrate.fullname" (list "ate-bootstrap-podcert" .) }}
+  namespace: {{ $podcertNamespace }}
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["create"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames: ["service-dns-ca-pool", "pod-identity-ca-pool", "postgres-ca-pool"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "substrate.fullname" (list "ate-bootstrap-podcert" .) }}
+  namespace: {{ $podcertNamespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "substrate.fullname" (list "ate-bootstrap-podcert" .) }}
+subjects:
+- kind: ServiceAccount
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if or $doSandboxConfigs $doAuthConfig }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+rules:
+{{- if $doSandboxConfigs }}
+- apiGroups: ["apiextensions.k8s.io"]
+  resources: ["customresourcedefinitions"]
+  resourceNames: ["sandboxconfigs.ate.dev"]
+  verbs: ["get"]
+- apiGroups: ["ate.dev"]
+  resources: ["sandboxconfigs"]
+  verbs: {{ ternary (list "create" "patch") (list "create") (eq $b.sandboxConfigMode "apply") | toJson }}
+{{- end }}
+{{- if $doAuthConfig }}
+# The OpenID discovery document of the service account issuer.
+- nonResourceURLs: ["/.well-known/openid-configuration"]
+  verbs: ["get"]
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+- kind: ServiceAccount
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $jobName }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  template:
+    {{- $podTemplate | nindent 4 }}
+{{- end }}
+
+{{- define "substrate.bootstrapPodTemplate" -}}
+{{- $ctx := .ctx -}}
+{{- $b := $ctx.Values.bootstrap -}}
+metadata:
+  labels:
+    {{- include "substrate.podLabels" (list "ate-bootstrap" $ctx.Values.bootstrap.podLabels $ctx) | nindent 4 }}
+  {{- with include "substrate.podAnnotations" (list dict $ctx) }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
+spec:
+  serviceAccountName: {{ .name }}
+  restartPolicy: OnFailure
+  {{- with include "substrate.imagePullSecrets" $ctx }}{{- . | nindent 2 }}{{- end }}
+  {{- with $b.nodeSelector }}
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+  - name: bootstrap
+    image: {{ include "substrate.componentImage" (list "ate-bootstrap" $ctx) }}
+    imagePullPolicy: {{ include "substrate.imagePullPolicy" $ctx }}
+    args:
+    - --namespace={{ $ctx.Release.Namespace }}
+    {{- if .doPodcertCAs }}
+    - --create-podcert-cas
+    - --podcert-namespace={{ .podcertNamespace }}
+    {{- end }}
+    {{- if .doKeyPools }}
+    - --create-key-pools
+    - --actor-jwt-algorithm={{ $b.actorJWTAlgorithm }}
+    {{- end }}
+    {{- if .doAuthConfig }}
+    - --create-auth-config
+    - --api-audience={{ include "substrate.apiServiceHost" $ctx }}
+    {{- with $b.serviceAccountIssuer }}
+    - --service-account-issuer={{ . }}
+    {{- end }}
+    {{- end }}
+    {{- if .doSandboxConfigs }}
+    - --sandbox-configs-dir=/etc/sandboxconfigs
+    - --sandbox-config-mode={{ $b.sandboxConfigMode }}
+    {{- end }}
+    resources:
+      {{- toYaml $b.resources | nindent 6 }}
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop:
+        - ALL
+    {{- if .doSandboxConfigs }}
+    volumeMounts:
+    - name: sandboxconfigs
+      mountPath: /etc/sandboxconfigs
+      readOnly: true
+  volumes:
+  - name: sandboxconfigs
+    configMap:
+      name: {{ include "substrate.fullname" (list "default-sandboxconfigs" $ctx) }}
+    {{- end }}
+{{- end -}}

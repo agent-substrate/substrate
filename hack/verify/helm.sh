@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Lint the chart and examples/substrate-dev, and run their unit tests.
+set -o errexit -o nounset -o pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "${ROOT}"
+
+# ateApi.snapshotLocation and, on GCS, objectStorePlugin.transferServiceAccount
+# are required. Lint with each data plane.
+required=(--set ateApi.snapshotLocation=gs://ate-snapshots/ --set objectStorePlugin.transferServiceAccount=snapshot-transfer@example.iam.gserviceaccount.com)
+hack/run-tool.sh helm lint "${required[@]}" charts/substrate
+hack/run-tool.sh helm lint "${required[@]}" --set atenetDataPlane=agentgateway charts/substrate
+hack/run-tool.sh helm dependency build examples/substrate-dev
+hack/run-tool.sh helm lint examples/substrate-dev
+hack/run-tool.sh helm-unittest charts/substrate examples/substrate-dev

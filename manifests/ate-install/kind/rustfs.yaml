@@ -96,6 +96,10 @@ kind: Job
 metadata:
   name: rustfs-bucket-init
   namespace: ate-system
+  # ate-setup and .github/scripts/stage-gvisor-assets-kind.sh find the Job by
+  # this label, because the substrate-dev chart adds a hash to its name.
+  labels:
+    app: rustfs-bucket-init
 spec:
   backoffLimit: 10
   template:

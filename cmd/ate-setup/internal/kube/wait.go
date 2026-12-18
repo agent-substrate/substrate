@@ -187,7 +187,7 @@ func (c *Client) WaitNamespaceActive(ctx context.Context, name string, timeout t
 
 // WaitJobComplete blocks until the named Job reports Complete=True, replacing
 // `kubectl wait --for=condition=complete job/<name>`. It fails immediately if
-// the Job reports Failed=True.
+// the Job does not exist or reports Failed=True.
 func (c *Client) WaitJobComplete(ctx context.Context, namespace, name string, timeout time.Duration) error {
 	defer log.Elapsed(time.Now(), fmt.Sprintf("wait for job/%s", name))
 	err := poll(ctx, timeout, func(ctx context.Context) (bool, error) {
@@ -195,27 +195,68 @@ func (c *Client) WaitJobComplete(ctx context.Context, namespace, name string, ti
 		if err != nil {
 			return false, err
 		}
-		for _, cond := range job.Status.Conditions {
-			if cond.Type == batchv1.JobComplete && cond.Status == corev1.ConditionTrue {
-				return true, nil
-			}
-			if cond.Type == batchv1.JobFailed && cond.Status == corev1.ConditionTrue {
-				detail := cond.Message
-				if detail == "" {
-					detail = cond.Reason
-				}
-				if detail != "" {
-					return false, fmt.Errorf("job failed: %s", detail)
-				}
-				return false, errors.New("job failed")
-			}
-		}
-		return false, nil
+		return jobComplete(job)
 	})
 	if err != nil {
 		return fmt.Errorf("waiting for job %s/%s to complete: %w", namespace, name, err)
 	}
 	return nil
+}
+
+// WaitJobsComplete blocks until every Job that matches selector reports
+// Complete=True, replacing `kubectl wait --for=condition=complete job -l
+// <selector>`. A selector, not a name, finds a Job whose name carries a hash of
+// its spec. It fails immediately if no Job matches or one reports Failed=True.
+// A Job being deleted, such as the one a Helm upgrade replaces, is skipped.
+func (c *Client) WaitJobsComplete(ctx context.Context, namespace, selector string, timeout time.Duration) error {
+	defer log.Elapsed(time.Now(), fmt.Sprintf("wait for jobs -l %s", selector))
+	err := poll(ctx, timeout, func(ctx context.Context) (bool, error) {
+		jobs, err := c.Typed.BatchV1().Jobs(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+		if err != nil {
+			return false, err
+		}
+		found, done := false, true
+		for _, job := range jobs.Items {
+			if job.DeletionTimestamp != nil {
+				continue
+			}
+			found = true
+			complete, err := jobComplete(&job)
+			if err != nil {
+				return false, fmt.Errorf("job %s: %w", job.Name, err)
+			}
+			done = done && complete
+		}
+		if !found {
+			return false, apierrors.NewNotFound(schema.GroupResource{Group: "batch", Resource: "jobs"}, selector)
+		}
+		return done, nil
+	})
+	if err != nil {
+		return fmt.Errorf("waiting for jobs %s -l %s to complete: %w", namespace, selector, err)
+	}
+	return nil
+}
+
+// jobComplete reports whether job has Complete=True, and an error if it has
+// Failed=True.
+func jobComplete(job *batchv1.Job) (bool, error) {
+	for _, cond := range job.Status.Conditions {
+		if cond.Type == batchv1.JobComplete && cond.Status == corev1.ConditionTrue {
+			return true, nil
+		}
+		if cond.Type == batchv1.JobFailed && cond.Status == corev1.ConditionTrue {
+			detail := cond.Message
+			if detail == "" {
+				detail = cond.Reason
+			}
+			if detail != "" {
+				return false, fmt.Errorf("job failed: %s", detail)
+			}
+			return false, errors.New("job failed")
+		}
+	}
+	return false, nil
 }
 
 // WaitCondition blocks until a custom resource reports the named status

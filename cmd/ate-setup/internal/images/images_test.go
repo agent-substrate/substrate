@@ -103,7 +103,12 @@ func TestComponentsCoverTheManifests(t *testing.T) {
 	}
 	slices.Sort(found)
 
-	want := slices.Clone(images.Components)
+	var want []string
+	for _, pkg := range images.Components {
+		if !slices.Contains(images.ChartOnly, pkg) {
+			want = append(want, pkg)
+		}
+	}
 	slices.Sort(want)
 
 	if !slices.Equal(found, want) {

@@ -1,0 +1,193 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+suite: Egress gateway token exchange trust
+templates:
+- atenet-egress-agw.yaml
+release:
+  name: rel
+  namespace: ate-system
+tests:
+- it: adds the default token exchange ClusterTrustBundle to the system roots
+  set:
+    atenetDataPlane: agentgateway
+  asserts:
+  - documentSelector:
+      path: kind
+      value: Deployment
+    contains:
+      path: spec.template.spec.volumes
+      content:
+        name: token-exchange-ca
+        projected:
+          sources:
+          - clusterTrustBundle:
+              name: atenet-token-exchange-ca
+              optional: true
+              path: ca.crt
+  - documentSelector:
+      path: kind
+      value: Deployment
+    contains:
+      path: spec.template.spec.containers[0].volumeMounts
+      content:
+        name: token-exchange-ca
+        mountPath: /run/token-exchange-ca
+        readOnly: true
+  - documentSelector:
+      path: kind
+      value: Deployment
+    contains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: SSL_CERT_DIR
+        value: /run/token-exchange-ca
+  # Without the file, the directory would replace the image's roots.
+  - documentSelector:
+      path: kind
+      value: Deployment
+    contains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: SSL_CERT_FILE
+        value: /etc/ssl/certs/ca-certificates.crt
+
+- it: mounts the ClusterTrustBundle the value names
+  set:
+    atenetDataPlane: agentgateway
+    atenetEgress.tokenExchangeCABundle.clusterTrustBundle: corp-sts-ca
+  asserts:
+  - documentSelector:
+      path: kind
+      value: Deployment
+    contains:
+      path: spec.template.spec.volumes
+      content:
+        name: token-exchange-ca
+        projected:
+          sources:
+          - clusterTrustBundle:
+              name: corp-sts-ca
+              optional: true
+              path: ca.crt
+
+- it: leaves the system roots alone when both names are empty
+  set:
+    atenetDataPlane: agentgateway
+    atenetEgress.tokenExchangeCABundle.clusterTrustBundle: ""
+  asserts:
+  - documentSelector:
+      path: kind
+      value: Deployment
+    notContains:
+      path: spec.template.spec.volumes
+      content:
+        name: token-exchange-ca
+      any: true
+  - documentSelector:
+      path: kind
+      value: Deployment
+    notContains:
+      path: spec.template.spec.containers[0].volumeMounts
+      content:
+        name: token-exchange-ca
+      any: true
+  - documentSelector:
+      path: kind
+      value: Deployment
+    notContains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: SSL_CERT_DIR
+      any: true
+  - documentSelector:
+      path: kind
+      value: Deployment
+    notContains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: SSL_CERT_FILE
+      any: true
+
+- it: adds the ConfigMap key next to the ClusterTrustBundle
+  set:
+    atenetDataPlane: agentgateway
+    atenetEgress.tokenExchangeCABundle.configMap: sts-ca
+    atenetEgress.tokenExchangeCABundle.key: root.pem
+  asserts:
+  - documentSelector:
+      path: kind
+      value: Deployment
+    contains:
+      path: spec.template.spec.volumes
+      content:
+        name: token-exchange-ca
+        projected:
+          sources:
+          - clusterTrustBundle:
+              name: atenet-token-exchange-ca
+              optional: true
+              path: ca.crt
+          - configMap:
+              name: sts-ca
+              items:
+              - key: root.pem
+                path: configmap-ca.crt
+
+- it: trusts the ConfigMap alone when the ClusterTrustBundle name is empty
+  set:
+    atenetDataPlane: agentgateway
+    atenetEgress.tokenExchangeCABundle.clusterTrustBundle: ""
+    atenetEgress.tokenExchangeCABundle.configMap: sts-ca
+  asserts:
+  - documentSelector:
+      path: kind
+      value: Deployment
+    contains:
+      path: spec.template.spec.volumes
+      content:
+        name: token-exchange-ca
+        projected:
+          sources:
+          - configMap:
+              name: sts-ca
+              items:
+              - key: ca.crt
+                path: configmap-ca.crt
+  - documentSelector:
+      path: kind
+      value: Deployment
+    contains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: SSL_CERT_DIR
+        value: /run/token-exchange-ca
+  - documentSelector:
+      path: kind
+      value: Deployment
+    contains:
+      path: spec.template.spec.containers[0].volumeMounts
+      content:
+        name: token-exchange-ca
+        mountPath: /run/token-exchange-ca
+        readOnly: true
+
+- it: fails when the ConfigMap has no key
+  set:
+    atenetDataPlane: agentgateway
+    atenetEgress.tokenExchangeCABundle.configMap: sts-ca
+    atenetEgress.tokenExchangeCABundle.key: ""
+  asserts:
+  - failedTemplate:
+      errorMessage: atenetEgress.tokenExchangeCABundle.key is required

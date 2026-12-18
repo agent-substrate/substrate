@@ -1,0 +1,177 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+suite: Certificate controller
+templates:
+- pod-certificate-controller.yaml
+release:
+  name: certificates
+  namespace: certificate-system
+tests:
+- it: keeps the manifest names in the companion namespace under another release name
+  documentSelector:
+    path: kind
+    value: ClusterRoleBinding
+  asserts:
+  - equal:
+      path: subjects
+      value:
+      - kind: ServiceAccount
+        namespace: podcertificate-controller-system
+        name: podcertificate-controller
+- it: puts every namespaced object in the companion namespace that the value names
+  set:
+    podcertificateController.namespace: signers
+  asserts:
+  - equal:
+      path: metadata.namespace
+      value: signers
+    documentIndex: 0
+  - equal:
+      path: metadata.namespace
+      value: signers
+    documentIndex: 3
+  - equal:
+      path: metadata.namespace
+      value: signers
+    documentIndex: 4
+  - equal:
+      path: metadata.namespace
+      value: signers
+    documentIndex: 5
+  - equal:
+      path: subjects[0].namespace
+      value: signers
+    documentIndex: 2
+- it: renders nothing when disabled
+  set:
+    podcertificateController.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 0
+- it: authorizes the API server service account of the release for PostgreSQL logins by default
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --postgres-client-namespace=certificate-system
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --postgres-client-service-account=certificates-ate-api-server
+  - notMatchRegex:
+      path: spec.template.spec.containers[0].args[*]
+      pattern: ^--postgres-client=
+- it: authorizes the configured PostgreSQL clients
+  set:
+    podcertificateController.postgresClientNamespace: application-system
+    podcertificateController.postgresClientServiceAccount: application-api
+    podcertificateController.postgresClients:
+    - jobs/migrator=app_owner
+    - jobs/reader=app_reader
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --postgres-client-namespace=application-system
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --postgres-client-service-account=application-api
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --postgres-client=jobs/migrator=app_owner
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --postgres-client=jobs/reader=app_reader
+- it: pulls the controller image from the global registry
+  set:
+    global.imageRegistry: mirror.example
+    image.tag: test
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - equal:
+      path: spec.template.spec.containers[0].image
+      value: mirror.example/agent-substrate/substrate/podcertcontroller:test
+- it: rejects a registry that carries a path
+  set:
+    image.registry: ghcr.io/agent-substrate
+  asserts:
+  - failedTemplate:
+      errorMessage: 'image.registry ("ghcr.io/agent-substrate") carries a path. It is now the registry host only: keep the path in image.repository, e.g. registry: ghcr.io, repository: agent-substrate/substrate.'
+- it: loads the CA pools only from Secrets
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - lengthEqual:
+      path: spec.template.spec.volumes[0].projected.sources
+      count: 3
+  - exists:
+      path: spec.template.spec.volumes[0].projected.sources[0].secret
+  - exists:
+      path: spec.template.spec.volumes[0].projected.sources[1].secret
+  - exists:
+      path: spec.template.spec.volumes[0].projected.sources[2].secret
+- it: sizes the controller from resources
+  set:
+    podcertificateController.resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - equal:
+      path: spec.template.spec.containers[0].resources
+      value:
+        requests:
+          cpu: 100m
+          memory: 128Mi
+        limits:
+          cpu: "1"
+          memory: 512Mi
+- it: adds the configured labels and annotations to the ServiceAccount
+  set:
+    podcertificateController.serviceAccount.labels:
+      team: platform
+    podcertificateController.serviceAccount.annotations:
+      example.com/role: signer
+  documentSelector:
+    path: kind
+    value: ServiceAccount
+  asserts:
+  - equal:
+      path: metadata.labels
+      value:
+        app: podcertificate-controller
+        team: platform
+  - equal:
+      path: metadata.annotations
+      value:
+        example.com/role: signer
+- it: keeps the app label of the ServiceAccount
+  set:
+    podcertificateController.serviceAccount.labels:
+      app: other
+  asserts:
+  - failedTemplate:
+      errorMessage: "podcertificateController.serviceAccount.labels must not set app: the chart sets it"
