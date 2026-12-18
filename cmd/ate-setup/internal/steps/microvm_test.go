@@ -36,7 +36,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 
 	atev1 "go.ate.dev/substrate/api/infra/k8s/ate/v1"
@@ -708,19 +710,57 @@ func TestStageMicroVMAssetsToRustfs(t *testing.T) {
 		}
 	}
 
+	completeJob := func(name string, labels map[string]string) *batchv1.Job {
+		return &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ate-system", Labels: labels},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{{
+					Type:   batchv1.JobComplete,
+					Status: corev1.ConditionTrue,
+				}},
+			},
+		}
+	}
+
 	tests := []struct {
-		name      string
-		jobName   string
-		jobLabels map[string]string
+		name            string
+		jobs            []*batchv1.Job
+		wantErrContains []string
+		wantNotFound    bool
 	}{
 		{
-			name:      "labeled job",
-			jobName:   "rustfs-bucket-init-1a2b3c4d",
-			jobLabels: map[string]string{"app": "rustfs-bucket-init"},
+			name: "labeled job",
+			jobs: []*batchv1.Job{completeJob("rustfs-bucket-init-1a2b3c4d", map[string]string{"app": "rustfs-bucket-init"})},
 		},
 		{
-			name:    "unlabeled pre-1.2 job",
-			jobName: "rustfs-bucket-init",
+			name: "unlabeled pre-1.2 job",
+			jobs: []*batchv1.Job{completeJob("rustfs-bucket-init", nil)},
+		},
+		{
+			name: "failed labeled job does not fall back",
+			jobs: []*batchv1.Job{
+				{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "rustfs-bucket-init-1a2b3c4d",
+						Namespace: "ate-system",
+						Labels:    map[string]string{"app": "rustfs-bucket-init"},
+					},
+					Status: batchv1.JobStatus{
+						Conditions: []batchv1.JobCondition{{
+							Type:    batchv1.JobFailed,
+							Status:  corev1.ConditionTrue,
+							Message: "BackoffLimitExceeded",
+						}},
+					},
+				},
+				completeJob("rustfs-bucket-init", nil),
+			},
+			wantErrContains: []string{"BackoffLimitExceeded"},
+		},
+		{
+			name:            "missing job preserves selector in NotFound error",
+			wantErrContains: []string{"app=rustfs-bucket-init", "rustfs-bucket-init"},
+			wantNotFound:    true,
 		},
 	}
 
@@ -730,7 +770,7 @@ func TestStageMicroVMAssetsToRustfs(t *testing.T) {
 				t.Fatal(err)
 			}
 			replicas := int32(1)
-			cs := fake.NewClientset(
+			objects := []k8sruntime.Object{
 				&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "kind-worker"}},
 				&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "kind-worker2"}},
 				&appsv1.Deployment{
@@ -742,15 +782,6 @@ func TestStageMicroVMAssetsToRustfs(t *testing.T) {
 						UpdatedReplicas:    1,
 						ReadyReplicas:      1,
 						AvailableReplicas:  1,
-					},
-				},
-				&batchv1.Job{
-					ObjectMeta: metav1.ObjectMeta{Name: testCase.jobName, Namespace: "ate-system", Labels: testCase.jobLabels},
-					Status: batchv1.JobStatus{
-						Conditions: []batchv1.JobCondition{{
-							Type:   batchv1.JobComplete,
-							Status: corev1.ConditionTrue,
-						}},
 					},
 				},
 				&corev1.Pod{
@@ -774,13 +805,32 @@ func TestStageMicroVMAssetsToRustfs(t *testing.T) {
 					ObjectMeta: metav1.ObjectMeta{Name: "rustfs", Namespace: "ate-system"},
 					Spec:       corev1.ServiceSpec{ClusterIP: "fd00:10:96::1234"},
 				},
-			)
+			}
+			for _, job := range testCase.jobs {
+				objects = append(objects, job)
+			}
+			cs := fake.NewClientset(objects...)
 
 			env := &Env{
 				Cfg:  &config.Config{Root: root, Kind: true},
 				Kube: kube.NewFromClients(nil, cs, nil, cs.Discovery()),
 			}
-			if err := env.stageMicroVMAssetsToRustfs(t.Context(), defaultKindMicroVMBucket, digests); err != nil {
+			err := env.stageMicroVMAssetsToRustfs(t.Context(), defaultKindMicroVMBucket, digests)
+			if len(testCase.wantErrContains) > 0 {
+				if err == nil {
+					t.Fatalf("stageMicroVMAssetsToRustfs() = nil, want error containing %v", testCase.wantErrContains)
+				}
+				if got := apierrors.IsNotFound(err); got != testCase.wantNotFound {
+					t.Errorf("apierrors.IsNotFound(%v) = %v, want %v", err, got, testCase.wantNotFound)
+				}
+				for _, want := range testCase.wantErrContains {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("stageMicroVMAssetsToRustfs() error = %q, want substring %q", err.Error(), want)
+					}
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("stageMicroVMAssetsToRustfs() = %v", err)
 			}
 

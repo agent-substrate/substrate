@@ -667,8 +667,11 @@ func (e *Env) stageMicroVMAssetsToRustfs(ctx context.Context, bucket string, dig
 			return err
 		}
 		// Clusters installed before v1.2 have an unlabeled rustfs-bucket-init Job.
-		if err := e.Kube.WaitJobComplete(ctx, ns, "rustfs-bucket-init", timeout); err != nil {
-			return err
+		if fallbackErr := e.Kube.WaitJobComplete(ctx, ns, "rustfs-bucket-init", timeout); fallbackErr != nil {
+			if apierrors.IsNotFound(fallbackErr) {
+				return fmt.Errorf("%w; %w", err, fallbackErr)
+			}
+			return fallbackErr
 		}
 	}
 
