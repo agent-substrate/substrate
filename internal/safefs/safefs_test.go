@@ -178,6 +178,50 @@ func TestOpenDir(t *testing.T) {
 	}
 }
 
+// TestReplacedErr checks the error for an entry swapped after its Lstat.
+// os.Root reports a symlink that escapes the root or loops with errors of its
+// own, which must be refused, and a removed entry stays fs.ErrNotExist.
+func TestReplacedErr(t *testing.T) {
+	dir := t.TempDir()
+	for link, target := range map[string]string{
+		"escape": t.TempDir(),
+		"loop":   "loop",
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	for _, tc := range []struct {
+		name        string
+		wantRefused bool
+	}{
+		{name: "escape", wantRefused: true},
+		{name: "loop", wantRefused: true},
+		{name: "missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, openErr := root.OpenRoot(tc.name + "/.")
+			if openErr == nil {
+				got.Close()
+				t.Fatalf("OpenRoot(%s/.) succeeded, want an error", tc.name)
+			}
+			err := replacedErr(tc.name, openErr)
+			if errors.Is(err, ErrRefused) != tc.wantRefused {
+				t.Errorf("replacedErr(%s) = %v, want ErrRefused %t", tc.name, err, tc.wantRefused)
+			}
+			if !tc.wantRefused && !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("replacedErr(%s) = %v, want fs.ErrNotExist", tc.name, err)
+			}
+		})
+	}
+}
+
 func TestOpenPath(t *testing.T) {
 	dir := t.TempDir()
 	outside := t.TempDir()

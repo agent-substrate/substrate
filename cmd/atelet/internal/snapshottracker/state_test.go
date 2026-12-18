@@ -222,7 +222,7 @@ func TestSnapshotStateFilesDoNotFollowSymlinks(t *testing.T) {
 		run    func(t *testing.T)
 	}{
 		{
-			name:   "migrate reads a symlinked state file",
+			name:   "migrate removes a symlinked state file",
 			link:   func() string { return ateletpath.NextSnapshotStateFile(trackedActorUID) },
 			linkTo: "file",
 			run: func(t *testing.T) {
@@ -234,7 +234,7 @@ func TestSnapshotStateFilesDoNotFollowSymlinks(t *testing.T) {
 			},
 		},
 		{
-			name:   "migrate writes through a symlinked actor dir",
+			name:   "migrate skips an actor with a symlinked dir",
 			link:   func() string { return ateletpath.ActorPath(trackedActorUID) },
 			linkTo: "dir",
 			run: func(t *testing.T) {
@@ -243,10 +243,13 @@ func TestSnapshotStateFilesDoNotFollowSymlinks(t *testing.T) {
 				if err := MigrateSnapshotStateFiles(); err != nil {
 					t.Errorf("MigrateSnapshotStateFiles = %v, want nil", err)
 				}
+				if _, err := os.Lstat(ateletpath.NextSnapshotStateFile(trackedActorUID)); err != nil {
+					t.Errorf("state file to move after MigrateSnapshotStateFiles: Lstat = %v, want it kept for the skipped actor", err)
+				}
 			},
 		},
 		{
-			name:   "migrate lists a symlinked snapshots dir",
+			name:   "migrate removes a symlinked snapshots dir",
 			link:   func() string { return nodepath.SnapshotsDir },
 			linkTo: "dir",
 			run: func(t *testing.T) {
@@ -259,7 +262,7 @@ func TestSnapshotStateFilesDoNotFollowSymlinks(t *testing.T) {
 			},
 		},
 		{
-			name:   "read follows a symlinked state file",
+			name:   "read refuses a symlinked state file",
 			link:   func() string { return ateletpath.ActorSnapshotStateFile(trackedActorUID) },
 			linkTo: "file",
 			run: func(t *testing.T) {
@@ -269,7 +272,7 @@ func TestSnapshotStateFilesDoNotFollowSymlinks(t *testing.T) {
 			},
 		},
 		{
-			name:   "save writes through a symlinked actor dir",
+			name:   "save refuses a symlinked actor dir",
 			link:   func() string { return ateletpath.ActorPath(trackedActorUID) },
 			linkTo: "dir",
 			run: func(t *testing.T) {

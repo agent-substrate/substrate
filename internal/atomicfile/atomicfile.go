@@ -19,7 +19,8 @@ import (
 	"crypto/rand"
 	"fmt"
 	"os"
-	"path/filepath"
+
+	"go.ate.dev/substrate/internal/safefs"
 )
 
 // Write writes data to name, one path element, under root by writing a temp
@@ -41,7 +42,7 @@ func WriteSync(root *os.Root, name string, data []byte, perm os.FileMode) error 
 }
 
 func write(root *os.Root, name string, data []byte, perm os.FileMode, sync bool) error {
-	if name != filepath.Base(name) || !filepath.IsLocal(name) || name == "." {
+	if !safefs.IsPathElement(name) {
 		return fmt.Errorf("%q is not one path element", name)
 	}
 	tmp := "." + name + ".tmp-" + rand.Text()

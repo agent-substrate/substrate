@@ -68,7 +68,7 @@ func RemovePath(dir string) error {
 func openPath(dir string, elems []string, create bool, perm os.FileMode) (*os.Root, error) {
 	dir = filepath.Clean(dir)
 	for _, elem := range elems {
-		if elem == "" || elem == "." || elem == ".." || elem != filepath.Base(elem) || !filepath.IsLocal(elem) || strings.ContainsRune(elem, filepath.Separator) {
+		if !IsPathElement(elem) {
 			return nil, fmt.Errorf("%q is not one local path element", elem)
 		}
 	}
@@ -112,6 +112,12 @@ func openDir(root *os.Root, name string, create bool, perm os.FileMode) (*os.Roo
 	return dir, nil
 }
 
+// IsPathElement reports whether name is one path element: not empty, ".",
+// or "..", and without a separator.
+func IsPathElement(name string) bool {
+	return name != "." && name == filepath.Base(name) && filepath.IsLocal(name)
+}
+
 // checkName fails unless name is a local path without a .. element or a
 // trailing separator, so splitting it into elements cannot skip one.
 func checkName(name string) error {
@@ -136,10 +142,7 @@ func openChildDir(root *os.Root, name string) (*os.Root, error) {
 	// stays in root, so check that name was not replaced since the Lstat.
 	dir, err := root.OpenRoot(name + "/.")
 	if err != nil {
-		if errors.Is(err, unix.ENOTDIR) {
-			return nil, fmt.Errorf("%w: %s was replaced while it was opened: %w", ErrRefused, name, err)
-		}
-		return nil, err
+		return nil, replacedErr(name, err)
 	}
 	fi, err := dir.Stat(".")
 	if err != nil {
@@ -151,6 +154,17 @@ func openChildDir(root *os.Root, name string) (*os.Root, error) {
 		return nil, fmt.Errorf("%w: %s was replaced while it was opened", ErrRefused, name)
 	}
 	return dir, nil
+}
+
+// replacedErr returns the error for opening name after its Lstat showed the
+// expected type. ENOENT means name was removed since. Any other error means it
+// was replaced, for example with a symlink that escapes root or loops, which
+// os.Root reports with errors of its own.
+func replacedErr(name string, err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return fmt.Errorf("%w: %s was replaced while it was opened: %w", ErrRefused, name, err)
 }
 
 // ReadRegularFile reads name under root if it is a regular file of at most
@@ -181,7 +195,7 @@ func ReadRegularFile(root *os.Root, name string, maxBytes int64) ([]byte, error)
 	// reused inode.
 	f, err := root.OpenFile(name, os.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, err
+		return nil, replacedErr(name, err)
 	}
 	defer f.Close()
 	fi, err := f.Stat()
