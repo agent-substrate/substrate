@@ -7914,8 +7914,15 @@ type MintActorJwtRequest struct {
 	// +k8s:customValidation # exact digest length
 	// +k8s:ifDisabled(EgressClientCertificates)=+k8s:forbidden
 	ClientCertificateSha256 []byte `protobuf:"bytes,4,opt,name=client_certificate_sha256,json=clientCertificateSha256,proto3" json:"client_certificate_sha256,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// UID of the actor for this mint request. When set, the request fails with
+	// `ABORTED` if this does not match the current Actor referenced by `actor`
+	// due to Actor name recycling.
+	//
+	// +k8s:optional
+	// +k8s:format=k8s-uuid
+	ActorUid      string `protobuf:"bytes,5,opt,name=actor_uid,json=actorUid,proto3" json:"actor_uid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *MintActorJwtRequest) Reset() {
@@ -7974,6 +7981,13 @@ func (x *MintActorJwtRequest) GetClientCertificateSha256() []byte {
 		return x.ClientCertificateSha256
 	}
 	return nil
+}
+
+func (x *MintActorJwtRequest) GetActorUid() string {
+	if x != nil {
+		return x.ActorUid
+	}
+	return ""
 }
 
 // Response message for MintActorJwt.
@@ -13612,14 +13626,15 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12<\n" +
 	"\aoptions\x18\x03 \x01(\v2\".substrate.ateapi.v1.DeleteOptionsR\aoptions\"A\n" +
 	"\rGetTagRequest\x120\n" +
-	"\x03tag\x18\x01 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\x03tag\"\xf6\x01\n" +
+	"\x03tag\x18\x01 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\x03tag\"\x93\x02\n" +
 	"\x13MintActorJwtRequest\x124\n" +
 	"\x05actor\x18\x01 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\x05actor\x12\x1c\n" +
 	"\taudiences\x18\x02 \x03(\tR\taudiences\x12-\n" +
 	"\x12expiration_seconds\x18\x03 \x01(\x03R\x11expirationSeconds\x12\\\n" +
 	"\x19client_certificate_sha256\x18\x04 \x01(\fB \x82\xb5\x18\x1c\n" +
 	"\x1a\n" +
-	"\x18EgressClientCertificatesR\x17clientCertificateSha256\"u\n" +
+	"\x18EgressClientCertificatesR\x17clientCertificateSha256\x12\x1b\n" +
+	"\tactor_uid\x18\x05 \x01(\tR\bactorUid\"u\n" +
 	"\x14MintActorJwtResponse\x12 \n" +
 	"\tactor_jwt\x18\x01 \x01(\tB\x03\x80\x01\x01R\bactorJwt\x12;\n" +
 	"\vexpire_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\n" +

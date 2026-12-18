@@ -3542,7 +3542,9 @@ func TestListActors_AllAtespaces(t *testing.T) {
 // Mints a JWT, as the egress gateway, for an existing actor. The request
 // succeeds (OK) with a JWT whose header names type JWT, and whose claims name
 // ate-api's issuer, the requested audience, and the actor by name and UID. The
-// JWT expires at the response's expire_time, after the requested lifetime.
+// JWT expires at the response's expire_time, after the requested lifetime. A
+// matching actor_uid succeeds (OK), and a mismatched actor_uid fails with
+// ABORTED.
 func TestMintActorJwt(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t)
@@ -3598,6 +3600,15 @@ func TestMintActorJwt(t *testing.T) {
 	}
 	if claims.Confirmation != nil {
 		t.Fatal("JWT without a certificate digest contains cnf")
+	}
+
+	req.ActorUid = actor.GetMetadata().GetUid()
+	if _, err := h.EgressGateway().MintActorJwt(t.Context(), req); err != nil {
+		t.Fatalf("MintActorJwt with matching actor_uid: %v", err)
+	}
+	req.ActorUid = "4c73e15c-e122-455f-8138-397f83668bd6"
+	if _, err := h.EgressGateway().MintActorJwt(t.Context(), req); status.Code(err) != codes.Aborted {
+		t.Fatalf("MintActorJwt with mismatched actor_uid = %v, want Aborted", err)
 	}
 }
 
