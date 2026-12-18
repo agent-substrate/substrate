@@ -33,6 +33,8 @@ type fakeMounter struct {
 	overlays   int
 	bindErr    error
 	unmountErr error
+	// unmountErrAt, if set, is the only target Unmount fails on.
+	unmountErrAt string
 	// unmountHook, if set, runs at the start of each Unmount, without mu.
 	unmountHook func(target string)
 }
@@ -71,7 +73,7 @@ func (m *fakeMounter) Unmount(target string) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.unmountErr != nil {
+	if m.unmountErr != nil && (m.unmountErrAt == "" || m.unmountErrAt == target) {
 		return m.unmountErr
 	}
 	delete(m.mounts, target)

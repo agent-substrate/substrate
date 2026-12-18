@@ -19,11 +19,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode"
 
 	"go.ate.dev/substrate/internal/imageprovider/client"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -47,7 +50,30 @@ const (
 	// DefaultCredentialGracePeriod is how long the driver keeps credentials
 	// that no holder uses.
 	DefaultCredentialGracePeriod = 5 * time.Minute
+
+	// DefaultDeclineTTL is how long the driver remembers that the provider
+	// declined an image.
+	DefaultDeclineTTL = 10 * time.Minute
+
+	// DefaultProbeTimeout bounds one health check of the provider, so a hung
+	// provider makes callers fall back quickly.
+	DefaultProbeTimeout = 500 * time.Millisecond
+
+	// DefaultStartupTimeout is how long the plugin waits at startup for the
+	// provider to pass its health check.
+	DefaultStartupTimeout = 2 * time.Minute
+
+	// DefaultDrainTimeout is how long Drain waits for the holders to be
+	// released.
+	DefaultDrainTimeout = 30 * time.Minute
 )
+
+// startupPollInterval is the time between health checks at startup.
+const startupPollInterval = 200 * time.Millisecond
+
+// persistLockStripes is the number of striped mutexes serializing workDir disk
+// operations per image key.
+const persistLockStripes = 256
 
 // ErrCredentialsNotSupported reports that the provider cannot use the
 // holder's credentials, for example an unsupported credential format. It wraps
@@ -61,7 +87,7 @@ type MountEnv struct {
 	CanonicalRef string
 	ImageDigest  string
 	// ImageWorkDir is the image's private work dir. The driver keeps
-	// rootfs in it.
+	// image.json, holders.json and rootfs in it.
 	ImageWorkDir string
 	// AuthConfig is the credentials of the holder's auth key, or nil when
 	// the holder reads the image anonymously.
@@ -113,6 +139,14 @@ type Option func(*Driver)
 // read it.
 func WithWorkDir(dir string) Option {
 	return func(d *Driver) { d.workDir = dir }
+}
+
+// WithWorkDirGeneration sets a generation that the driver records next to
+// the layout version of the work dir. When it changes, the driver removes
+// the image work dirs and their mounts at startup, as for a new layout.
+// Empty records only the layout version. It must not contain white space.
+func WithWorkDirGeneration(gen string) Option {
+	return func(d *Driver) { d.workDirGeneration = gen }
 }
 
 // WithListableTimeout sets how long PrepareImage waits for a layer view to
@@ -180,6 +214,38 @@ func WithCloseHook(fn CloseHookFunc) Option {
 	}
 }
 
+// ProbeHookFunc is a health check for the provider, for example of a backing
+// snapshotter or local P2P proxy.
+type ProbeHookFunc func(ctx context.Context) error
+
+// WithProbeHook adds a health check for the provider. Multiple calls append
+// hooks in registration order; when none are set, probes succeed immediately.
+func WithProbeHook(fn ProbeHookFunc) Option {
+	return func(d *Driver) {
+		if fn != nil {
+			d.probeHooks = append(d.probeHooks, fn)
+		}
+	}
+}
+
+// WithDeclineTTL sets how long the driver remembers that the provider
+// declined an image. Zero turns this off.
+func WithDeclineTTL(ttl time.Duration) Option {
+	return func(d *Driver) { d.declineTTL = ttl }
+}
+
+// WithStartupTimeout sets how long the plugin waits at startup for the
+// provider to pass its health check. Zero skips the wait.
+func WithStartupTimeout(timeout time.Duration) Option {
+	return func(d *Driver) { d.startupTimeout = timeout }
+}
+
+// WithDrainTimeout sets how long Drain waits for the holders to be
+// released.
+func WithDrainTimeout(timeout time.Duration) Option {
+	return func(d *Driver) { d.drainTimeout = timeout }
+}
+
 // mountedImage is an image the driver mounted, keyed by canonical reference
 // (<repo>@<digest>). Every holder on the same repository and digest shares it.
 type mountedImage struct {
@@ -194,10 +260,21 @@ type mountedImage struct {
 	// rootfs is the image's root filesystem: its only layer, or an overlay
 	// of its layers in the work dir.
 	rootfs string
+	// remount is set on an image with an overlay that the driver restored
+	// after a restart, until the overlay is mounted again.
+	remount bool
 	// bindRoots are the mount roots that rootfs is bind-mounted under.
 	bindRoots map[string]bool
-	idleTimer *time.Timer
-	evicted   bool
+	// staleRoots are the bindRoots that a restored image's image.json
+	// listed. The driver bind-mounts the image again on the first
+	// PrepareImage under each, since the bind mount may be gone.
+	staleRoots map[string]bool
+	// unknownRoots are the mount roots of a restored image whose holders the
+	// driver could not read. It keeps the image, bound under them, until a
+	// ReconcileImages under each. image.json records them.
+	unknownRoots map[string]bool
+	idleTimer    *time.Timer
+	evicted      bool
 }
 
 // holderKey names a holder. Each client has its own mount root, which scopes
@@ -239,9 +316,10 @@ type imageOp struct {
 	err  error
 	// mountRoot, authKey, and authGen name the credentials a preparation used.
 	// A caller with other credentials retries a failed preparation.
-	mountRoot string
-	authKey   string
-	authGen   int64
+	mountRoot   string
+	authKey     string
+	authGen     int64
+	repreparing bool
 }
 
 // Driver implements the image holder lifecycle on top of a provider's
@@ -259,6 +337,7 @@ type Driver struct {
 	mounter     Mounter
 	// stat stats the layers' mount dirs. Tests replace it with withStat.
 	stat            func(name string) (os.FileInfo, error)
+	mountInfoFile   string
 	listableTimeout time.Duration
 	idleTTL         time.Duration
 	credentialGrace time.Duration
@@ -266,9 +345,21 @@ type Driver struct {
 	layerMounter    LayerMounterFunc
 	cleanupHook     CleanupHookFunc
 	closeHooks      []CloseHookFunc
+	probeHooks      []ProbeHookFunc
+	declineTTL      time.Duration
+	startupTimeout  time.Duration
+	drainTimeout    time.Duration
+
+	// workDirGeneration is recorded with workDirLayoutVersion.
+	workDirGeneration string
 
 	mu     sync.Mutex
 	closed bool
+	// draining is read without mu, so GetPluginInfo answers while mu is busy.
+	draining atomic.Bool
+	// drained is closed once the driver is draining and no holder is in use.
+	drained       chan struct{}
+	drainedClosed bool
 	// images maps each canonical image key (<repo>@<digest>) to the mounted
 	// image.
 	images  map[string]*mountedImage
@@ -277,6 +368,9 @@ type Driver struct {
 	creds         map[authScope]*storedCreds
 	credsTimer    *time.Timer
 	credsTimerGen uint64
+	// pending counts the PrepareImage calls for each holder that have not
+	// added it yet.
+	pending map[holderKey]int
 	// resolvedMeta caches image resolution by ref, so preparing an image
 	// again after its holder ended skips the registry. A tag resolves again
 	// once the driver removes its image.
@@ -285,8 +379,12 @@ type Driver struct {
 	// (0 for anonymous). PrepareImage checks a new auth key or rotated
 	// credentials before serving a cached image.
 	checked map[accessKey]int64
+	// declined maps the image keys the provider declined to when the driver
+	// tries them again.
+	declined map[string]time.Time
 	// ops maps image keys to their in-flight operation barrier.
-	ops map[string]*imageOp
+	ops          map[string]*imageOp
+	persistLocks [persistLockStripes]sync.Mutex
 }
 
 // NewDriver returns a Driver for the provider name. Callers must supply at
@@ -296,16 +394,23 @@ func NewDriver(name string, opts ...Option) (*Driver, error) {
 	d := &Driver{
 		name:            name,
 		workDir:         filepath.Join(DefaultBaseWorkDir, name),
+		mountInfoFile:   DefaultMountInfoFile,
 		stat:            os.Stat,
 		listableTimeout: DefaultListableTimeout,
 		idleTTL:         DefaultIdleTTL,
 		credentialGrace: DefaultCredentialGracePeriod,
+		declineTTL:      DefaultDeclineTTL,
+		startupTimeout:  DefaultStartupTimeout,
+		drainTimeout:    DefaultDrainTimeout,
+		drained:         make(chan struct{}),
 		images:          make(map[string]*mountedImage),
 		holders:         make(map[holderKey]holderInfo),
+		pending:         make(map[holderKey]int),
 		servedRoots:     make(map[string]bool),
 		creds:           make(map[authScope]*storedCreds),
 		resolvedMeta:    make(map[string]*resolvedImageMeta),
 		checked:         make(map[accessKey]int64),
+		declined:        make(map[string]time.Time),
 		ops:             make(map[string]*imageOp),
 	}
 	for _, opt := range opts {
@@ -318,6 +423,9 @@ func NewDriver(name string, opts ...Option) (*Driver, error) {
 	}
 	if d.workDir == "" {
 		return nil, errors.New("work dir is required")
+	}
+	if strings.ContainsFunc(d.workDirGeneration, unicode.IsSpace) {
+		return nil, fmt.Errorf("work dir generation %q must not contain white space", d.workDirGeneration)
 	}
 	if len(d.mountRoots) == 0 {
 		return nil, errors.New("at least one mount root is required")
@@ -348,6 +456,13 @@ func (d *Driver) Name() string {
 	return d.name
 }
 
+// persistLock returns the mutex serializing workDir disk operations for
+// imageKey across image replacements.
+func (d *Driver) persistLock(imageKey string) *sync.Mutex {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(imageKey))
+	return &d.persistLocks[h.Sum32()%persistLockStripes]
+}
 func (d *Driver) defaultImageResolver(ctx context.Context, refStr string, authConfig *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
 	ref, err := name.ParseReference(refStr)
 	if err != nil {

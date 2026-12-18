@@ -93,6 +93,9 @@ func newTestDriverWithLayers(t *testing.T, diffIDs []string, opts ...Option) (*D
 		t.Fatalf("NewDriver: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
+	if err := d.prepareWorkDir(t.Context()); err != nil {
+		t.Fatalf("prepareWorkDir: %v", err)
+	}
 	setCreds(t, d, rootA(d), testAuthKey, testAuth, 1)
 	setCreds(t, d, rootB(d), testAuthKey, testAuth, 1)
 	return d, fake
@@ -521,6 +524,9 @@ func TestDriverRepreparesForEveryMountRoot(t *testing.T) {
 	prepareIn(t, d, rootA(d), ref, "a2")
 	if got, want := mounts(d).source(resB.Rootfs.Dir), filepath.Join(workDirOf(d, ref), rootfsDir); got != want {
 		t.Errorf("rootfs under root B is a bind mount of %q, want %q", got, want)
+	}
+	if got, want := imageRoots(t, d, ref), []string{rootA(d), rootB(d)}; !slices.Equal(got, want) {
+		t.Errorf("image.json mount roots = %v, want %v", got, want)
 	}
 }
 
@@ -1442,6 +1448,9 @@ func TestDriverBindRootfsUnmountsStaleDir(t *testing.T) {
 	if err := os.MkdirAll(rootfs, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := writeImageMetadata(workDir, &persistedImage{ImageRef: "example.com/img:v1", Digest: "sha256:test"}); err != nil {
+		t.Fatal(err)
+	}
 	dir := d.bindDir(rootA(d), workDir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -1449,7 +1458,7 @@ func TestDriverBindRootfsUnmountsStaleDir(t *testing.T) {
 	if err := mounts(d).BindReadOnly(rootfs, dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.bindRootfs(workDir, rootfs, rootA(d)); err != nil {
+	if err := d.bindRootfs("example.com/img@sha256:test", workDir, rootfs, rootA(d), nil); err != nil {
 		t.Fatalf("bindRootfs over stale mount: %v", err)
 	}
 }

@@ -67,10 +67,10 @@ func (f *fakeProvider) options() []Option {
 func (f *fakeProvider) mountLayers(_ context.Context, env *MountEnv) (*MountedLayers, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.mountCalls++
 	if f.declinePrep {
 		return nil, fmt.Errorf("declined by provider: %w", client.ErrNotSupported)
 	}
-	f.mountCalls++
 	call := f.mountCalls
 	dirs := make([]string, len(env.ChainInfos))
 	keys := make([]string, len(env.ChainInfos))
@@ -120,4 +120,10 @@ func (f *fakeProvider) views() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.viewCount
+}
+
+func (f *fakeProvider) calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mountCalls
 }

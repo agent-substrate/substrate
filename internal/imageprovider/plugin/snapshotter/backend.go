@@ -147,11 +147,12 @@ func New(socketPath, snapshotterName string, opts ...Option) (*Backend, error) {
 	return b, nil
 }
 
-// Options returns plugin options wiring MountLayers, Cleanup, and Close into a
-// plugin.Driver.
+// Options returns plugin options wiring MountLayers, Probe, Cleanup, and Close
+// into a plugin.Driver.
 func (b *Backend) Options() []plugin.Option {
 	return []plugin.Option{
 		plugin.WithLayerMounter(b.MountLayers),
+		plugin.WithProbeHook(b.Probe),
 		plugin.WithCleanupHook(b.Cleanup),
 		plugin.WithCloseHook(b.Close),
 	}

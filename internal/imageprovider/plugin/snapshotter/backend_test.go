@@ -230,4 +230,60 @@ func TestBackendDriverIntegration(t *testing.T) {
 	if _, err := b.Client(); !errors.Is(err, plugin.ErrClosed) {
 		t.Errorf("Backend.Client after Driver.Close = %v, want ErrClosed", err)
 	}
+	if err := b.Probe(t.Context()); !errors.Is(err, plugin.ErrClosed) {
+		t.Errorf("Backend.Probe after Close = %v, want ErrClosed", err)
+	}
+}
+
+func TestBackendProbeNeedsSocket(t *testing.T) {
+	b, err := New(filepath.Join(t.TempDir(), "missing.sock"), "test-snap")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	root := t.TempDir()
+	opts := append(b.Options(), plugin.WithWorkDir(t.TempDir()), plugin.WithMountRoots(root))
+	d, err := plugin.NewDriver("test-provider", opts...)
+	if err != nil {
+		t.Fatalf("NewDriver: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+	ok, err := d.CanProvide(t.Context(), root, &client.CanProvideRequest{ImageRef: "example.com/app:v1"})
+	if err != nil || ok {
+		t.Errorf("CanProvide without snapshotter socket = (%v, %v), want (false, nil)", ok, err)
+	}
+}
+
+type statErrSnapshotsClient struct {
+	snapshotsapi.SnapshotsClient
+	err error
+}
+
+func (c statErrSnapshotsClient) Stat(context.Context, *snapshotsapi.StatSnapshotRequest, ...grpc.CallOption) (*snapshotsapi.StatSnapshotResponse, error) {
+	if c.err != nil {
+		return nil, c.err
+	}
+	return &snapshotsapi.StatSnapshotResponse{}, nil
+}
+
+func TestBackendProbeRPC(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		statErr error
+		wantErr bool
+	}{
+		{name: "ok"},
+		{name: "not found", statErr: status.Error(codes.NotFound, "not found")},
+		{name: "unavailable", statErr: status.Error(codes.Unavailable, "down"), wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := New("", "test-snap", WithSnapshotsClient(statErrSnapshotsClient{err: tc.statErr}))
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			err = b.Probe(t.Context())
+			if (err != nil) != tc.wantErr {
+				t.Errorf("Probe() = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
 }
