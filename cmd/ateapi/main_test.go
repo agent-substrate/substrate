@@ -31,6 +31,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.ate.dev/substrate/cmd/ateapi/internal/actorhook"
+	"go.ate.dev/substrate/internal/preview"
+	"go.ate.dev/substrate/pkg/proto/ateconfigpb"
 )
 
 func TestConnectStoreRequiresPostgresReadWriteConnectionString(t *testing.T) {
@@ -349,3 +353,30 @@ func TestRejectStorageEnv(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+func TestInitActorHooksRequiresPreviewGate(t *testing.T) {
+	cfg := &ateconfigpb.APIActorHooksConfig{
+		Hooks: []*ateconfigpb.APIActorHookTarget{
+			{
+				Name:     "test-hook",
+				Endpoint: "dns:///hook.example.svc:8443",
+				Tls:      &ateconfigpb.APIActorHookTLSConfig{ServerName: "hook.example.svc"},
+			},
+		},
+	}
+
+	got, err := initActorHooks(nil, preview.NewForTest(t), actorhook.TLSOptions{})
+	if err != nil || got != nil {
+		t.Fatalf("initActorHooks(nil) = (%v, %v), want (nil, nil)", got, err)
+	}
+
+	got, err = initActorHooks(&ateconfigpb.APIActorHooksConfig{}, preview.NewForTest(t), actorhook.TLSOptions{})
+	if err != nil || got != nil {
+		t.Fatalf("initActorHooks(empty) = (%v, %v), want (nil, nil)", got, err)
+	}
+
+	_, err = initActorHooks(cfg, preview.NewForTest(t), actorhook.TLSOptions{})
+	if err == nil || !strings.Contains(err.Error(), string(preview.GateAPIActorHooks)) {
+		t.Fatalf("initActorHooks(gate off) err = %v, want error naming %s", err, preview.GateAPIActorHooks)
+	}
+}

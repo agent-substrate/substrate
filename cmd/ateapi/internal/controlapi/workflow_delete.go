@@ -105,6 +105,11 @@ func (w *ActorWorkflow) DeleteActor(ctx context.Context, actorRef resources.Acto
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
+	if w.hooks != nil && w.gates != nil && w.gates.IsEnabled(preview.GateAPIActorHooks) && w.hooks.Enabled(isInternalGoldenActor(ctx)) {
+		hookCtx, done := stepSpan(ctx, "CallActorDeleteHooks")
+		w.hooks.OnDeleteActor(hookCtx, actorRef.Atespace, actorRef.Name, actor.GetMetadata().GetUid(), hookCallerPrincipal(hookCtx))
+		_ = done(nil)
+	}
 	return w.finalizeDeleted(ctx, actor)
 }
 

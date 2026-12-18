@@ -21,7 +21,9 @@ import (
 	"testing"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/actorhook"
 	"go.ate.dev/substrate/cmd/ateapi/internal/apiauthn"
+	"go.ate.dev/substrate/internal/preview"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -41,6 +43,24 @@ func TestNew_RequiresPreviewGates(t *testing.T) {
 	_, err := New(t.Context(), t.Context(), cfg)
 	if err == nil || !strings.Contains(err.Error(), "PreviewGates") {
 		t.Fatalf("New() error = %v, want error naming PreviewGates", err)
+	}
+}
+
+func TestNewRequiresActorHooksPreviewGate(t *testing.T) {
+	cfg := Config{
+		Authn: apiauthn.ServerConfig{JWTProviders: []apiauthn.JWTProvider{{
+			Name:   "test",
+			Issuer: "https://issuer.test",
+			Verify: func(context.Context, string) (string, error) {
+				return "", errors.New("unused")
+			},
+		}}},
+		PreviewGates: preview.NewForTest(t),
+		ActorHooks:   &actorhook.Client{},
+	}
+	_, err := New(t.Context(), t.Context(), cfg)
+	if err == nil || !strings.Contains(err.Error(), string(preview.GateAPIActorHooks)) {
+		t.Fatalf("New() error = %v, want error naming %s", err, preview.GateAPIActorHooks)
 	}
 }
 
