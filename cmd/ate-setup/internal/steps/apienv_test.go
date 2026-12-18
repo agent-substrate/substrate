@@ -806,6 +806,7 @@ spec:
 	const otherRouter = "spiffe://cluster.local/ns/plugins/sa/router"
 	for _, tc := range []struct {
 		name               string
+		namespace          string
 		address            string
 		routerExtras       []string
 		noRouter, noEgress bool
@@ -841,6 +842,16 @@ spec:
 			},
 		},
 		{
+			name:         "atenet-router's ID follows the install namespace",
+			namespace:    "custom-system",
+			routerExtras: []string{otherRouter},
+			want: []string{
+				"--authz-bootstrap-owners=" + owners,
+				"--ingress-router-spiffe-id=spiffe://cluster.local/ns/custom-system/sa/atenet-router",
+				"--ingress-router-spiffe-id=" + otherRouter,
+			},
+		},
+		{
 			name:         "no atenet-router passes only the router extras",
 			routerExtras: []string{otherRouter},
 			noRouter:     true,
@@ -870,6 +881,7 @@ spec:
 				return true, dep, nil
 			})
 			e := &Env{Kube: kc, Cfg: &config.Config{
+				Namespace:                   tc.namespace,
 				APIAuthzBootstrapOwners:     owners,
 				DefaultEgressGatewayAddress: tc.address,
 				IngressRouterExtraSPIFFEIDs: tc.routerExtras,

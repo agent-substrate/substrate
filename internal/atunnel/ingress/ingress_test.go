@@ -725,8 +725,14 @@ func TestMutualTLSClientAuthentication(t *testing.T) {
 		name    string
 		ids     []string
 		cert    tls.Certificate
+		newErr  bool // NewServer returns an error.
 		wantErr bool
 	}{
+		{
+			name:   "empty listed ID",
+			ids:    []string{router[0], ""},
+			newErr: true,
+		},
 		{
 			name: "allowed client",
 			ids:  router,
@@ -764,6 +770,12 @@ func TestMutualTLSClientAuthentication(t *testing.T) {
 				AllowedClientIDs:     tt.ids,
 				Upstream:             upstream,
 			})
+			if tt.newErr {
+				if err == nil {
+					t.Fatal("NewServer() error = nil, want an error")
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

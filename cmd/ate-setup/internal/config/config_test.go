@@ -400,6 +400,7 @@ func TestLoadSPIFFEIDLists(t *testing.T) {
 			{name: "unset", want: nil},
 			{name: "one", env: a, want: []string{a}},
 			{name: "several, with stray separators", env: " " + a + ",," + b + ", ", want: []string{a, b}},
+			{name: "only separators", env: " , ", want: nil},
 			{name: "not a SPIFFE ID", env: a + ",https://example.com/x", wantErr: s.key + " must be a comma-separated list of SPIFFE IDs"},
 		} {
 			t.Run(s.key+"/"+tc.name, func(t *testing.T) {
