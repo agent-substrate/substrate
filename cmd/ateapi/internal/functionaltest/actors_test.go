@@ -1819,8 +1819,9 @@ func TestResumeActor_RecordsExternalVolume(t *testing.T) {
 		Metadata: &ateapi.ResourceMetadata{Atespace: as, Name: recordRef.GetName()},
 		Status: &ateapi.ExternalVolumeStatus{
 			Csi: &ateapi.CsiVolumeStatus{
-				VolumeId:   "vol-substrate-" + resp.GetActor().GetMetadata().GetUid() + "-data",
-				DriverName: h.Volumes.Driver(),
+				VolumeId:      "vol-substrate-" + resp.GetActor().GetMetadata().GetUid() + "-data",
+				DriverName:    h.Volumes.Driver(),
+				CapacityBytes: 1 << 30,
 			},
 			ManagementMode: ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED,
 			OwnerActor:     ref,
@@ -1980,7 +1981,7 @@ func TestResumeActor_VolumeCreateFailsThenDelete(t *testing.T) {
 	}
 	wantRecords := &ateapi.ListExternalVolumesResponse{ExternalVolumes: []*ateapi.ExternalVolume{{
 		Metadata: &ateapi.ResourceMetadata{Atespace: as, Name: volumes[0].GetExternalVolume().GetName()},
-		Status:   managed(&ateapi.CsiVolumeStatus{VolumeId: "vol-" + dataVolume, DriverName: h.Volumes.Driver()}),
+		Status:   managed(&ateapi.CsiVolumeStatus{VolumeId: "vol-" + dataVolume, DriverName: h.Volumes.Driver(), CapacityBytes: 1 << 30}),
 	}, {
 		Metadata: &ateapi.ResourceMetadata{Atespace: as, Name: volumes[1].GetExternalVolume().GetName()},
 		Status:   managed(nil),
@@ -3968,6 +3969,7 @@ func TestActorLifecycle_WithExternalVolumeClass(t *testing.T) {
 		DriverName:    h.Volumes.Driver(),
 		VolumeContext: map[string]string{"tier": "gold"},
 		MountOptions:  []string{"nfsvers=4.1"},
+		CapacityBytes: 1 << 30,
 	}
 	if diff := cmp.Diff(wantCSI, ev.GetStatus().GetCsi(), protocmp.Transform()); diff != "" {
 		t.Errorf("ExternalVolume CSI status (-want +got):\n%s", diff)

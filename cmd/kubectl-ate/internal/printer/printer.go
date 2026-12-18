@@ -398,15 +398,18 @@ func PrintExternalVolumesTo(out io.Writer, volumes []*ateapi.ExternalVolume, for
 		return printProto(out, &ateapi.ListExternalVolumesResponse{ExternalVolumes: volumes}, format)
 	case "table":
 		w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
-		fmt.Fprintln(w, "ATESPACE\tNAME\tDRIVER\tVOLUME ID\tAGE")
+		fmt.Fprintln(w, "ATESPACE\tNAME\tDRIVER\tVOLUME ID\tCAPACITY\tAGE")
 		for _, volume := range volumes {
-			driver, volumeID := "<none>", "<none>"
+			driver, volumeID, capacity := "<none>", "<none>", "<none>"
 			if csi := volume.GetStatus().GetCsi(); csi != nil {
 				driver, volumeID = csi.GetDriverName(), csi.GetVolumeId()
+				if capacityBytes := csi.GetCapacityBytes(); capacityBytes > 0 {
+					capacity = formatBytes(capacityBytes)
+				}
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
 				volume.GetMetadata().GetAtespace(), volume.GetMetadata().GetName(),
-				driver, volumeID,
+				driver, volumeID, capacity,
 				formatAge(volume.GetMetadata().GetCreateTime()))
 		}
 		return w.Flush()

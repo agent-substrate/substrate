@@ -282,6 +282,9 @@ func TestPlugin_CreateVolume(t *testing.T) {
 	if resp.VolumeID != "test-vol" {
 		t.Errorf("expected volume ID %q, got %q", "test-vol", resp.VolumeID)
 	}
+	if resp.CapacityBytes != 1<<30 {
+		t.Errorf("CapacityBytes = %d, want %d", resp.CapacityBytes, int64(1<<30))
+	}
 	if diff := cmp.Diff(wantMountOpts, gotMountFlags); diff != "" {
 		t.Errorf("CreateVolume mount flags mismatch (-want +got):\n%s", diff)
 	}
