@@ -96,6 +96,19 @@ func ValidateCustom_Container_VolumeMounts(_ context.Context, _ operation.Operat
 	return resources.ValidateNestedMountPaths(fldPath, paths)
 }
 
+// ValidateCustom_ActorMetadataItem_Field rejects ACTIVATION_UID unless the
+// ActorActivationUIDMetadata preview gate is enabled for the request.
+func ValidateCustom_ActorMetadataItem_Field(_ context.Context, op operation.Operation, fldPath *field.Path, value, _ *ateapi.ActorMetadataField) field.ErrorList {
+	if *value != ateapi.ActorMetadataField_ACTOR_METADATA_FIELD_ACTIVATION_UID {
+		return nil
+	}
+	if enabled, _ := op.HasOption(string(preview.GateActorActivationUIDMetadata)); enabled {
+		return nil
+	}
+	return field.ErrorList{field.Forbidden(fldPath, "requires the "+string(preview.GateActorActivationUIDMetadata)+
+		" preview gate and a client that opts in to preview features (kubectl ate --preview, or the "+preview.Header+" header)")}
+}
+
 func ValidateCustom_ActorMetadataItem_Path(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ *string) field.ErrorList {
 	return resources.ValidateProjectedPath(fldPath, *value)
 }
