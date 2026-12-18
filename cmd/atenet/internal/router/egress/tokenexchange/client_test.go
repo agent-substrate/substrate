@@ -149,19 +149,29 @@ func TestExchangeSendsTokenExchangeForm(t *testing.T) {
 }
 
 func TestExchangeRejectsReservedAdditionalParameter(t *testing.T) {
-	var requests atomic.Int32
-	srv, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		respond(http.StatusOK, `{"access_token":"at"}`)(w, r)
-	})
-	req := testRequest(srv.URL + "/token")
-	req.AdditionalParameters = []FormEntry{{Key: "subject_token", Value: "forged"}}
-	_, err := c.Exchange(t.Context(), req)
-	if got := status.Code(err); got != codes.FailedPrecondition {
-		t.Errorf("Exchange error = %v (code %v), want code %v", err, got, codes.FailedPrecondition)
-	}
-	if n := requests.Load(); n != 0 {
-		t.Errorf("the server got %d requests, want 0", n)
+	for _, key := range []string{
+		"grant_type", "subject_token", "subject_token_type",
+		"actor_token", "actor_token_type", "resource",
+		"audience", "scope", "requested_token_type",
+		"client_secret", "client_assertion", "client_assertion_type",
+		"Client_Secret", "CLIENT_ASSERTION", "Subject_Token",
+	} {
+		t.Run(key, func(t *testing.T) {
+			var requests atomic.Int32
+			srv, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				respond(http.StatusOK, `{"access_token":"at"}`)(w, r)
+			})
+			req := testRequest(srv.URL + "/token")
+			req.AdditionalParameters = []FormEntry{{Key: key, Value: "forged"}}
+			_, err := c.Exchange(t.Context(), req)
+			if got := status.Code(err); got != codes.FailedPrecondition {
+				t.Errorf("Exchange error = %v (code %v), want code %v", err, got, codes.FailedPrecondition)
+			}
+			if n := requests.Load(); n != 0 {
+				t.Errorf("the server got %d requests, want 0", n)
+			}
+		})
 	}
 }
 
