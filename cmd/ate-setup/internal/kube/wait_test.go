@@ -284,3 +284,49 @@ func TestWaitJobsComplete(t *testing.T) {
 		}
 	})
 }
+
+func TestWaitJobComplete(t *testing.T) {
+	complete := batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}
+
+	t.Run("succeeds when JobComplete is True", func(t *testing.T) {
+		clientset := kubefake.NewSimpleClientset(&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ate-system", Name: "rustfs-bucket-init"},
+			Status:     batchv1.JobStatus{Conditions: []batchv1.JobCondition{complete}},
+		})
+		client := &Client{Typed: clientset}
+		if err := client.WaitJobComplete(t.Context(), "ate-system", "rustfs-bucket-init", time.Minute); err != nil {
+			t.Fatalf("WaitJobComplete() = %v, want nil", err)
+		}
+	})
+
+	t.Run("aborts immediately when Job is missing", func(t *testing.T) {
+		clientset := kubefake.NewSimpleClientset()
+		client := &Client{Typed: clientset}
+		err := client.WaitJobComplete(t.Context(), "ate-system", "rustfs-bucket-init", time.Minute)
+		if !apierrors.IsNotFound(err) {
+			t.Fatalf("WaitJobComplete() = %v, want wrapped NotFound error", err)
+		}
+		if got := len(clientset.Actions()); got != 1 {
+			t.Errorf("got %d API actions, want 1", got)
+		}
+	})
+
+	t.Run("aborts immediately when JobFailed is True", func(t *testing.T) {
+		clientset := kubefake.NewSimpleClientset(&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ate-system", Name: "rustfs-bucket-init"},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{
+					{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Message: "BackoffLimitExceeded"},
+				},
+			},
+		})
+		client := &Client{Typed: clientset}
+		err := client.WaitJobComplete(t.Context(), "ate-system", "rustfs-bucket-init", time.Minute)
+		if err == nil || !strings.Contains(err.Error(), "BackoffLimitExceeded") {
+			t.Fatalf("WaitJobComplete() = %v, want BackoffLimitExceeded error", err)
+		}
+		if got := len(clientset.Actions()); got != 1 {
+			t.Errorf("got %d API actions, want 1", got)
+		}
+	})
+}

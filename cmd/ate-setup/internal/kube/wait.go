@@ -185,6 +185,24 @@ func (c *Client) WaitNamespaceActive(ctx context.Context, name string, timeout t
 	return nil
 }
 
+// WaitJobComplete blocks until the named Job reports Complete=True, replacing
+// `kubectl wait --for=condition=complete job/<name>`. It fails immediately if
+// the Job does not exist or reports Failed=True.
+func (c *Client) WaitJobComplete(ctx context.Context, namespace, name string, timeout time.Duration) error {
+	defer log.Elapsed(time.Now(), fmt.Sprintf("wait for job/%s", name))
+	err := poll(ctx, timeout, func(ctx context.Context) (bool, error) {
+		job, err := c.Typed.BatchV1().Jobs(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		return jobComplete(job)
+	})
+	if err != nil {
+		return fmt.Errorf("waiting for job %s/%s to complete: %w", namespace, name, err)
+	}
+	return nil
+}
+
 // WaitJobsComplete blocks until every Job that matches selector reports
 // Complete=True, replacing `kubectl wait --for=condition=complete job -l
 // <selector>`. A selector, not a name, finds a Job whose name carries a hash of
