@@ -17,25 +17,40 @@
 # (envoyproxy/nighthawk-dev publishes no arm64 images):
 #   docker build --platform linux/amd64 -f benchmarking/nighthawk-egress/Dockerfile .
 
-# The three pins move together, as in benchmarking/nighthawk-ingress/Dockerfile.
+# These pins move together, as in benchmarking/nighthawk-ingress/Dockerfile.
 # NIGHTHAWK_IMAGE_DIGEST is also the nighthawk_service image in
 # traffic-driver-template.yaml.tmpl: the adaptive client here calls that service.
+# XDS_COMMIT, PGV_COMMIT and GOOGLEAPIS_COMMIT are the proto dependencies
+# that envoy pins at ENVOY_COMMIT. See the ingress Dockerfile for where to
+# read each one.
 ARG NIGHTHAWK_COMMIT=21f3f100b86b11e5211e5672ade956c87baaa75c
 ARG ENVOY_COMMIT=ad01ae36a702169140334ebadb2d0fc3be56327e
+ARG XDS_COMMIT=8bfbf64dc13ee1a570be4fbdcfccbdd8532463f0
+ARG PGV_COMMIT=92b9a7df69ca9f71bfc492f7a90adf4d36eab569
+ARG GOOGLEAPIS_COMMIT=fd52b5754b2b268bc3a22a10f29844f206abb327
 ARG NIGHTHAWK_IMAGE_DIGEST=sha256:7729902afea9d83f593b240690ba7d6e8fff04f6215ada538cfb4c1452b2553e
 
 # --- Stage 1: proto descriptor set -----------------------------------------
 FROM python:3.12-slim@sha256:b18b261e1b4974b4f321451ad5251ded85abb22c2b8b262da527dda1d031ab30 AS protogen
 ARG NIGHTHAWK_COMMIT
 ARG ENVOY_COMMIT
+ARG XDS_COMMIT
+ARG PGV_COMMIT
+ARG GOOGLEAPIS_COMMIT
 COPY benchmarking/locust/codegen/requirements.txt /tmp/codegen-requirements.txt
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir --require-hashes -r /tmp/codegen-requirements.txt
 
-RUN git clone --depth 1 https://github.com/cncf/xds /src/xds \
-    && git clone --depth 1 https://github.com/bufbuild/protoc-gen-validate /src/pgv \
-    && git clone --depth 1 https://github.com/googleapis/googleapis /src/googleapis
+RUN git init /src/xds \
+    && git -C /src/xds fetch --depth 1 https://github.com/cncf/xds "${XDS_COMMIT}" \
+    && git -C /src/xds checkout FETCH_HEAD
+RUN git init /src/pgv \
+    && git -C /src/pgv fetch --depth 1 https://github.com/bufbuild/protoc-gen-validate "${PGV_COMMIT}" \
+    && git -C /src/pgv checkout FETCH_HEAD
+RUN git init /src/googleapis \
+    && git -C /src/googleapis fetch --depth 1 https://github.com/googleapis/googleapis "${GOOGLEAPIS_COMMIT}" \
+    && git -C /src/googleapis checkout FETCH_HEAD
 RUN git init /src/nighthawk \
     && git -C /src/nighthawk fetch --depth 1 https://github.com/envoyproxy/nighthawk "${NIGHTHAWK_COMMIT}" \
     && git -C /src/nighthawk checkout FETCH_HEAD
