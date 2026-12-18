@@ -34,12 +34,13 @@ of Origin](https://developercertificate.org/) (see
 **Reviewer:** A contributor who has made enough contributions and is vouched
 for by at least 2 Approvers. Granted `Read` access (if not already an
 organization member or repository collaborator) and listed under `reviewers` in
-the relevant `OWNERS` file(s): can review and comment on PRs and issues, apply
+the relevant `OWNERS` file(s): can review and comment on PRs and issues,
+provide the second-person review on an Approver's own non-`OWNERS` PR, apply
 [non-sensitive
 labels](https://github.com/agent-substrate/github-automation/blob/v1/docs/commands.md#label-and-remove-label)
 via `/label` and `/remove-label`, and run PR automation commands
-(`/ok-to-test`, `/retest`, `/enqueue`), but cannot approve PRs for merge, hold
-PRs, or edit milestones.
+(`/ok-to-test`, `/retest`, `/enqueue`), but cannot independently approve PRs
+for merge, hold PRs, or edit milestones.
 
 **Approver:** A reviewer who has made sustained, high-quality contributions in
 a specific area or repository and is vouched for by at least 2 existing
@@ -65,8 +66,8 @@ for exact approval and command rules.
 Root `OWNERS` covers top-level files, `.github/`, and any directory without a
 more specific `OWNERS` file. Subdirectory `OWNERS` files delegate PR approval
 and subdirectory `OWNERS` updates to the approvers listed there. Every `OWNERS`
-file should maintain at least 2 active approvers so changes do not stall on
-non-self-approval.
+file should maintain at least 2 active approvers so `OWNERS` updates and
+reviews do not stall on a single person.
 
 ### `MAINTAINERS.md`
 
@@ -94,11 +95,12 @@ To become a Contributor, you can either nominate yourself (via email to the
 
 Reviewers are Contributors who have made more significant contributions to the
 project and whose opinions are sought when reviewing other contributions.
-Being a Reviewer means you can review PRs and issues, apply [non-sensitive
+Being a Reviewer means you can review PRs and issues, provide the second-person
+review on an Approver's own non-`OWNERS` PR, apply [non-sensitive
 labels](https://github.com/agent-substrate/github-automation/blob/v1/docs/commands.md#label-and-remove-label)
 via `/label` and `/remove-label`, and run PR automation commands
-(`/ok-to-test`, `/retest`, `/enqueue`), but cannot approve PRs for merge or edit
-milestones.
+(`/ok-to-test`, `/retest`, `/enqueue`), but cannot independently approve PRs
+for merge or edit milestones.
 
 To become a Reviewer, open a PR adding your handle to `reviewers` in the
 relevant `OWNERS` file (or nominate yourself on the `ate-dev` mailing list),
@@ -138,10 +140,14 @@ requirements and can commit to ongoing participation.
 
 ## Decision Making
 
-- **Code changes.** Every PR needs approval from an eligible `OWNERS` approver
-  covering all changed paths and green CI before merge. Authors should never
-  approve or merge their own PRs, unless something critical needs to be fixed
-  urgently (e.g. a build break) and no other eligible approver is available.
+- **Code changes.** Every PR needs `OWNERS` coverage for all changed paths,
+  two-person review, and green CI before merge. When an `OWNERS` approver
+  authors a PR touching non-`OWNERS` files they own, another Reviewer or
+  Approver listed in any `OWNERS` file in the repository can provide the
+  second-person approval; changes to `OWNERS` files themselves always require
+  another eligible approver. Authors should never merge their own PRs
+  unreviewed, unless something critical needs to be fixed urgently (e.g. a
+  build break) and no other reviewer is available.
 - **Design changes.** File a GitHub issue or discussion describing the proposal
   and tag relevant Approvers. Allow at least one week for feedback.
   Significant cross-cutting changes require support from Maintainers (in
@@ -170,8 +176,8 @@ Maintainers (in [MAINTAINERS.md](MAINTAINERS.md)), must implement a public
 Substrate plugin API, and start from
 [`agent-substrate-plugins/repo-template`](https://github.com/agent-substrate-plugins/repo-template).
 Each plugin repository must name at least 2 initial root `OWNERS` approvers
-(including a Maintainer sponsor during bootstrap if needed so
-non-self-approval does not deadlock).
+(including a Maintainer sponsor during bootstrap if needed so `OWNERS` updates
+and two-person review do not deadlock).
 
 ### Plugin Repository Roles
 
