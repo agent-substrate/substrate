@@ -54,10 +54,9 @@ func TestRequestParking(t *testing.T) {
 
 	actorA := "parked-a"
 	actorB := "parked-b"
-	// C is a fresh actor for BudgetExhaustion. It never runs, so nothing else
-	// touches it while the request is parked.
 	actorC := "parked-c"
-	for _, name := range []string{actorA, actorB, actorC} {
+	actorD := "parked-d"
+	for _, name := range []string{actorA, actorB, actorC, actorD} {
 		createActor(ctx, t, clients, at, name)
 	}
 
@@ -155,15 +154,20 @@ func TestRequestParking(t *testing.T) {
 
 		// The slot must be released once served.
 		waitForParkedCount(ctx, t, parking, func(active int) bool { return active == 0 })
+
+		suspendActor(ctx, t, clients, actorB)
+		waitForActorState(ctx, t, clients, actorB, ateapi.ActorState_ACTOR_STATE_SUSPENDED)
 	})
 
 	t.Run("BudgetExhaustion", func(t *testing.T) {
-		// State from the previous subtest: actor B runs on the only worker and
-		// nothing will free it. Requesting C must park for the full budget and
-		// surface the capacity error — from the router, not from an Envoy
-		// timeout.
+		// Occupy the only worker with C so D has nowhere to resume.
+		resumeActor(ctx, t, clients, actorC)
+		waitForActorState(ctx, t, clients, actorC, ateapi.ActorState_ACTOR_STATE_RUNNING)
+
+		// Requesting D must park for the full budget and surface the capacity
+		// error — from the router, not from an Envoy timeout.
 		start := time.Now()
-		resp, err := router.Get(ctx, resources.ActorRef{Atespace: parkingAtespace, Name: actorC}, "/whoami")
+		resp, err := router.Get(ctx, resources.ActorRef{Atespace: parkingAtespace, Name: actorD}, "/whoami")
 		elapsed := time.Since(start)
 		if err != nil {
 			t.Fatalf("budget-exhausted request failed transport-level: %v", err)
@@ -193,6 +197,9 @@ func TestRequestParking(t *testing.T) {
 			t.Errorf("503 after %v: too slow, likely an Envoy timeout rather than the router's verdict", elapsed)
 		}
 		t.Logf("budget exhausted after %v with HTTP %d", elapsed, wantStatus)
+
+		suspendActor(ctx, t, clients, actorC)
+		waitForActorState(ctx, t, clients, actorC, ateapi.ActorState_ACTOR_STATE_SUSPENDED)
 	})
 }
 
