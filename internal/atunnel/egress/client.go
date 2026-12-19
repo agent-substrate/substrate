@@ -165,7 +165,7 @@ func (c *Client) Close() error {
 // Open a CONNECT tunnel to destination. destination becomes the
 // request authority, so it must include an explicit port.
 // TODO(yanavlasov): update .md file with the description of this machinery.
-// TODO(yanavlasov): consider simplifying this code by dropping support for H/1.
+// TODO(#4519): keep HTTP/1.1 CONNECT support as the config workaround until Envoy fixes HTTP/2 CONNECT truncation on upstream-first close.
 func (c *Client) DialContext(ctx context.Context, destination string) (net.Conn, error) {
 	if err := validateDestination(destination); err != nil {
 		return nil, err
@@ -670,6 +670,7 @@ type h2RequestBody struct {
 	doneCh  chan struct{}
 
 	abortOnce sync.Once
+	abortErr  error
 	doneOnce  sync.Once
 
 	errMu    sync.Mutex
@@ -693,13 +694,13 @@ func (b *h2RequestBody) Read(buf []byte) (int, error) {
 	select {
 	case b.readyCh <- readSlot{buf: buf, resCh: resCh}:
 	case <-b.abortCh:
-		return 0, io.EOF
+		return 0, b.abortErr
 	}
 	select {
 	case res := <-resCh:
 		return res.n, res.err
 	case <-b.abortCh:
-		return 0, io.EOF
+		return 0, b.abortErr
 	}
 }
 
@@ -723,7 +724,12 @@ func (b *h2RequestBody) finish(err error) {
 }
 
 func (b *h2RequestBody) abort() {
+	b.abortWithErr(io.EOF)
+}
+
+func (b *h2RequestBody) abortWithErr(err error) {
 	b.abortOnce.Do(func() {
+		b.abortErr = err
 		close(b.abortCh)
 	})
 }
@@ -842,6 +848,9 @@ func (c *h2StreamConn) Read(p []byte) (int, error) {
 	select {
 	case out := <-c.readResCh:
 		c.readInFlight = false
+		if out.err != nil && isClosedChan(c.closedCh) {
+			out.err = net.ErrClosed
+		}
 		c.readErr = out.err
 		n := copy(p, out.buf)
 		c.readPending = out.buf[n:]
@@ -861,16 +870,20 @@ func (c *h2StreamConn) writeTo(w io.Writer) (int64, error) {
 	c.readMu.Lock()
 	if isClosedChan(c.closedCh) {
 		c.readMu.Unlock()
-		return 0, net.ErrClosed
+		return 0, &streamCopyError{op: streamCopyRead, err: net.ErrClosed}
 	}
 	var written int64
 	if len(c.readPending) > 0 {
+		pendingLen := len(c.readPending)
 		n, err := w.Write(c.readPending)
 		written += int64(n)
 		c.readPending = c.readPending[n:]
+		if err == nil && n < pendingLen {
+			err = io.ErrShortWrite
+		}
 		if err != nil {
 			c.readMu.Unlock()
-			return written, err
+			return written, &streamCopyError{op: streamCopyWrite, read: uint64(pendingLen), written: uint64(written), err: err}
 		}
 	}
 	if err := c.readErr; err != nil {
@@ -878,17 +891,15 @@ func (c *h2StreamConn) writeTo(w io.Writer) (int64, error) {
 		if err == io.EOF {
 			return written, nil
 		}
-		return written, err
+		return written, &streamCopyError{op: streamCopyRead, read: uint64(written), written: uint64(written), err: err}
 	}
 	// A pending Read or a read deadline needs Read's background reader.
 	if c.readInFlight || c.readDeadline.isSet() {
 		c.readMu.Unlock()
-		n, err := (&streamCopy{dest: w, src: c}).do()
-		return written + n, err
+		return (&streamCopy{dest: w, src: c, read: uint64(written), written: uint64(written)}).do()
 	}
 	defer c.readMu.Unlock()
-	n, err := (&streamCopy{dest: w, src: h2StreamBody{c}}).do()
-	return written + n, err
+	return (&streamCopy{dest: w, src: h2StreamBody{c}, read: uint64(written), written: uint64(written)}).do()
 }
 
 // h2StreamBody reads an h2StreamConn's response body directly. The caller holds
@@ -949,6 +960,9 @@ func (c *h2StreamConn) Write(p []byte) (int, error) {
 }
 
 func (c *h2StreamConn) acquireWriteSlot() (readSlot, error) {
+	if isClosedChan(c.closedCh) {
+		return readSlot{}, net.ErrClosed
+	}
 	if c.reqBody.pendingSlot != nil {
 		slot := *c.reqBody.pendingSlot
 		c.reqBody.pendingSlot = nil
@@ -1020,6 +1034,24 @@ func (c *h2StreamConn) Close() error {
 		c.reqBody.abort()
 		closeErr = c.respBody.Close()
 		c.cancel()
+	})
+	return closeErr
+}
+
+// abort tears down the stream without sending a clean END_STREAM on the request
+// body, so the gateway sees a reset instead of an orderly half-close.
+func (c *h2StreamConn) abort() error {
+	var closeErr error
+	c.closeOnce.Do(func() {
+		close(c.closedCh)
+		// Synchronize with any in-flight Write before aborting reqBody, so
+		// h2RequestBody.Read cannot return a transport-owned buffer while Write
+		// is still copying into slot.buf.
+		c.writeMu.Lock()
+		c.reqBody.abortWithErr(net.ErrClosed)
+		c.writeMu.Unlock()
+		c.cancel()
+		closeErr = c.respBody.Close()
 	})
 	return closeErr
 }
@@ -1175,4 +1207,17 @@ func (c *bufferedConn) CloseWrite() error {
 		return conn.CloseWrite()
 	}
 	return nil
+}
+
+func (c *bufferedConn) abort() error {
+	target := c.Conn
+	if tlsConn, ok := c.Conn.(*tls.Conn); ok {
+		if raw := tlsConn.NetConn(); raw != nil {
+			target = raw
+		}
+	}
+	if linger, ok := target.(interface{ SetLinger(int) error }); ok {
+		_ = linger.SetLinger(0)
+	}
+	return target.Close()
 }

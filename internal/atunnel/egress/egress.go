@@ -23,6 +23,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -356,24 +357,96 @@ func (e *Proxy) handle(downstream net.Conn, active *activation) {
 		})
 		defer stop()
 
-		copyBothWays(downstream, upstream)
+		res := copyBothWays(active.ctx, downstream, upstream)
+		if res.upstreamReadErr != nil {
+			slog.WarnContext(active.ctx, "atunnel egress tunnel read failed; resetting actor connection",
+				slog.String("destination", destination), slog.Any("err", res.upstreamReadErr))
+		} else if err := errors.Join(res.downstreamWriteErr, res.downstreamReadErr, res.upstreamWriteErr); err != nil {
+			slog.DebugContext(active.ctx, "atunnel egress tunnel ended with error",
+				slog.String("destination", destination), slog.Any("err", err))
+		}
 	}()
 }
 
-func copyBothWays(a, b net.Conn) {
+type relayResult struct {
+	downstreamReadErr  error
+	downstreamWriteErr error
+	upstreamReadErr    error
+	upstreamWriteErr   error
+}
+
+func copyBothWays(ctx context.Context, downstream, upstream net.Conn) relayResult {
+	var res relayResult
+	// Mark each side before closing it so teardown errors in the other goroutine
+	// do not trigger a false warning or redundant reset.
+	var downstreamClosed, upstreamClosed atomic.Bool
 	done := make(chan struct{}, 2)
 	go func() {
-		_, _ = copyConn(a, b)
-		closeWrite(a)
+		_, err := copyConn(downstream, upstream)
+		switch {
+		case err == nil:
+			closeWrite(downstream)
+		case isWriteCopyError(err):
+			if ctx.Err() == nil {
+				res.downstreamWriteErr = err
+				downstreamClosed.Store(true)
+				upstreamClosed.Store(true)
+				abortConn(downstream)
+				abortConn(upstream)
+			}
+		default:
+			// Fail closed: any non-write error means upstream did not reach a
+			// clean EOF. Abort downstream with TCP RST so the actor sees an
+			// interrupted transfer instead of a silent truncation.
+			if ctx.Err() == nil && !upstreamClosed.Load() {
+				res.upstreamReadErr = err
+				downstreamClosed.Store(true)
+				upstreamClosed.Store(true)
+				abortConn(downstream)
+				abortConn(upstream)
+			}
+		}
 		done <- struct{}{}
 	}()
 	go func() {
-		_, _ = copyConn(b, a)
-		closeWrite(b)
+		_, err := copyConn(upstream, downstream)
+		switch {
+		case err == nil:
+			closeWrite(upstream)
+		case isWriteCopyError(err):
+			// Leave downstream open and upstream intact: an HTTP/2 server
+			// finishing a response early sends DATA(END_STREAM) followed by
+			// RST_STREAM(NO_ERROR), which fails request writes while the
+			// response direction still drains cleanly.
+			if ctx.Err() == nil && !upstreamClosed.Load() {
+				res.upstreamWriteErr = err
+			}
+		default:
+			if ctx.Err() == nil && !downstreamClosed.Load() {
+				res.downstreamReadErr = err
+				upstreamClosed.Store(true)
+				abortConn(upstream)
+			}
+		}
 		done <- struct{}{}
 	}()
 	<-done
 	<-done
+	return res
+}
+
+// abortConn terminates conn abnormally so the peer sees an interrupted transfer
+// rather than a clean EOF. For HTTP/2 and HTTP/1.1 tunnels it cancels or resets
+// without a clean close handshake; for TCP sockets it sets SO_LINGER(0).
+func abortConn(conn net.Conn) {
+	if stream, ok := conn.(interface{ abort() error }); ok {
+		_ = stream.abort()
+		return
+	}
+	if linger, ok := conn.(interface{ SetLinger(int) error }); ok {
+		_ = linger.SetLinger(0)
+	}
+	_ = conn.Close()
 }
 
 // copyConn copies src to dst until EOF. Unlike io.Copy, it doesn't hold a 32 KiB

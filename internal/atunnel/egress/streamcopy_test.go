@@ -79,16 +79,16 @@ func (w errWriter) Write(p []byte) (int, error) { return len(p) / 2, w.err }
 func TestStreamCopyReturnsErrors(t *testing.T) {
 	readErr := errors.New("read failed")
 	_, err := (&streamCopy{dest: io.Discard, src: io.MultiReader(strings.NewReader("abc"), errReader{readErr})}).do()
-	if !errors.Is(err, readErr) || !strings.Contains(err.Error(), "reading stream after 3 bytes read, 3 written") {
-		t.Errorf("do with failing reader = %v, want %v after 3 bytes read and written", err, readErr)
+	if !errors.Is(err, readErr) || isWriteCopyError(err) || !strings.Contains(err.Error(), "reading stream after 3 bytes read, 3 written") {
+		t.Errorf("do with failing reader = %v, want non-write error wrapping %v after 3 bytes read and written", err, readErr)
 	}
 	writeErr := errors.New("write failed")
 	n, err := (&streamCopy{dest: errWriter{writeErr}, src: strings.NewReader("abcd")}).do()
-	if !errors.Is(err, writeErr) || n != 2 || !strings.Contains(err.Error(), "writing stream after 4 bytes read, 2 written") {
-		t.Errorf("do with failing writer = %d, %v; want 2, %v after 4 bytes read and 2 written", n, err, writeErr)
+	if !errors.Is(err, writeErr) || !isWriteCopyError(err) || n != 2 || !strings.Contains(err.Error(), "writing stream after 4 bytes read, 2 written") {
+		t.Errorf("do with failing writer = %d, %v; want 2, write error wrapping %v after 4 bytes read and 2 written", n, err, writeErr)
 	}
-	if _, err := (&streamCopy{dest: errWriter{}, src: strings.NewReader("abcd")}).do(); !errors.Is(err, io.ErrShortWrite) {
-		t.Errorf("do with short writer = %v, want io.ErrShortWrite", err)
+	if _, err := (&streamCopy{dest: errWriter{}, src: strings.NewReader("abcd")}).do(); !errors.Is(err, io.ErrShortWrite) || !isWriteCopyError(err) {
+		t.Errorf("do with short writer = %v, want write error wrapping io.ErrShortWrite", err)
 	}
 }
 
