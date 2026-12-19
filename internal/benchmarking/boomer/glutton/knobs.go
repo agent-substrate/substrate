@@ -95,17 +95,38 @@ const (
 	readModeDigest = "digest"
 )
 
+// DurDir access modes: whether multi-file reads and overwrites step
+// sequentially (with TRUNCATE) or sample random files (with in-place OVERWRITE).
+const (
+	accessModeSequential = "sequential"
+	accessModeRandom     = "random"
+
+	// maxDurDirNumFiles bounds /runscript request size and per-cycle permutation
+	// allocations in multi-file mode.
+	maxDurDirNumFiles = 65536
+)
+
 // durDirKnobs is the DurdirUser slice.
 type durDirKnobs struct {
 	dynconfig.WaitTime
 	dynconfig.Lifecycle
-	// FileSize is the file written and re-read each cycle, in bytes; 0
-	// falls back to defaultFileSize.
+	// FileSize is the size of each file written and re-read, in bytes; 0
+	// falls back to defaultFileSize. Fixed per VU at bootstrap in multi-file mode.
 	FileSize int64 `json:"durdir_file_size_bytes"`
+	// ReadSize is the bytes read each cycle after bootstrap when NumFiles > 1
+	// (rounded up to whole files); 0 reads all NumFiles * FileSize bytes.
+	ReadSize int64 `json:"durdir_read_bytes"`
 	// ChurnSize is the bytes overwritten each cycle after bootstrap; 0
-	// rewrites the whole FileSize with TRUNCATE.
+	// rewrites all data. Rounded up to whole files in multi-file mode.
 	ChurnSize int64 `json:"durdir_churn_bytes"`
-	// ReadMode is readModeData or readModeDigest; empty reads as data.
+	// NumFiles is the number of files written and read via /runscript; 0 or 1
+	// uses the single-file path. Fixed per VU at bootstrap.
+	NumFiles int `json:"durdir_num_files"`
+	// AccessMode is accessModeSequential or accessModeRandom; empty reads as
+	// sequential. accessModeRandom requires NumFiles > 1.
+	AccessMode string `json:"durdir_access_mode"`
+	// ReadMode is readModeData or readModeDigest; empty reads as data. Applies
+	// to single-file mode only; multi-file /runscript always uses digest mode.
 	ReadMode string `json:"durdir_read_mode"`
 	// Template is the ActorTemplate name; empty falls back to
 	// defaultDurTemplate.
@@ -126,11 +147,29 @@ var durDirCodec = dynconfig.Typed[durDirKnobs]{
 		if k.FileSize > math.MaxInt32 {
 			return fmt.Errorf("durdir_file_size_bytes cannot exceed %d (2 GiB), got: %d", math.MaxInt32, k.FileSize)
 		}
+		if k.NumFiles < 0 {
+			return fmt.Errorf("durdir_num_files cannot be negative: %d", k.NumFiles)
+		}
+		if k.NumFiles > maxDurDirNumFiles {
+			return fmt.Errorf("durdir_num_files cannot exceed %d, got: %d", maxDurDirNumFiles, k.NumFiles)
+		}
+		if k.ReadSize < 0 {
+			return fmt.Errorf("durdir_read_bytes cannot be negative: %d", k.ReadSize)
+		}
+		if k.ReadSize > 0 && k.NumFiles <= 1 {
+			return fmt.Errorf("durdir_read_bytes requires durdir_num_files > 1 (got %d)", k.NumFiles)
+		}
 		if k.ChurnSize < 0 {
 			return fmt.Errorf("durdir_churn_bytes cannot be negative: %d", k.ChurnSize)
 		}
-		if k.ChurnSize > math.MaxInt32 {
-			return fmt.Errorf("durdir_churn_bytes cannot exceed %d (2 GiB), got: %d", math.MaxInt32, k.ChurnSize)
+		if k.NumFiles <= 1 && k.ChurnSize > math.MaxInt32 {
+			return fmt.Errorf("durdir_churn_bytes cannot exceed %d (2 GiB) in single-file mode, got: %d", math.MaxInt32, k.ChurnSize)
+		}
+		if k.AccessMode != "" && k.AccessMode != accessModeSequential && k.AccessMode != accessModeRandom {
+			return fmt.Errorf("invalid durdir_access_mode %q: must be %q or %q", k.AccessMode, accessModeSequential, accessModeRandom)
+		}
+		if k.AccessMode == accessModeRandom && k.NumFiles <= 1 {
+			return fmt.Errorf("durdir_access_mode %q requires durdir_num_files > 1 (got %d)", accessModeRandom, k.NumFiles)
 		}
 		if k.ReadMode != "" && k.ReadMode != readModeData && k.ReadMode != readModeDigest {
 			return fmt.Errorf("invalid durdir_read_mode %q: must be %q or %q", k.ReadMode, readModeData, readModeDigest)

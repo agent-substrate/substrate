@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"sync"
@@ -53,6 +55,7 @@ const (
 
 	writeDiskRoute = "/writedisk"
 	readDiskRoute  = "/readdisk"
+	runScriptRoute = "/runscript"
 
 	durDirTestFile = "bench-data"
 
@@ -155,9 +158,12 @@ type durDirUser struct {
 	actorName      string
 	templateName   string
 	userClass      string
+	numFiles       int
 	expectedDigest string
 	expectedSize   int64
 	diskCursor     int64
+	readCursor     int
+	fileCursor     int
 }
 
 func (u *durDirUser) ref() *ateapi.ObjectRef {
@@ -309,7 +315,41 @@ func (u *durDirUser) step(ctx context.Context, dynCfg durDirKnobs) {
 		return
 	}
 
-	// 3. Serve after resume (durability assertion: verify restored bytes)
+	// 3. Serve after resume (single-file: verify digest; multi-file: verify file count and byte totals)
+	if u.numFiles > 1 {
+		numFiles := u.numFiles
+		bootFileSize := u.expectedSize
+		readFiles := filesForBytes(numFiles, bootFileSize, dynCfg.ReadSize)
+		var readIndices []int
+		if dynCfg.AccessMode == accessModeRandom {
+			readIndices = randomFileIndices(numFiles, readFiles)
+		} else {
+			readIndices = sequentialFileIndices(numFiles, u.readCursor, readFiles)
+		}
+		if err := u.readMultiDiskIndices(ctx, "DurDirServeAfterResume", readIndices, bootFileSize); err != nil {
+			return
+		}
+		if err := u.readMultiDiskIndices(ctx, "DurDirServeWarm", readIndices, bootFileSize); err != nil {
+			return
+		}
+		if dynCfg.AccessMode != accessModeRandom {
+			u.readCursor = (u.readCursor + readFiles) % numFiles
+		}
+		churnFiles := filesForBytes(numFiles, bootFileSize, dynCfg.ChurnSize)
+		if dynCfg.AccessMode == accessModeRandom {
+			writeIndices := randomFileIndices(numFiles, churnFiles)
+			if err := u.writeMultiDiskIndices(ctx, "DurDirOverwrite", writeIndices, bootFileSize, gluttonpb.WriteMode_WRITE_MODE_OVERWRITE); err != nil {
+				return
+			}
+			return
+		}
+		writeIndices := sequentialFileIndices(numFiles, u.fileCursor, churnFiles)
+		if err := u.writeMultiDiskIndices(ctx, "DurDirOverwrite", writeIndices, bootFileSize, gluttonpb.WriteMode_WRITE_MODE_TRUNCATE); err != nil {
+			return
+		}
+		u.fileCursor = (u.fileCursor + churnFiles) % numFiles
+		return
+	}
 	if err := u.readDisk(ctx, "DurDirServeAfterResume", readMode); err != nil {
 		return
 	}
@@ -324,7 +364,9 @@ func (u *durDirUser) step(ctx context.Context, dynCfg durDirKnobs) {
 	writeSize := fileSize
 	writeMode := gluttonpb.WriteMode_WRITE_MODE_TRUNCATE
 	if dynCfg.ChurnSize > 0 && fileSize == u.expectedSize {
-		writeSize = dynCfg.ChurnSize
+		// Clamp to MaxInt32 in case a live config update switches to multi-file
+		// with ChurnSize > 2 GiB while this VU remains in single-file mode.
+		writeSize = min(dynCfg.ChurnSize, math.MaxInt32)
 		writeMode = gluttonpb.WriteMode_WRITE_MODE_OVERWRITE_ROTATE
 	}
 	if err := u.writeDisk(ctx, "DurDirOverwrite", writeSize, writeMode); err != nil {
@@ -339,6 +381,20 @@ func (u *durDirUser) bootstrap(ctx context.Context, dynCfg durDirKnobs) error {
 		return fmt.Errorf("initial resume failed")
 	}
 
+	if dynCfg.NumFiles > 1 {
+		allIndices := sequentialFileIndices(dynCfg.NumFiles, 0, dynCfg.NumFiles)
+		if err := u.writeMultiDiskIndices(ctx, "DurDirWrite", allIndices, fileSize, gluttonpb.WriteMode_WRITE_MODE_TRUNCATE); err != nil {
+			return fmt.Errorf("initial multi WriteDisk failed: %w", err)
+		}
+		if err := u.readMultiDiskIndices(ctx, "DurDirServeInitial", allIndices, fileSize); err != nil {
+			return fmt.Errorf("initial multi ReadDisk failed: %w", err)
+		}
+		u.numFiles = dynCfg.NumFiles
+		u.expectedSize = fileSize
+		return nil
+	}
+
+	u.numFiles = 1
 	// Initial write to create DurDir file
 	if err := u.writeDisk(ctx, "DurDirWrite", fileSize, gluttonpb.WriteMode_WRITE_MODE_TRUNCATE); err != nil {
 		return fmt.Errorf("initial WriteDisk failed: %w", err)
@@ -350,6 +406,130 @@ func (u *durDirUser) bootstrap(ctx context.Context, dynCfg durDirKnobs) error {
 	}
 
 	return nil
+}
+
+func durDirFileKey(idx int) string {
+	return fmt.Sprintf("%s-%04d", durDirTestFile, idx)
+}
+
+// filesForBytes returns ceil(budget / fileSize) clamped to [1, numFiles],
+// or numFiles when budget <= 0.
+func filesForBytes(numFiles int, fileSize, budget int64) int {
+	if budget <= 0 {
+		return numFiles
+	}
+	n := 1 + (budget-1)/fileSize
+	if n >= int64(numFiles) {
+		return numFiles
+	}
+	return int(n)
+}
+
+func sequentialFileIndices(numFiles, offset, count int) []int {
+	indices := make([]int, count)
+	for i := 0; i < count; i++ {
+		indices[i] = (offset + i) % numFiles
+	}
+	return indices
+}
+
+func randomFileIndices(totalFiles, count int) []int {
+	return rand.Perm(totalFiles)[:count]
+}
+
+func (u *durDirUser) writeMultiDiskIndices(ctx context.Context, metricName string, indices []int, fileSize int64, writeMode gluttonpb.WriteMode) error {
+	count := len(indices)
+	steps := make([]*gluttonpb.Step, count)
+	for i, idx := range indices {
+		steps[i] = &gluttonpb.Step{
+			Kind: &gluttonpb.Step_Operation{
+				Operation: &gluttonpb.Operation{
+					Requests: []*gluttonpb.Request{{
+						Kind: &gluttonpb.Request_WriteDisk{
+							WriteDisk: &gluttonpb.WriteDiskRequest{
+								Key:       durDirFileKey(idx),
+								Size:      int32(fileSize),
+								WriteMode: writeMode,
+							},
+						},
+					}},
+				},
+			},
+		}
+	}
+	req := &gluttonpb.RunScriptRequest{
+		Script: &gluttonpb.Block{Steps: steps},
+	}
+	body, err := proto.Marshal(req)
+	if err != nil {
+		bmetrics.RecordFailure("http", metricName, u.userClass, 0, err.Error())
+		return err
+	}
+	wantBytes := int64(count) * fileSize
+	_, err = u.httpProtoCall(ctx, metricName, runScriptRoute, body, func(respBytes []byte) error {
+		var resp gluttonpb.RunScriptResponse
+		if err := proto.Unmarshal(respBytes, &resp); err != nil {
+			return fmt.Errorf("unmarshal RunScriptResponse: %w", err)
+		}
+		stats := resp.GetResult().GetStats()
+		if stats.GetRequestsRun() != int64(count) {
+			return fmt.Errorf("RunScript write requests_run=%d, want %d", stats.GetRequestsRun(), count)
+		}
+		if stats.GetDiskBytesWritten() != wantBytes {
+			return fmt.Errorf("RunScript disk_bytes_written=%d, want %d", stats.GetDiskBytesWritten(), wantBytes)
+		}
+		return nil
+	})
+	return err
+}
+
+// readMultiDiskIndices reads each selected file via /runscript. RunScript only
+// returns aggregated Stats (discarding per-request Data and Sha256), so it
+// always uses READ_MODE_DIGEST_ONLY to stream files server-side without
+// allocating full-file heap copies in glutton, verifying file count and byte totals.
+func (u *durDirUser) readMultiDiskIndices(ctx context.Context, metricName string, indices []int, fileSize int64) error {
+	numFiles := len(indices)
+	steps := make([]*gluttonpb.Step, numFiles)
+	for i, idx := range indices {
+		steps[i] = &gluttonpb.Step{
+			Kind: &gluttonpb.Step_Operation{
+				Operation: &gluttonpb.Operation{
+					Requests: []*gluttonpb.Request{{
+						Kind: &gluttonpb.Request_ReadDisk{
+							ReadDisk: &gluttonpb.ReadDiskRequest{
+								Key:      durDirFileKey(idx),
+								ReadMode: gluttonpb.ReadMode_READ_MODE_DIGEST_ONLY,
+							},
+						},
+					}},
+				},
+			},
+		}
+	}
+	req := &gluttonpb.RunScriptRequest{
+		Script: &gluttonpb.Block{Steps: steps},
+	}
+	body, err := proto.Marshal(req)
+	if err != nil {
+		bmetrics.RecordFailure("http", metricName, u.userClass, 0, err.Error())
+		return err
+	}
+	wantBytes := int64(numFiles) * fileSize
+	_, err = u.httpProtoCall(ctx, metricName, runScriptRoute, body, func(respBytes []byte) error {
+		var resp gluttonpb.RunScriptResponse
+		if err := proto.Unmarshal(respBytes, &resp); err != nil {
+			return fmt.Errorf("unmarshal RunScriptResponse: %w", err)
+		}
+		stats := resp.GetResult().GetStats()
+		if stats.GetRequestsRun() != int64(numFiles) {
+			return fmt.Errorf("RunScript read requests_run=%d, want %d", stats.GetRequestsRun(), numFiles)
+		}
+		if stats.GetDiskBytesRead() != wantBytes {
+			return fmt.Errorf("RunScript disk_bytes_read=%d, want %d", stats.GetDiskBytesRead(), wantBytes)
+		}
+		return nil
+	})
+	return err
 }
 
 func (u *durDirUser) writeDisk(ctx context.Context, metricName string, size int64, mode gluttonpb.WriteMode) error {
