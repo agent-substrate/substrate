@@ -37,6 +37,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -556,6 +557,9 @@ func (r *LogsActorRunner) runFollow(ctx context.Context) error {
 		stream, err := r.streamer.StreamLogs(streamCtx, namespace, podName, opts)
 		if err != nil {
 			streamCancel()
+			if apierrors.IsForbidden(err) {
+				return fmt.Errorf("failed to stream logs from pod %s/%s: %w", namespace, podName, err)
+			}
 			vlogf(r.stderr, vBasic, "Failed to stream logs from pod %s/%s: %v; retrying in %s", namespace, podName, err, r.pollInterval)
 			select {
 			case <-ctx.Done():
