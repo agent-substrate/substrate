@@ -45,6 +45,15 @@ Use an expand and contract sequence for a schema replacement or removal:
 
 This sequence keeps the previous binary compatible during a rollout and a temporary binary rollback. A binary rollback does not roll back the schema.
 
+## Application-enforced referential integrity
+
+When a foreign key is replaced with application-level locking (such as `actors` and `tags` referencing `atespaces` via `insertIntoAtespace` and `DeleteAtespace`), follow the same expand-and-contract discipline:
+
+1. In release N, land the advisory locks, `EXISTS` guards, and parent-delete emptiness checks while keeping the `RESTRICT` foreign keys in place, so previous-release replicas cannot delete a non-empty parent during rollout or rollback.
+2. In release N+1, drop the foreign keys once every running replica enforces the application checks.
+
+Once `actors_atespace_fkey` and `tags_atespace_fk` are dropped, referential integrity depends on every insert path for `actors` and `tags` going through `insertIntoAtespace`. Do not add a direct `INSERT INTO actors` or `INSERT INTO tags` that bypasses it.
+
 ## Migration file rules
 
 Store migration files in `cmd/ateapi/internal/store/atepg/migrations`.
