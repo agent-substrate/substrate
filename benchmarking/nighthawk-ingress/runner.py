@@ -39,10 +39,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, TextIO
 
-import actors
-from nighthawk_common import output as output_mod
-import spec as spec_mod
-from nighthawk_common import spec as common_spec
+_BENCH_DIR = Path(__file__).resolve().parent.parent
+if (_BENCH_DIR / "runner_common").is_dir() and str(_BENCH_DIR) not in sys.path:
+    sys.path.append(str(_BENCH_DIR))
+
+import actors  # noqa: E402
+from nighthawk_common import output as output_mod  # noqa: E402
+import spec as spec_mod  # noqa: E402
+from nighthawk_common import spec as common_spec  # noqa: E402
+from runner_common.run_path import run_uri  # noqa: E402
+from runner_common.status_configmap import (  # noqa: E402
+    STATUS_CONFIGMAP_NAMESPACE,
+    write_status_configmap,
+)
 
 NIGHTHAWK_SERVICE = "nighthawk_service"
 ADAPTIVE_CLIENT = "nighthawk_adaptive_load_client"
@@ -224,12 +233,8 @@ def main() -> None:
     work_dir = Path(f"/tmp/{now.strftime('%Y%m%dT%H%M%SZ')}-nighthawk-runner")
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    stored_at = now if args.run_ts is None else datetime.fromtimestamp(args.run_ts, timezone.utc)
-    prefix = (
-        f"{args.dest.rstrip('/')}/runs/{args.name}"
-        f"/run_date={stored_at.strftime('%Y-%m-%d')}/run_ts={int(stored_at.timestamp())}"
-        f"/run_tag={args.tag}"
-    ) if args.dest else None
+    run_ts = int(now.timestamp()) if args.run_ts is None else args.run_ts
+    prefix = run_uri(args.dest, args.name, run_ts, args.tag)
 
     logs_path = work_dir / "logs.txt"
     spec_path = work_dir / "spec.textproto"
@@ -363,15 +368,15 @@ def main() -> None:
             stats_jsonl = (
                 stats_path.read_text(encoding="utf-8") if stats_path.exists() else None
             )
-            output_mod.write_status_configmap(args.status_configmap, status_json, stats_jsonl)
+            write_status_configmap(args.status_configmap, status_json, stats_jsonl)
             print(
-                f"Wrote status ConfigMap {output_mod.STATUS_CONFIGMAP_NAMESPACE}/{args.status_configmap}",
+                f"Wrote status ConfigMap {STATUS_CONFIGMAP_NAMESPACE}/{args.status_configmap}",
                 flush=True,
             )
         except Exception as e:
             print(
                 f"Error: failed to write status ConfigMap "
-                f"{output_mod.STATUS_CONFIGMAP_NAMESPACE}/{args.status_configmap}: {e}",
+                f"{STATUS_CONFIGMAP_NAMESPACE}/{args.status_configmap}: {e}",
                 file=sys.stderr,
                 flush=True,
             )

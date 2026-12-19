@@ -61,6 +61,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=protogen /out/nighthawk.desc /app/nighthawk.desc
 COPY benchmarking/nighthawk_common /app/nighthawk_common
+COPY benchmarking/runner_common /app/runner_common
 COPY benchmarking/nighthawk-egress/runner.py \
      benchmarking/nighthawk-egress/spec.py \
      /app/

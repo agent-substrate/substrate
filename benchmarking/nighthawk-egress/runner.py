@@ -38,14 +38,21 @@ import sys
 import time
 import traceback
 
-from nighthawk_common.output import (
-    STATUS_CONFIGMAP_NAMESPACE,
+_BENCH_DIR = Path(__file__).resolve().parent.parent
+if (_BENCH_DIR / "runner_common").is_dir() and str(_BENCH_DIR) not in sys.path:
+    sys.path.append(str(_BENCH_DIR))
+
+from nighthawk_common.output import (  # noqa: E402
     upload_files,
     write_artifacts,
+)
+from nighthawk_common.spec import spec_dict_to_textproto  # noqa: E402
+from runner_common.run_path import run_uri  # noqa: E402
+from runner_common.status_configmap import (  # noqa: E402
+    STATUS_CONFIGMAP_NAMESPACE,
     write_status_configmap,
 )
-from nighthawk_common.spec import spec_dict_to_textproto
-from spec import (
+from spec import (  # noqa: E402
     DEFAULT_CONCURRENCY,
     DEFAULT_TAIL_LATENCY_SLO_MS,
     MODE_URIS,
@@ -129,11 +136,8 @@ def main(argv: list[str] | None = None) -> int:
     now = datetime.now(timezone.utc)
     work_dir = Path(f"/tmp/{now.strftime('%Y%m%dT%H%M%SZ')}-nighthawk-egress-{args.mode}")
     work_dir.mkdir(parents=True, exist_ok=True)
-    stored_at = now if args.run_ts is None else datetime.fromtimestamp(args.run_ts, timezone.utc)
-    prefix = (
-        f"{args.dest.rstrip('/')}/runs/{args.name}"
-        f"/run_date={stored_at.strftime('%Y-%m-%d')}/run_ts={int(stored_at.timestamp())}/run_tag={args.tag}"
-    ) if args.dest else None
+    run_ts = int(now.timestamp()) if args.run_ts is None else args.run_ts
+    prefix = run_uri(args.dest, args.name, run_ts, args.tag)
     if prefix:
         print(f"Uploading to {prefix}", flush=True)
     logs_path = work_dir / "logs.txt"
