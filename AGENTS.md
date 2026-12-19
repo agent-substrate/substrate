@@ -5,7 +5,7 @@
 - Read `CONTRIBUTING.md`, including its "Using AI" section. You are responsible for everything your agent submits.
 - Say in the PR description that you used AI, and how. Don't add AI co-author or assisted-by trailers. Submit commits and PRs from your own account. We can't accept contributions from agent or bot accounts.
 - Agents must never sign off a commit as themselves. Only a human can certify the [DCO](https://developercertificate.org/).
-- Before asking for review, review your own diff. For substantial changes, also have a fresh agent session review it adversarially, then validate its findings and fix the confirmed issues.
+- Before asking for review, review your own diff. For non-trivial changes, also have a fresh agent session review it adversarially to catch trivial bugs before human review, then validate its findings and fix confirmed issues.
 - **Be brief.** Code comments, commit messages, PR descriptions and issues should be short, plain English, and read the way an experienced maintainer writes by hand. Reviewer time and agent context windows are limited.
   - `CONTRIBUTING.md` doesn't allow AI-generated commit messages, because they have usually been low quality and unreviewed. If you are asked to write one anyway, hold it to the same standard, and the person submitting it must review it.
   - Write short, direct sentences with one idea each, subject first.
@@ -29,6 +29,7 @@
 - Keep each PR to one change. Send refactors, cleanups and follow-ups as separate PRs. For how to batch small fixes, see "Optimizing PRs for review" in `CONTRIBUTING.md`.
 - Split a PR into commits that are easy to review in order. PRs are squash-merged, so only the branch `HEAD` needs to build and pass tests.
 - Follow "Contribution process" in `CONTRIBUTING.md`: search open issues and PRs before you start, and do not open a PR (including a draft or a small fix) without an issue labeled `ready-for-pr`.
+- When drafting an issue for discussion, distill it to the essential concepts so it is cheap to discuss. Treat prototype code as disposable and link to a branch or diff on your fork instead of opening a PR.
 - Link the `ready-for-pr` issue in the PR description (`Fixes #N` only if the PR fully fixes it, otherwise `Part of #N`), explain why the change is needed, and keep the description in sync with the final diff.
 - Rebase onto upstream `main` before opening a PR, and don't merge main into your branch. This file may have changed there. Follow that version.
 - When updating a PR, keep rebases and other changes in separate pushes, so reviewers can see what changed:
@@ -148,7 +149,7 @@ See the [metric registry](docs/guides/observability.md#the-metric-registry) sect
 
 1. Write tests for new behavior. Update tests when you change existing behavior. Consider the value of tests for future changes.
 2. Ensure changes do not break existing tests.
-3. Run `go test -race ./...` and `hack/verify-all.sh` locally before requesting a code review to catch common issues like missed copyright headers or formatting drift.
+3. Start with fast checks and work up to e2e before requesting review: run `hack/verify-all.sh` and `go test -race ./...` first, then `hack/run-e2e-kind.sh` (and `hack/run-e2e.sh` against a remote cluster such as GKE when relevant).
 4. For end-to-end tests involving the actual infrastructure, ensure you have a running cluster (on GKE, set up with `tools/setup-gcp` in [substrate-gke](https://github.com/ai-on-gke/substrate-gke)).
 5. A test that skips when a precondition is missing (Docker, a cluster, an artifact directory) must **fail** on it in CI, because a skip and a pass are the same exit code. Check for CI with a named predicate like `cmd/ateapi/internal/store/dockerenv.Required()` instead of an inline `os.Getenv("CI")`. Make sure the CI branch actually fails before merging. See `docs/dev/best-practices/ci-fail-closed.md`.
 
