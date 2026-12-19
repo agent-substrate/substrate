@@ -1163,7 +1163,8 @@ func (s *Atelet) Checkpoint(ctx context.Context, req *ateletpb.CheckpointRequest
 		// node and Checkpoint returns Unavailable: the caller can retry the
 		// suspend on the same assignment, which uploads the committed snapshot.
 		// Any other upload error, or a failed local copy, reaches the control
-		// plane as Internal without committing, which crashes the actor.
+		// plane as Internal without committing, which crashes the actor. A
+		// retry whose upload fails that way drops the committed snapshot.
 		if err := s.uploadExternalCheckpoint(opCtx, req, checkpointDir, sandboxRec); err != nil {
 			err = fmt.Errorf("while uploading external snapshot: %w", err)
 			if !retryableUpload(err) {
@@ -1208,8 +1209,10 @@ func (s *Atelet) Checkpoint(ctx context.Context, req *ateletpb.CheckpointRequest
 // Checkpoint that committed req's snapshot, canceling any pending background
 // upload report while a local snapshot is kept. Under UPLOAD_MODE_IMMEDIATE it
 // first makes the snapshot durable, as PromoteSnapshot does, since the
-// Checkpoint that committed it may have deferred its upload. It records in op
-// and dPersist what promoteLocalSnapshot records.
+// Checkpoint that committed it may have deferred its upload. If that upload
+// fails in a way a retry cannot fix, it drops the snapshot (see DropLocal), so
+// the Checkpoint ends as a first attempt refused that way does. It records in
+// op and dPersist what promoteLocalSnapshot records.
 func (s *Atelet) committedCheckpointState(ctx context.Context, req *ateletpb.CheckpointRequest, op *snapshotOp, dPersist *time.Duration) (*ateletpb.ActorSnapshotState, error) {
 	if req.GetUploadConfig().GetMode() == ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE {
 		uri, err := resources.ParseSnapshotURI(req.GetSnapshot().GetObject().GetSnapshotUri())
@@ -1226,6 +1229,11 @@ func (s *Atelet) committedCheckpointState(ctx context.Context, req *ateletpb.Che
 		}, uri, op, dPersist); err != nil {
 			if retryableUpload(err) {
 				return nil, apierror.Unavailable("%w", err)
+			}
+			// The control plane crashes the actor, so no upload or detach could
+			// finish the snapshot.
+			if ctx.Err() == nil {
+				s.snapshots.DropLocal(req.GetActorUid(), req.GetSnapshot())
 			}
 			return nil, err
 		}
