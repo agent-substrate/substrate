@@ -38,7 +38,7 @@ const (
 	// instruments through the OTLP collector.
 	agentGatewayRouterStatsPort = 15020
 	// Envoy exposes its Prometheus stats on the admin listener.
-	egressEnvoyAdminPort = 15000
+	egressEnvoyAdminPort = 9901
 	// routerEnvoyMetricsPort is the atenet-router's envoy-metrics port.
 	routerEnvoyMetricsPort = 9902
 )
