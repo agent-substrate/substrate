@@ -174,6 +174,47 @@ func TestCheckpointDurationShape(t *testing.T) {
 	}
 }
 
+// Only the error outcome carries an error.type.
+func TestRecordImageProvider(t *testing.T) {
+	for _, tc := range []struct {
+		outcome, errorType string
+		want               attribute.Set
+	}{{
+		outcome: ateattr.ImageProviderOutcomeSuccess,
+		want: attribute.NewSet(
+			ateattr.ImageProviderKey.String("nydus"),
+			ateattr.ImageProviderOutcomeKey.String(ateattr.ImageProviderOutcomeSuccess),
+		),
+	}, {
+		outcome:   ateattr.ImageProviderOutcomeError,
+		errorType: "Unavailable",
+		want: attribute.NewSet(
+			ateattr.ImageProviderKey.String("nydus"),
+			ateattr.ImageProviderOutcomeKey.String(ateattr.ImageProviderOutcomeError),
+			ateattr.ErrorTypeKey.String("Unavailable"),
+		),
+	}} {
+		t.Run(tc.outcome, func(t *testing.T) {
+			inst, reader := newTestInstruments(t)
+			inst.recordImageProvider(context.Background(), "nydus", tc.outcome, tc.errorType, time.Second)
+			requests, ok := collectHistogram(t, reader, imageProviderRequestsMetric).Data.(metricdata.Sum[int64])
+			if !ok || len(requests.DataPoints) != 1 {
+				t.Fatalf("%s = %+v, want one int64 sum datapoint", imageProviderRequestsMetric, requests)
+			}
+			if dp := requests.DataPoints[0]; dp.Value != 1 || !dp.Attributes.Equals(&tc.want) {
+				t.Errorf("%s datapoint = %v %v, want 1 %v", imageProviderRequestsMetric, dp.Value, dp.Attributes.ToSlice(), tc.want.ToSlice())
+			}
+			duration, ok := collectHistogram(t, reader, imageProviderDurationMetric).Data.(metricdata.Histogram[float64])
+			if !ok || len(duration.DataPoints) != 1 {
+				t.Fatalf("%s = %+v, want one float64 histogram datapoint", imageProviderDurationMetric, duration)
+			}
+			if dp := duration.DataPoints[0]; dp.Sum != 1 || !dp.Attributes.Equals(&tc.want) {
+				t.Errorf("%s datapoint = %v %v, want sum 1 %v", imageProviderDurationMetric, dp.Sum, dp.Attributes.ToSlice(), tc.want.ToSlice())
+			}
+		})
+	}
+}
+
 // TestCheckpointRecordsCleanup drives a Checkpoint: the node cleanup it does
 // once the snapshot commits lands in the cleanup phase, a failed upload returns
 // before it, and the phases fit in the total.
@@ -422,6 +463,50 @@ func TestCheckpointSnapshotKind(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := checkpointSnapshotKind(tt.req); got != tt.want {
 				t.Errorf("checkpointSnapshotKind() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRecordImageProviderCounters(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		record func(*Instruments)
+		want   attribute.Set
+	}{
+		{
+			name: imageProviderSetCredentialsFailuresMetric,
+			record: func(i *Instruments) {
+				i.recordImageProviderSetCredentialsFailure(context.Background(), "riptide", "Unavailable")
+			},
+			want: attribute.NewSet(ateattr.ImageProviderKey.String("riptide"), ateattr.ErrorTypeKey.String("Unavailable")),
+		},
+		{
+			name: imageProviderReconcileFailuresMetric,
+			record: func(i *Instruments) {
+				i.recordImageProviderReconcileFailure(context.Background(), "riptide", "overlay_spec")
+			},
+			want: attribute.NewSet(ateattr.ImageProviderKey.String("riptide"), ateattr.ErrorTypeKey.String("overlay_spec")),
+		},
+		{
+			name: imageProviderSuspendsMetric,
+			record: func(i *Instruments) {
+				i.recordImageProviderSuspend(context.Background(), ateattr.ImageProviderSuspendReasonLost, ateattr.ImageProviderSuspendResultFailed)
+			},
+			want: attribute.NewSet(
+				ateattr.ImageProviderSuspendReasonKey.String(ateattr.ImageProviderSuspendReasonLost),
+				ateattr.ImageProviderSuspendResultKey.String(ateattr.ImageProviderSuspendResultFailed)),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inst, reader := newTestInstruments(t)
+			tc.record(inst)
+			sum, ok := collectHistogram(t, reader, tc.name).Data.(metricdata.Sum[int64])
+			if !ok || len(sum.DataPoints) != 1 {
+				t.Fatalf("%s = %+v, want one int64 sum datapoint", tc.name, sum)
+			}
+			if dp := sum.DataPoints[0]; dp.Value != 1 || !dp.Attributes.Equals(&tc.want) {
+				t.Errorf("%s datapoint = %v %v, want 1 %v", tc.name, dp.Value, dp.Attributes.ToSlice(), tc.want.ToSlice())
 			}
 		})
 	}

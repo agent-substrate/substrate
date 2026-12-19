@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"testing"
 
+	"go.ate.dev/substrate/internal/imagecache"
 	"go.ate.dev/substrate/internal/roottest"
 	"golang.org/x/sys/unix"
 )
@@ -225,6 +226,49 @@ func TestSetNosuidNodev(t *testing.T) {
 		}
 		if gotRO := st.Flags&unix.ST_RDONLY != 0; gotRO != wantRO {
 			t.Errorf("%q: read-only = %v, want %v", path, gotRO, wantRO)
+		}
+	}
+}
+
+// StageMergedRootfs must stack only one host overlay on top of spec.LowerDirs
+// so a plugin-supplied Rootfs.dir that is itself an overlayfs (depth 1) stays
+// within Linux's FILESYSTEM_MAX_STACK_DEPTH (2).
+func TestStageMergedRootfs_OverlayBackedLower(t *testing.T) {
+	roottest.Require(t, "mounting overlayfs requires root")
+
+	layer1 := t.TempDir()
+	layer2 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(layer1, "base.txt"), []byte("base"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(layer2, "top.txt"), []byte("top"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a multi-layer plugin Rootfs.dir backed by a read-only overlayfs (depth 1).
+	pluginRootfs := t.TempDir()
+	opts := "lowerdir=" + layer2 + ":" + layer1
+	if err := unix.Mount("overlay", pluginRootfs, "overlay", unix.MS_RDONLY, opts); err != nil {
+		t.Fatalf("mounting plugin lower overlay: %v", err)
+	}
+	t.Cleanup(func() { _ = unix.Unmount(pluginRootfs, unix.MNT_DETACH) })
+
+	restoreID := "test-overlay-depth-" + filepath.Base(t.TempDir())
+	t.Cleanup(func() { CleanupSandboxState(t.Context(), restoreID) })
+	upperBase := t.TempDir()
+	spec := &imagecache.OverlaySpec{
+		LowerDirs: []string{pluginRootfs},
+		ExtraDirs: []string{"/workspace"},
+	}
+
+	if err := StageMergedRootfs(t.Context(), "", spec, upperBase, "app", restoreID, "c_app", false); err != nil {
+		t.Fatalf("StageMergedRootfs over overlay-backed lower: %v", err)
+	}
+
+	merged := SharedRootfsDir(restoreID, "c_app")
+	for _, want := range []string{"base.txt", "top.txt", "workspace", "proc", "sys", "dev"} {
+		if _, err := os.Stat(filepath.Join(merged, want)); err != nil {
+			t.Errorf("stat %q in merged rootfs: %v", want, err)
 		}
 	}
 }

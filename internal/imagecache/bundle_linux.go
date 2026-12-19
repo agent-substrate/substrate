@@ -51,7 +51,7 @@ func SetupBundleRootfs(bundlePath string) error {
 		return nil
 	}
 
-	for _, layerDir := range spec.Layers {
+	for _, layerDir := range spec.StoreLayers {
 		if err := FinalizeLayer(layerDir); err != nil {
 			return fmt.Errorf("while finalizing layer %q: %w", layerDir, err)
 		}
@@ -80,13 +80,13 @@ func SetupBundleRootfs(bundlePath string) error {
 		}
 	}
 
-	if len(spec.Layers) == 0 {
+	if len(spec.LowerDirs) == 0 {
 		// Degenerate zero-layer image: the empty rootfs dir plus ExtraDirs is
 		// all there is.
 		return createExtraDirs(rootfs, spec.ExtraDirs)
 	}
 
-	if err := mountOverlay(rootfs, overlayLowerDirs(spec.Layers), upper, work); err != nil {
+	if err := mountOverlay(rootfs, overlayLowerDirs(spec.LowerDirs), upper, work); err != nil {
 		return fmt.Errorf("while mounting overlay rootfs at %q: %w", rootfs, err)
 	}
 
@@ -97,7 +97,7 @@ func SetupBundleRootfs(bundlePath string) error {
 	// Repair merged directory metadata shadowed by implicitly-created parent
 	// dirs (see implicitdirs.go); the chmod/chowns copy up into this bundle's
 	// private upper, never into the shared pool.
-	fixups, err := resolveImplicitDirFixups(spec.Layers)
+	fixups, err := resolveImplicitDirFixups(spec.StoreLayers)
 	if err != nil {
 		return fmt.Errorf("while resolving implicit dir metadata: %w", err)
 	}
@@ -111,6 +111,95 @@ func SetupBundleRootfs(bundlePath string) error {
 	return nil
 }
 
+// PrepareBundle finalizes the Store layers in bundlePath's overlay spec and
+// mounts its image volumes without mounting <bundle>/rootfs. Callers that
+// assemble the merged rootfs overlay directly at another mountpoint (such as
+// ateworker-microvm) call PrepareBundle followed by MountBundleMergedRootfs so
+// only one host overlayfs is stacked on top of LowerDirs.
+func PrepareBundle(bundlePath string) (*OverlaySpec, error) {
+	spec, err := ReadSpec(bundlePath)
+	if err != nil {
+		return nil, err
+	}
+	if spec == nil {
+		return nil, nil
+	}
+	for _, layerDir := range spec.StoreLayers {
+		if err := FinalizeLayer(layerDir); err != nil {
+			return nil, fmt.Errorf("while finalizing layer %q: %w", layerDir, err)
+		}
+	}
+	if err := setupImageVolumes(bundlePath, spec.ImageVolumes); err != nil {
+		return nil, fmt.Errorf("while setting up image volumes: %w", err)
+	}
+	return spec, nil
+}
+
+// MountBundleMergedRootfs mounts a single host overlayfs at mountpoint using
+// spec.LowerDirs (or fallbackLower when spec is nil) as the read-only lower
+// and upper/work as the writable upper, with metacopy=off, index=off, volatile,
+// nosuid, and nodev. It creates spec.ExtraDirs and, unless skipDirFixups is
+// set (for restores whose upper already carries actor mutations), repairs
+// implicit directory metadata for spec.StoreLayers.
+func MountBundleMergedRootfs(mountpoint string, spec *OverlaySpec, fallbackLower, upper, work string, skipDirFixups bool) (retErr error) {
+	mounted := false
+	defer func() {
+		if retErr != nil && mounted {
+			_ = unix.Unmount(mountpoint, unix.MNT_DETACH)
+		}
+	}()
+
+	var lowers []string
+	if spec == nil {
+		lowers = []string{fallbackLower}
+	} else if len(spec.LowerDirs) > 0 {
+		lowers = overlayLowerDirs(spec.LowerDirs)
+	}
+
+	if len(lowers) == 0 {
+		// Degenerate zero-layer image: bind upper directly at mountpoint so
+		// guest writes still land in upper and travel in snapshots.
+		if err := unix.Mount(upper, mountpoint, "", unix.MS_BIND, ""); err != nil {
+			return fmt.Errorf("while binding zero-layer upper %q at %q: %w", upper, mountpoint, err)
+		}
+		mounted = true
+		attr := &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_NOSUID | unix.MOUNT_ATTR_NODEV}
+		if err := unix.MountSetattr(unix.AT_FDCWD, mountpoint, 0, attr); err != nil {
+			return fmt.Errorf("while setting nosuid,nodev on %q: %w", mountpoint, err)
+		}
+		if spec != nil {
+			return createExtraDirs(mountpoint, spec.ExtraDirs)
+		}
+		return nil
+	}
+
+	opts := overlayMountOptions{
+		metaCopyOff: true,
+		indexOff:    true,
+		mountAttrs:  unix.MOUNT_ATTR_NOSUID | unix.MOUNT_ATTR_NODEV,
+	}
+	if err := mountOverlayWithOptions(mountpoint, lowers, upper, work, opts); err != nil {
+		return fmt.Errorf("while mounting merged overlay rootfs at %q: %w", mountpoint, err)
+	}
+	mounted = true
+	if spec == nil {
+		return nil
+	}
+	if err := createExtraDirs(mountpoint, spec.ExtraDirs); err != nil {
+		return err
+	}
+	if !skipDirFixups && len(spec.StoreLayers) > 0 {
+		fixups, err := resolveImplicitDirFixups(spec.StoreLayers)
+		if err != nil {
+			return fmt.Errorf("while resolving implicit dir metadata: %w", err)
+		}
+		if err := applyDirFixups(mountpoint, fixups); err != nil {
+			return fmt.Errorf("while repairing implicit dir metadata: %w", err)
+		}
+	}
+	return nil
+}
+
 // setupImageVolumes exposes each image volume's contents read-only at its
 // bundle-local mount point, for the OCI spec to bind into the container.
 func setupImageVolumes(bundlePath string, volumes []ImageVolumeOverlay) error {
@@ -118,7 +207,7 @@ func setupImageVolumes(bundlePath string, volumes []ImageVolumeOverlay) error {
 		if err := validateImageVolumeName(vol.Name); err != nil {
 			return err
 		}
-		for _, layerDir := range vol.Layers {
+		for _, layerDir := range vol.StoreLayers {
 			if err := FinalizeLayer(layerDir); err != nil {
 				return fmt.Errorf("while finalizing layer %q of image volume %q: %w", layerDir, vol.Name, err)
 			}
@@ -130,19 +219,19 @@ func setupImageVolumes(bundlePath string, volumes []ImageVolumeOverlay) error {
 		}
 		_ = unix.Unmount(mountpoint, unix.MNT_DETACH)
 
-		if err := mountImageVolume(mountpoint, vol.Layers); err != nil {
+		if err := mountImageVolume(mountpoint, vol.LowerDirs); err != nil {
 			return fmt.Errorf("while mounting image volume %q: %w", vol.Name, err)
 		}
 	}
 	return nil
 }
 
-// mountImageVolume attaches layers read-only at mountpoint.
-func mountImageVolume(mountpoint string, layers []string) error {
-	if len(layers) == 1 {
+// mountImageVolume attaches lowerDirs read-only at mountpoint.
+func mountImageVolume(mountpoint string, lowerDirs []string) error {
+	if len(lowerDirs) == 1 {
 		// The kernel rejects a single lowerdir without an upperdir, so bind
-		// the layer's fs/ tree directly for the single-layer case.
-		fsDir := filepath.Join(layers[0], layerFSDirName)
+		// it directly for the single-layer case.
+		fsDir := lowerDirs[0]
 		if err := unix.Mount(fsDir, mountpoint, "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
 			return fmt.Errorf("while binding %q: %w", fsDir, err)
 		}
@@ -155,7 +244,7 @@ func mountImageVolume(mountpoint string, layers []string) error {
 		}
 		return nil
 	}
-	return mountOverlay(mountpoint, overlayLowerDirs(layers), "", "")
+	return mountOverlay(mountpoint, overlayLowerDirs(lowerDirs), "", "")
 }
 
 // mountOverlay attaches an overlay of lowers (top-most first) with the given
@@ -171,7 +260,17 @@ func mountImageVolume(mountpoint string, layers []string) error {
 // backported.
 // https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=24e16e385f2272b1a9df51337a5c32d28a29c7ad
 // https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/commit/?id=cc0918b3582c98f12cfb30bf7496496d14bff3e9
+type overlayMountOptions struct {
+	metaCopyOff bool
+	indexOff    bool
+	mountAttrs  uint64
+}
+
 func mountOverlay(mountpoint string, lowers []string, upper, work string) error {
+	return mountOverlayWithOptions(mountpoint, lowers, upper, work, overlayMountOptions{})
+}
+
+func mountOverlayWithOptions(mountpoint string, lowers []string, upper, work string, opts overlayMountOptions) error {
 	fsfd, err := unix.Fsopen("overlay", unix.FSOPEN_CLOEXEC)
 	if err != nil {
 		return fmt.Errorf("while opening overlay fs context: %w", err)
@@ -201,6 +300,16 @@ func mountOverlay(mountpoint string, lowers []string, upper, work string) error 
 			return err
 		}
 	}
+	if opts.metaCopyOff {
+		if err := set("metacopy", "off"); err != nil {
+			return err
+		}
+	}
+	if opts.indexOff {
+		if err := set("index", "off"); err != nil {
+			return err
+		}
+	}
 	// volatile: skip overlayfs's syncs on this upper, including the one it does
 	// at umount, which measured ~450ms per actor on GKE. The bundle upper holds
 	// only copy-ups made during one activation and atelet wipes it between them
@@ -214,7 +323,7 @@ func mountOverlay(mountpoint string, lowers []string, upper, work string) error 
 	if err := unix.FsconfigCreate(fsfd); err != nil {
 		return fmt.Errorf("while creating overlay superblock: %w%s%s", err, fsContextLog(fsfd), lowerdirAppendHint(err))
 	}
-	mfd, err := unix.Fsmount(fsfd, unix.FSMOUNT_CLOEXEC, 0)
+	mfd, err := unix.Fsmount(fsfd, unix.FSMOUNT_CLOEXEC, int(opts.mountAttrs))
 	if err != nil {
 		return fmt.Errorf("while creating overlay mount object: %w%s", err, fsContextLog(fsfd))
 	}

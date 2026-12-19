@@ -170,6 +170,10 @@ func TestKeySpellings(t *testing.T) {
 		{SnapshotFidelityKey, "ate.snapshot.fidelity"},
 		{SnapshotPhaseKey, "ate.snapshot.phase"},
 		{ImageCacheOutcomeKey, "ate.imagecache.outcome"},
+		{ImageProviderOutcomeKey, "ate.imageprovider.outcome"},
+		{ImageProviderKey, "ate.imageprovider.provider"},
+		{ImageProviderSuspendReasonKey, "ate.imageprovider.suspend.reason"},
+		{ImageProviderSuspendResultKey, "ate.imageprovider.suspend.result"},
 		{SchedulerOutcomeKey, "ate.scheduler.outcome"},
 		{ErrorTypeKey, "error.type"},
 		{OTLPRelayKey, "ate.otlp.relay"},
@@ -393,6 +397,16 @@ func TestMetricLabelValues(t *testing.T) {
 		{ImageCacheOutcomeError, "error"},
 		{ImageCacheOutcomeCancelled, "cancelled"},
 		{ImageCacheOutcomeTimeout, "timeout"},
+
+		{ImageProviderOutcomeSuccess, "success"},
+		{ImageProviderOutcomeDeclined, "declined"},
+		{ImageProviderOutcomeError, "error"},
+
+		{ImageProviderSuspendReasonDraining, "draining"},
+		{ImageProviderSuspendReasonLost, "lost"},
+		{ImageProviderSuspendResultAccepted, "accepted"},
+		{ImageProviderSuspendResultNotHosted, "not_hosted"},
+		{ImageProviderSuspendResultFailed, "failed"},
 
 		{SchedulerOutcomeAssigned, "assigned"},
 		{SchedulerOutcomeNoCapacity, "no_capacity"},

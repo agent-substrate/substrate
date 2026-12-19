@@ -408,6 +408,9 @@ jobs:
         sudo modprobe nfsd || true
     - name: Install CSI NFS driver
       run: go run ./cmd/ate-setup --kind setup csi nfs
+    - name: Install standalone Nydus image provider plugin
+      if: ${{ matrix.preview == 'on' }}
+      run: hack/setup-image-provider-nydus-kind.sh
     # Deploy only the demos for the class under test. The suites build their
     # actors from the counter and egress ActorTemplates for that class. The
     # egress demo's actors trust the CA the gateway mints its leaves from.

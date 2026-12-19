@@ -1,0 +1,165 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# image-provider-nydus runs on every node as a two-container DaemonSet:
+#   - nydus-snapshotter (native sidecar initContainer with restartPolicy: Always):
+#     containerd-nydus-grpc with one shared nydusd in FUSE mode
+#     (--fs-driver=fusedev), reading RAFS v6 images directly from their OCI
+#     registry. Kubelet starts it first, waits for its startupProbe before
+#     starting image-provider, and waits for image-provider to finish draining
+#     and exit before sending SIGTERM to nydus-snapshotter.
+#   - image-provider: the ImageProviderPlugin gRPC server on
+#     /run/ate/image-provider/plugin.sock, bind-mounting prepared rootfs trees
+#     under --mount-root=/var/lib/ate/image-provider.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: image-provider-nydus
+  namespace: ate-system
+  labels:
+    app: ate-image-provider
+spec:
+  selector:
+    matchLabels:
+      app: ate-image-provider
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 10%
+  template:
+    metadata:
+      labels:
+        app: ate-image-provider
+    spec:
+      # The atelet-critical-pods ResourceQuota in ate-system admits this class.
+      priorityClassName: system-node-critical
+      automountServiceAccountToken: false
+      # The plugin drains image holders for up to --drain-timeout (30m default),
+      # leaving headroom for nydus-snapshotter cleanup after image-provider exits.
+      terminationGracePeriodSeconds: 3600
+      tolerations:
+      - key: ate.dev/sandboxClass
+        operator: Exists
+        effect: NoSchedule
+      - key: cloud.google.com/compute-class
+        operator: Exists
+        effect: NoSchedule
+      initContainers:
+      - name: nydus-snapshotter
+        # Upstream v0.16.1 fixes the arm64 nydusd binary and adds fusedev
+        # credential hot-reload, but publishes per-arch tags instead of a
+        # multi-arch manifest list. Use manifests/overlays/arm64 (or
+        # manifests/overlays/kind-arm64) on arm64 nodes.
+        image: ghcr.io/containerd/nydus-snapshotter:v0.16.1-amd64@sha256:d60d533f28dd610c690d132b9d998fa3c4cb957f3d5acfd79be041433efd7ed7
+        restartPolicy: Always
+        command:
+        - /scripts/nydus-snapshotter.sh
+        env:
+        - name: REGISTRY_SCHEME
+          value: https
+        startupProbe:
+          exec:
+            command:
+            - /bin/sh
+            - -c
+            - >-
+              [ -s /tmp/expected-generation ] &&
+              [ -S /run/containerd-nydus/containerd-nydus-grpc.sock ] &&
+              [ "$(cat /tmp/expected-generation)" = "$(cat /run/containerd-nydus/generation 2>/dev/null)" ]
+          periodSeconds: 1
+          failureThreshold: 120
+        resources:
+          requests:
+            cpu: 100m
+            memory: 512Mi
+        securityContext:
+          privileged: true
+          readOnlyRootFilesystem: true
+          runAsUser: 0
+          runAsGroup: 0
+        volumeMounts:
+        - name: scripts
+          mountPath: /scripts
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+        - name: run-nydus
+          mountPath: /run/containerd-nydus
+        - name: nydus-root
+          mountPath: /var/lib/ate/image-provider-cache/nydus-snapshotter
+          mountPropagation: Bidirectional
+      containers:
+      - name: image-provider
+        image: ko://go.ate.dev/substrate/cmd/image-provider/nydus
+        args:
+        - --mount-root=/var/lib/ate/image-provider
+        - --nydus-generation-file=/run/containerd-nydus/generation
+        readinessProbe:
+          exec:
+            command:
+            - /ko-app/nydus
+            - --mount-root=/var/lib/ate/image-provider
+            - --probe
+          initialDelaySeconds: 2
+          periodSeconds: 2
+          timeoutSeconds: 3
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+        securityContext:
+          privileged: true
+          readOnlyRootFilesystem: true
+          runAsUser: 0
+          runAsGroup: 0
+        volumeMounts:
+        - name: run-ate-plugin
+          mountPath: /run/ate/image-provider
+        - name: ate-image-provider
+          mountPath: /var/lib/ate/image-provider
+          mountPropagation: Bidirectional
+        - name: ate-image-provider-cache
+          mountPath: /var/lib/ate/image-provider-cache
+          mountPropagation: Bidirectional
+        - name: run-nydus
+          mountPath: /run/containerd-nydus
+      volumes:
+      - name: scripts
+        configMap:
+          name: image-provider-nydus-scripts
+          defaultMode: 0555
+      - name: tmp
+        emptyDir:
+          medium: Memory
+          sizeLimit: 1Mi
+      - name: run-nydus
+        emptyDir:
+          medium: Memory
+          sizeLimit: 16Mi
+      - name: run-ate-plugin
+        hostPath:
+          path: /run/ate/image-provider
+          type: DirectoryOrCreate
+      - name: ate-image-provider
+        hostPath:
+          path: /var/lib/ate/image-provider
+          type: DirectoryOrCreate
+      - name: ate-image-provider-cache
+        hostPath:
+          path: /var/lib/ate/image-provider-cache
+          type: DirectoryOrCreate
+      - name: nydus-root
+        hostPath:
+          path: /var/lib/ate/image-provider-cache/nydus-snapshotter
+          type: DirectoryOrCreate

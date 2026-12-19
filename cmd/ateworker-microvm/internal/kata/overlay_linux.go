@@ -41,6 +41,7 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/child"
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/third_party/kata/agentpb"
+	"go.ate.dev/substrate/internal/imagecache"
 	"go.ate.dev/substrate/internal/ocispec"
 	"golang.org/x/sys/unix"
 )
@@ -247,21 +248,26 @@ func StageImageVolume(ctx context.Context, src, id, cid, volumeName string) erro
 	return nil
 }
 
-// StageMergedRootfs mounts overlay(lower = the OCI image bundle rootfs, upper/work =
-// the actor's host rootfs-upper dirs for name) at SharedDir(restoreID)/<cid>/rootfs —
-// the merged tree the ONE virtiofsd serves and the guest runs the container on
-// directly. The host kernel owns the overlay (the canonical ext4-upper case: no
-// special mount options, whiteouts/opaque markers are ordinary trusted.overlay.*
-// metadata in the upper), and the lower stays pristine (overlayfs never writes below).
+// SharedRootfsDir is the host path under virtiofsd's served tree where one
+// container's merged rootfs overlay is mounted.
+func SharedRootfsDir(restoreID, cid string) string {
+	return filepath.Join(SharedDir(restoreID), cid, "rootfs")
+}
+
+// StageMergedRootfs mounts a single host overlay at SharedRootfsDir(restoreID, cid)
+// using spec.LowerDirs (or bundleRootfs when spec is nil) as read-only lowers
+// and upper/work under upperBase as the actor's writable upper. Keeping this to
+// one host overlay ensures a plugin-supplied Rootfs.dir that is itself one
+// overlayfs deep stays within Linux's FILESYSTEM_MAX_STACK_DEPTH (2).
 //
 // The merged path is identical on every node — find-paths migration re-opens the
 // guest's open files by path — given a deterministic image unpack plus the upper
 // re-materialized from the snapshot tar (see cmd/ateworker-microvm/rootfsupper.go).
-func StageMergedRootfs(ctx context.Context, bundleRootfs, upperBase, name, restoreID, cid string) error {
+func StageMergedRootfs(ctx context.Context, bundleRootfs string, spec *imagecache.OverlaySpec, upperBase, name, restoreID, cid string, skipDirFixups bool) error {
 	if name == "" || cid == "" {
 		return fmt.Errorf("StageMergedRootfs: empty container name or id")
 	}
-	dst := filepath.Join(SharedDir(restoreID), cid, "rootfs")
+	dst := SharedRootfsDir(restoreID, cid)
 	_, work := UpperWorkDirs(upperBase, name)
 	// Drop any stale mount first (lazy if busy), then ensure clean mountpoints.
 	Unmount(dst)
@@ -277,28 +283,7 @@ func StageMergedRootfs(ctx context.Context, bundleRootfs, upperBase, name, resto
 	if err != nil {
 		return err
 	}
-	// metacopy=off,index=off: pinned rather than inherited from the host's
-	// overlay module defaults. Both features record file-handle references to
-	// LOWER inodes in the upper (a metacopy'd file is a data-less upper entry
-	// whose trusted.overlay.origin handle is where the data lives), and the
-	// snapshot tar preserves trusted.overlay.* verbatim — but restore rebuilds
-	// the lower from the OCI bundle with fresh inodes, so a preserved handle
-	// goes stale and the file turns silently unreadable after resume. With both
-	// off, every copy-up is a full data copy and the upper is self-contained —
-	// the portability the find-paths comment above promises. (redirect_dir is
-	// path-based and travels fine, so it stays at the kernel default.)
-	// volatile: skip the sync overlayfs would otherwise do on this upper,
-	// including at umount. The upper is throwaway — it is tarred into the
-	// snapshot and then deleted — so the durability volatile gives up is
-	// durability we do not use. It refuses to mount over a workdir left dirty by
-	// a previous volatile mount, hence the wipe above.
-	// nosuid,nodev: the upper is restored from a snapshot, and nothing on the
-	// host should honor a setuid bit or device node in it. The guest sees the
-	// tree over virtio-fs under its own mount flags, so this changes nothing
-	// for it.
-	opts := "lowerdir=" + bundleRootfs + ",upperdir=" + upper + ",workdir=" + work +
-		",metacopy=off,index=off,volatile"
-	if err := unix.Mount("overlay", dst, "overlay", unix.MS_NOSUID|unix.MS_NODEV, opts); err != nil {
+	if err := imagecache.MountBundleMergedRootfs(dst, spec, bundleRootfs, upper, work, skipDirFixups); err != nil {
 		return fmt.Errorf("mounting merged rootfs overlay at %q: %w", dst, err)
 	}
 	// Ensure the standard OCI mountpoints exist even for minimal images: the container

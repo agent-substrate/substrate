@@ -27,8 +27,13 @@ import (
 )
 
 const (
-	restoreDurationMetric    = "ate.actor.restore.duration"
-	checkpointDurationMetric = "ate.actor.checkpoint.duration"
+	restoreDurationMetric                     = "ate.actor.restore.duration"
+	checkpointDurationMetric                  = "ate.actor.checkpoint.duration"
+	imageProviderRequestsMetric               = "ate.imageprovider.requests"
+	imageProviderDurationMetric               = "ate.imageprovider.duration"
+	imageProviderReconcileFailuresMetric      = "ate.imageprovider.reconcile.failures"
+	imageProviderSuspendsMetric               = "ate.imageprovider.suspends"
+	imageProviderSetCredentialsFailuresMetric = "ate.imageprovider.set_credentials.failures"
 )
 
 // snapshotPhaseBuckets have to cover both ends of a phase breakdown: a warm OCI
@@ -36,11 +41,16 @@ const (
 // fetching a multi-GiB snapshot runs for tens of seconds.
 var snapshotPhaseBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60}
 
-// Instruments holds atelet's cold-start histograms. A nil *Instruments is a
+// Instruments holds atelet's cold-start instruments. A nil *Instruments is a
 // valid no-op, so call sites need no guard.
 type Instruments struct {
-	restoreDuration    metric.Float64Histogram
-	checkpointDuration metric.Float64Histogram
+	restoreDuration                     metric.Float64Histogram
+	checkpointDuration                  metric.Float64Histogram
+	imageProviderRequests               metric.Int64Counter
+	imageProviderDuration               metric.Float64Histogram
+	imageProviderReconcileFailures      metric.Int64Counter
+	imageProviderSuspends               metric.Int64Counter
+	imageProviderSetCredentialsFailures metric.Int64Counter
 }
 
 func NewInstruments(meter metric.Meter) (*Instruments, error) {
@@ -64,10 +74,109 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 		return nil, fmt.Errorf("create %s histogram: %w", checkpointDurationMetric, err)
 	}
 
+	imageProviderRequests, err := meter.Int64Counter(
+		imageProviderRequestsMetric,
+		metric.WithUnit("{request}"),
+		metric.WithDescription("Number of requests to the image provider plugin on the node, by provider and outcome."),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create %s counter: %w", imageProviderRequestsMetric, err)
+	}
+
+	imageProviderDuration, err := meter.Float64Histogram(
+		imageProviderDurationMetric,
+		metric.WithUnit("s"),
+		metric.WithDescription("Time the image provider plugin on the node takes to answer for one image: SetCredentials and PrepareImage, without a pull into the image cache."),
+		metric.WithExplicitBucketBoundaries(snapshotPhaseBuckets...),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create %s histogram: %w", imageProviderDurationMetric, err)
+	}
+
+	imageProviderSetCredentialsFailures, err := meter.Int64Counter(
+		imageProviderSetCredentialsFailuresMetric,
+		metric.WithUnit("{failure}"),
+		metric.WithDescription("Number of failed SetCredentials calls that refresh the registry credentials of image provider holders on the node."),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create %s counter: %w", imageProviderSetCredentialsFailuresMetric, err)
+	}
+
+	imageProviderReconcileFailures, err := meter.Int64Counter(
+		imageProviderReconcileFailuresMetric,
+		metric.WithUnit("{failure}"),
+		metric.WithDescription("Number of failed reconciles of the image provider plugin's holders on the node."),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create %s counter: %w", imageProviderReconcileFailuresMetric, err)
+	}
+
+	imageProviderSuspends, err := meter.Int64Counter(
+		imageProviderSuspendsMetric,
+		metric.WithUnit("{suspend}"),
+		metric.WithDescription("Number of requests to suspend actors with image provider holders on the node, by reason and result."),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create %s counter: %w", imageProviderSuspendsMetric, err)
+	}
+
 	return &Instruments{
-		restoreDuration:    restoreDuration,
-		checkpointDuration: checkpointDuration,
+		restoreDuration:                     restoreDuration,
+		checkpointDuration:                  checkpointDuration,
+		imageProviderRequests:               imageProviderRequests,
+		imageProviderDuration:               imageProviderDuration,
+		imageProviderReconcileFailures:      imageProviderReconcileFailures,
+		imageProviderSuspends:               imageProviderSuspends,
+		imageProviderSetCredentialsFailures: imageProviderSetCredentialsFailures,
 	}, nil
+}
+
+// recordImageProvider records one request to the image provider plugin that
+// took d. errorType is set only for ImageProviderOutcomeError.
+func (i *Instruments) recordImageProvider(ctx context.Context, provider, outcome, errorType string, d time.Duration) {
+	if i == nil {
+		return
+	}
+	attrs := []attribute.KeyValue{
+		ateattr.ImageProviderKey.String(provider),
+		ateattr.ImageProviderOutcomeKey.String(outcome),
+	}
+	if errorType != "" {
+		attrs = append(attrs, ateattr.ErrorTypeKey.String(errorType))
+	}
+	opt := metric.WithAttributes(attrs...)
+	i.imageProviderRequests.Add(ctx, 1, opt)
+	i.imageProviderDuration.Record(ctx, d.Seconds(), opt)
+}
+
+// recordImageProviderSetCredentialsFailure records one failed SetCredentials
+// call that refreshes credentials.
+func (i *Instruments) recordImageProviderSetCredentialsFailure(ctx context.Context, provider, errorType string) {
+	if i == nil {
+		return
+	}
+	i.imageProviderSetCredentialsFailures.Add(ctx, 1, metric.WithAttributes(
+		ateattr.ImageProviderKey.String(provider), ateattr.ErrorTypeKey.String(errorType)))
+}
+
+// recordImageProviderReconcileFailure records one failed reconcile of the
+// plugin's holders.
+func (i *Instruments) recordImageProviderReconcileFailure(ctx context.Context, provider, errorType string) {
+	if i == nil {
+		return
+	}
+	i.imageProviderReconcileFailures.Add(ctx, 1, metric.WithAttributes(
+		ateattr.ImageProviderKey.String(provider), ateattr.ErrorTypeKey.String(errorType)))
+}
+
+// recordImageProviderSuspend records one request to suspend an actor with
+// image provider holders.
+func (i *Instruments) recordImageProviderSuspend(ctx context.Context, reason, result string) {
+	if i == nil {
+		return
+	}
+	i.imageProviderSuspends.Add(ctx, 1, metric.WithAttributes(
+		ateattr.ImageProviderSuspendReasonKey.String(reason), ateattr.ImageProviderSuspendResultKey.String(result)))
 }
 
 // snapshotOp is the dimension set shared by every phase of one restore or
