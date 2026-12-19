@@ -162,6 +162,28 @@ func exactlyOneArg(argPlaceholder string, requiredFlags ...string) cobra.Positio
 	}
 }
 
+// atLeastOneArg validates that the command received one or more positional
+// arguments (named argPlaceholder, e.g. "<actor-name>") and that all
+// requiredFlags were set, reporting everything missing in a single error.
+func atLeastOneArg(argPlaceholder string, requiredFlags ...string) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if err := checkSwallowedFlags(cmd); err != nil {
+			return err
+		}
+		missingFlags := missingRequiredFlags(cmd, requiredFlags)
+		if len(args) == 0 {
+			if len(missingFlags) > 0 {
+				return usageErrorf("missing required argument %s and %s", argPlaceholder, formatMissingFlagsClause(missingFlags))
+			}
+			return usageErrorf("missing required argument %s", argPlaceholder)
+		}
+		if len(missingFlags) > 0 {
+			return usageErrorf("missing %s", formatMissingFlagsClause(missingFlags))
+		}
+		return nil
+	}
+}
+
 // noArgs validates that the command received no positional arguments and that
 // all requiredFlags were set. If extraArgHint is non-empty, it is included in
 // the error when an unexpected positional argument is passed.

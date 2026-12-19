@@ -17,10 +17,13 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,6 +45,211 @@ func TestActorCommandArgs(t *testing.T) {
 		{name: "get", command: getActorsCmd, args: []string{"actor-1"}},
 		{name: "get multiple", command: getActorsCmd, args: []string{"actor-1", "actor-2"}},
 	})
+}
+
+type fakeActorDeleter struct {
+	fn func(ctx context.Context, req *ateapi.DeleteActorRequest) error
+}
+
+func (f *fakeActorDeleter) DeleteActor(ctx context.Context, in *ateapi.DeleteActorRequest, _ ...grpc.CallOption) (*ateapi.Actor, error) {
+	if err := f.fn(ctx, in); err != nil {
+		return nil, err
+	}
+	return &ateapi.Actor{}, nil
+}
+
+func TestDeleteActors(t *testing.T) {
+	notFound := status.Error(codes.NotFound, "not found")
+	unavailable := status.Error(codes.Unavailable, "unavailable")
+
+	tests := []struct {
+		name           string
+		names          []string
+		ignoreNotFound bool
+		errsByName     map[string]error
+		wantErrSubstr  string
+		wantDeleted    []string
+	}{
+		{
+			name:        "single actor succeeds",
+			names:       []string{"a1"},
+			wantDeleted: []string{"a1"},
+		},
+		{
+			name:          "single actor not found fails by default",
+			names:         []string{"a1"},
+			errsByName:    map[string]error{"a1": notFound},
+			wantErrSubstr: "NotFound",
+		},
+		{
+			name:           "single actor not found ignored",
+			names:          []string{"a1"},
+			ignoreNotFound: true,
+			errsByName:     map[string]error{"a1": notFound},
+		},
+		{
+			name:           "multiple actors ignore not found and delete the rest",
+			names:          []string{"a1", "a2", "a3"},
+			ignoreNotFound: true,
+			errsByName:     map[string]error{"a2": notFound},
+			wantDeleted:    []string{"a1", "a3"},
+		},
+		{
+			name:           "multiple actors partial failure still deletes remaining actors",
+			names:          []string{"a1", "a2", "a3"},
+			ignoreNotFound: true,
+			errsByName:     map[string]error{"a1": notFound, "a2": unavailable},
+			wantErrSubstr:  "failed to delete 1 of 3 actors",
+			wantDeleted:    []string{"a3"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var seen []string
+			client := &fakeActorDeleter{fn: func(_ context.Context, req *ateapi.DeleteActorRequest) error {
+				if got := req.GetActor().GetAtespace(); got != "benchmark-workloads" {
+					t.Errorf("atespace = %q, want benchmark-workloads", got)
+				}
+				name := req.GetActor().GetName()
+				mu.Lock()
+				seen = append(seen, name)
+				mu.Unlock()
+				return tc.errsByName[name]
+			}}
+
+			var out bytes.Buffer
+			err := deleteActors(context.Background(), client, "benchmark-workloads", tc.names, tc.ignoreNotFound, &out)
+			if tc.wantErrSubstr == "" {
+				if err != nil {
+					t.Fatalf("deleteActors() error = %v, want nil", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErrSubstr) {
+				t.Fatalf("deleteActors() error = %v, want substring %q", err, tc.wantErrSubstr)
+			}
+
+			slices.Sort(seen)
+			wantSeen := slices.Clone(tc.names)
+			slices.Sort(wantSeen)
+			if !slices.Equal(seen, wantSeen) {
+				t.Errorf("called DeleteActor for %v, want %v", seen, wantSeen)
+			}
+
+			var gotLines []string
+			for line := range strings.SplitSeq(strings.TrimSpace(out.String()), "\n") {
+				if line != "" {
+					gotLines = append(gotLines, line)
+				}
+			}
+			slices.Sort(gotLines)
+			var wantLines []string
+			for _, name := range tc.wantDeleted {
+				wantLines = append(wantLines, fmt.Sprintf("actor %q deleted", name))
+			}
+			slices.Sort(wantLines)
+			if !slices.Equal(gotLines, wantLines) {
+				t.Errorf("stdout lines = %v, want %v", gotLines, wantLines)
+			}
+		})
+	}
+}
+
+func TestDeleteActorsConcurrentAndErrorCap(t *testing.T) {
+	// Verify multiple actors execute concurrently and never exceed deleteActorConcurrency.
+	const n = deleteActorConcurrency * 2
+	names := make([]string, n)
+	for i := range n {
+		names[i] = fmt.Sprintf("a-%d", i)
+	}
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	release := make(chan struct{})
+	capReached := make(chan struct{}, 1)
+
+	client := &fakeActorDeleter{fn: func(_ context.Context, _ *ateapi.DeleteActorRequest) error {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		if cur >= deleteActorConcurrency {
+			select {
+			case capReached <- struct{}{}:
+			default:
+			}
+		}
+		<-release
+		inFlight.Add(-1)
+		return nil
+	}}
+
+	go func() {
+		<-capReached
+		close(release)
+	}()
+
+	var out bytes.Buffer
+	if err := deleteActors(context.Background(), client, "s", names, true, &out); err != nil {
+		t.Fatalf("deleteActors() error = %v", err)
+	}
+	if got := int(maxInFlight.Load()); got < 2 || got > deleteActorConcurrency {
+		t.Errorf("max concurrent DeleteActor calls = %d, want in [2, %d]", got, deleteActorConcurrency)
+	}
+
+	// Verify error reporting caps at maxReportedDeleteErrors and summarizes the rest.
+	errClient := &fakeActorDeleter{fn: func(_ context.Context, _ *ateapi.DeleteActorRequest) error {
+		return status.Error(codes.Unavailable, "down")
+	}}
+	err := deleteActors(context.Background(), errClient, "s", names, true, &bytes.Buffer{})
+	if err == nil {
+		t.Fatal("expected error when all deletes fail")
+	}
+	wantSummary := fmt.Sprintf("... and %d more errors", n-maxReportedDeleteErrors)
+	if !strings.Contains(err.Error(), wantSummary) {
+		t.Errorf("error = %q, want substring %q", err.Error(), wantSummary)
+	}
+}
+
+func TestDeleteActorIgnoreNotFoundFlagDefault(t *testing.T) {
+	flag := deleteActorCmd.Flags().Lookup("ignore-not-found")
+	if flag == nil {
+		t.Fatal("delete actor has no --ignore-not-found flag")
+	}
+	if got, want := flag.DefValue, "false"; got != want {
+		t.Errorf("--ignore-not-found default = %q, want %q", got, want)
+	}
+}
+
+func TestDeleteActorsContextCancellation(t *testing.T) {
+	const n = 200
+	names := make([]string, n)
+	for i := range n {
+		names[i] = fmt.Sprintf("a-%d", i)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var calls atomic.Int32
+	client := &fakeActorDeleter{fn: func(callCtx context.Context, _ *ateapi.DeleteActorRequest) error {
+		if calls.Add(1) == 1 {
+			cancel()
+			return nil
+		}
+		<-callCtx.Done()
+		return callCtx.Err()
+	}}
+
+	var out bytes.Buffer
+	err := deleteActors(ctx, client, "s", names, true, &out)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("deleteActors() error = %v, want context.Canceled", err)
+	}
+	if got := int(calls.Load()); got >= n {
+		t.Errorf("DeleteActor called %d times, want < %d after mid-batch cancellation", got, n)
+	}
 }
 
 func TestBuildCreateActorRequest(t *testing.T) {

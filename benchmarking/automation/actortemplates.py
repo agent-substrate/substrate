@@ -27,11 +27,13 @@ fails, and its output is already in the log.
 """
 
 import atexit
+import concurrent.futures
 import functools
 import json
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -42,6 +44,9 @@ from util import run
 ATESPACE = "benchmark-workloads"
 POLL_INTERVAL_SECS = 5
 DELETE_TIMEOUT_SECS = 600
+DELETE_BATCH_SIZE = 2000
+DELETE_CONCURRENCY = 4
+MAX_CONSECUTIVE_DELETE_FAILURES = 3
 
 
 def otlp_endpoint() -> str:
@@ -170,6 +175,10 @@ def _delete_actors(kubectl_ate: str, templates: list[str]) -> None:
     # By UID, so an actor recreated under a deleted one's name while a runner
     # is still shutting down is deleted too.
     deleted: set[str] = set()
+    legacy_delete = False
+    prev_left_count: int | None = None
+    consecutive_failures = 0
+    last_error = ""
     deadline = time.monotonic() + DELETE_TIMEOUT_SECS
     while True:
         left = [
@@ -181,18 +190,255 @@ def _delete_actors(kubectl_ate: str, templates: list[str]) -> None:
         ]
         if not left:
             return
+        if prev_left_count is not None and len(left) < prev_left_count:
+            consecutive_failures = 0
         # Delete each actor once, including any created concurrently after the
-        # first listing.
-        for meta in left:
-            if time.monotonic() >= deadline:
-                raise RuntimeError(f"{len(left)} actors still listed after {DELETE_TIMEOUT_SECS}s")
-            if meta["uid"] not in deleted:
-                actor_atespace = meta.get("atespace", ATESPACE)
-                _run_unless(kubectl_ate, ["delete", "actor", meta["name"], "-a", actor_atespace], "NotFound")
-                deleted.add(meta["uid"])
+        # first listing. Group by atespace and chunk so kubectl-ate reuses one
+        # gRPC connection per batch instead of spawning a subprocess per actor.
+        deleted_before_pass = len(deleted)
+        pending = [meta for meta in left if meta["uid"] not in deleted]
+        if pending:
+            try:
+                if legacy_delete:
+                    _delete_actors_serial(kubectl_ate, pending, deleted, deadline)
+                else:
+                    try:
+                        batch_errors = _delete_actor_batches(kubectl_ate, pending, deleted, deadline)
+                    except _BatchDeleteUnsupported:
+                        print(
+                            "Warning: kubectl-ate does not support batched delete actor "
+                            "--ignore-not-found; falling back to serial actor deletion",
+                            flush=True,
+                        )
+                        legacy_delete = True
+                        remaining_pending = [meta for meta in pending if meta["uid"] not in deleted]
+                        _delete_actors_serial(kubectl_ate, remaining_pending, deleted, deadline)
+                        batch_errors = []
+                    if batch_errors:
+                        last_error = batch_errors[-1]
+                        consecutive_failures += 1
+                        print(
+                            f"Warning: {len(batch_errors)} actor delete batch(es) failed "
+                            f"({consecutive_failures}/{MAX_CONSECUTIVE_DELETE_FAILURES} "
+                            f"consecutive passes with delete errors): {last_error}",
+                            flush=True,
+                        )
+                        if consecutive_failures >= MAX_CONSECUTIVE_DELETE_FAILURES:
+                            raise RuntimeError(last_error)
+            except _DeleteTimeout as exc:
+                err_detail = exc.last_error or last_error
+                raise _timeout_error(len(left), len(deleted) - deleted_before_pass, err_detail) from None
+        prev_left_count = len(left)
         if time.monotonic() >= deadline:
-            raise RuntimeError(f"{len(left)} actors still listed after {DELETE_TIMEOUT_SECS}s")
+            raise _timeout_error(len(left), len(deleted) - deleted_before_pass, last_error)
         time.sleep(POLL_INTERVAL_SECS)
+
+
+class _BatchDeleteUnsupported(Exception):
+    """Raised when an older kubectl-ate binary rejects multi-actor delete flags/args."""
+
+
+class _Aborted(Exception):
+    """Raised internally when a worker is stopped because another worker aborted the round."""
+
+
+class _DeleteTimeout(Exception):
+    """Raised internally when actor deletion hits the overall deadline."""
+
+    def __init__(self, last_error: str = "") -> None:
+        super().__init__(last_error)
+        self.last_error = last_error
+
+
+def _timeout_error(total_left: int, deleted_in_pass: int, last_error: str = "") -> RuntimeError:
+    detail = f"; last delete error: {last_error}" if last_error else ""
+    if deleted_in_pass > 0:
+        remaining = max(0, total_left - deleted_in_pass)
+        return RuntimeError(
+            f"{remaining} actors still pending after {DELETE_TIMEOUT_SECS}s "
+            f"(started pass with {total_left}, {deleted_in_pass} confirmed deleted){detail}"
+        )
+    return RuntimeError(f"{total_left} actors still listed after {DELETE_TIMEOUT_SECS}s{detail}")
+
+
+def _unsupported_batch_delete(stderr: str) -> bool:
+    return (
+        ("unknown flag" in stderr and "--ignore-not-found" in stderr)
+        or "expected 1 <actor-name> argument" in stderr
+        or "accepts 1 arg(s)" in stderr
+    )
+
+
+def _terminate_active(active_procs: set[subprocess.Popen], procs_lock: threading.Lock) -> None:
+    with procs_lock:
+        procs = list(active_procs)
+    for proc in procs:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+
+
+def _run_interruptible(
+    cmd: list[str],
+    *,
+    timeout: float,
+    active_procs: set[subprocess.Popen],
+    procs_lock: threading.Lock,
+    stop: threading.Event,
+) -> subprocess.CompletedProcess:
+    with procs_lock:
+        if stop.is_set():
+            raise _Aborted()
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        active_procs.add(proc)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+    except subprocess.TimeoutExpired:
+        proc.terminate()
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+        raise
+    except BaseException:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        proc.wait()
+        raise
+    finally:
+        with procs_lock:
+            active_procs.discard(proc)
+
+
+def _delete_actors_serial(
+    kubectl_ate: str,
+    pending: list[dict],
+    deleted: set[str],
+    deadline: float,
+) -> None:
+    for meta in pending:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _DeleteTimeout()
+        actor_atespace = meta.get("atespace", ATESPACE)
+        args = ["delete", "actor", meta["name"], "-a", actor_atespace]
+        try:
+            got = subprocess.run([kubectl_ate, *args], capture_output=True, text=True, timeout=remaining)
+        except subprocess.TimeoutExpired:
+            raise _DeleteTimeout() from None
+        if got.returncode and "code = NotFound" not in got.stderr:
+            raise RuntimeError(f"kubectl-ate {' '.join(args)} failed: {got.stderr.strip()}")
+        deleted.add(meta["uid"])
+
+
+def _delete_actor_batches(
+    kubectl_ate: str,
+    pending: list[dict],
+    deleted: set[str],
+    deadline: float,
+) -> list[str]:
+    by_atespace: dict[str, list[dict]] = {}
+    for meta in pending:
+        by_atespace.setdefault(meta.get("atespace", ATESPACE), []).append(meta)
+    batches = [
+        (atespace, metas[i : i + DELETE_BATCH_SIZE])
+        for atespace, metas in by_atespace.items()
+        for i in range(0, len(metas), DELETE_BATCH_SIZE)
+    ]
+
+    stop = threading.Event()
+    active_procs: set[subprocess.Popen] = set()
+    procs_lock = threading.Lock()
+    errors: list[str] = []
+
+    if len(batches) == 1 or DELETE_CONCURRENCY <= 1:
+        for atespace, metas in batches:
+            try:
+                uids, err = _delete_actor_batch(
+                    kubectl_ate, atespace, metas, deadline, active_procs, procs_lock, stop
+                )
+            except _DeleteTimeout:
+                raise _DeleteTimeout(errors[-1] if errors else "") from None
+            deleted.update(uids)
+            if err:
+                errors.append(err)
+        return errors
+
+    def run_batch(atespace: str, metas: list[dict]) -> tuple[list[str], str | None]:
+        try:
+            return _delete_actor_batch(kubectl_ate, atespace, metas, deadline, active_procs, procs_lock, stop)
+        except _Aborted:
+            return [], None
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=min(DELETE_CONCURRENCY, len(batches)))
+    futures = [pool.submit(run_batch, atespace, metas) for atespace, metas in batches]
+    try:
+        for fut in concurrent.futures.as_completed(futures):
+            uids, err = fut.result()
+            deleted.update(uids)
+            if err:
+                errors.append(err)
+    except _DeleteTimeout:
+        stop.set()
+        _terminate_active(active_procs, procs_lock)
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise _DeleteTimeout(errors[-1] if errors else "") from None
+    except BaseException:
+        stop.set()
+        # Terminate running subprocesses so shutdown returns promptly instead of
+        # waiting for their remaining deadline timeout.
+        _terminate_active(active_procs, procs_lock)
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
+    return errors
+
+
+def _delete_actor_batch(
+    kubectl_ate: str,
+    atespace: str,
+    metas: list[dict],
+    deadline: float,
+    active_procs: set[subprocess.Popen],
+    procs_lock: threading.Lock,
+    stop: threading.Event,
+) -> tuple[list[str], str | None]:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise _DeleteTimeout()
+    names = [meta["name"] for meta in metas]
+    args = ["delete", "actor", *names, "-a", atespace, "--ignore-not-found"]
+    try:
+        got = _run_interruptible(
+            [kubectl_ate, *args],
+            timeout=remaining,
+            active_procs=active_procs,
+            procs_lock=procs_lock,
+            stop=stop,
+        )
+    except subprocess.TimeoutExpired:
+        raise _DeleteTimeout() from None
+    if got.returncode:
+        if _unsupported_batch_delete(got.stderr):
+            raise _BatchDeleteUnsupported(got.stderr.strip())
+        if len(names) == 1:
+            detail = " ".join(args)
+        else:
+            confirmed = sum(
+                1 for line in got.stdout.splitlines() if line.startswith("actor ") and line.endswith(" deleted")
+            )
+            detail = (
+                f"delete actor ({len(names)} actors in {atespace}, "
+                f"{confirmed} confirmed deleted, excluding already-gone actors)"
+            )
+        return [], f"kubectl-ate {detail} failed: {got.stderr.strip()}"
+    return [meta["uid"] for meta in metas], None
 
 
 def _template_uid(kubectl_ate: str, name: str) -> str:
