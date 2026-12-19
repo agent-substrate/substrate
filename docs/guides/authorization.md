@@ -42,6 +42,11 @@ rolls `ate-api-server`.
 |---|---|---|
 | `ateapi.authz.bootstrapOwners` | `ATE_API_AUTHZ_BOOTSTRAP_OWNERS` | `alice@example.com,bob@example.com` |
 
+Use a single comma-separated list with no empty entries.
+Whitespace around principals is ignored. Quote a principal that contains a comma or double quote.
+Double any quote inside the principal. For example, `"Doe, Jane","say ""hi"""`
+lists `Doe, Jane` and `say "hi"` as owners.
+
 If you don't set `ateapi.authz.bootstrapOwners`, `ate-setup` uses the shared
 `ate-client` ServiceAccount (`system:serviceaccount:<namespace>:ate-client`),
 so the demos, benchmarks and e2e tests work. See the warning at the top of
@@ -50,7 +55,7 @@ this page.
 ## Principals
 
 A principal is the ID authentication produces. Access policies name it as
-`user:<id>`; bootstrap owners list the bare `<id>`.
+`user:<id>`.
 
 | Caller | `<id>` |
 |---|---|

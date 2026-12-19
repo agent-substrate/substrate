@@ -951,33 +951,50 @@ func TestLoadAPILogLevel(t *testing.T) {
 }
 
 func TestLoadAPIAuthz(t *testing.T) {
-	const (
-		clientOwner = "system:serviceaccount:ate-system:ate-client"
-		owners      = "alice@example.com,bob@example.com"
-	)
+	const clientOwner = "system:serviceaccount:ate-system:ate-client"
 	for _, tc := range []struct {
 		name       string
 		env        map[string]string
-		wantOwners string
+		wantOwners []string
 		wantErr    bool
 	}{
 		{
 			name:       "owned by the client ServiceAccount by default",
-			wantOwners: clientOwner,
+			wantOwners: []string{clientOwner},
 		},
 		{
 			name:       "default owner follows the namespace",
 			env:        map[string]string{"ATE_NAMESPACE": "custom"},
-			wantOwners: "system:serviceaccount:custom:ate-client",
+			wantOwners: []string{"system:serviceaccount:custom:ate-client"},
 		},
 		{
 			name:       "explicit owners replace the default",
-			env:        map[string]string{"ATE_API_AUTHZ_BOOTSTRAP_OWNERS": owners},
-			wantOwners: owners,
+			env:        map[string]string{"ATE_API_AUTHZ_BOOTSTRAP_OWNERS": `alice@example.com, " Doe, Jane ","say ""hi"""`},
+			wantOwners: []string{"alice@example.com", "Doe, Jane", `say "hi"`},
 		},
 		{
 			name:    "only separators",
 			env:     map[string]string{"ATE_API_AUTHZ_BOOTSTRAP_OWNERS": " , "},
+			wantErr: true,
+		},
+		{
+			name:    "only blank quoted owners",
+			env:     map[string]string{"ATE_API_AUTHZ_BOOTSTRAP_OWNERS": `""," "`},
+			wantErr: true,
+		},
+		{
+			name:    "malformed owner quoting",
+			env:     map[string]string{"ATE_API_AUTHZ_BOOTSTRAP_OWNERS": `"alice,bob`},
+			wantErr: true,
+		},
+		{
+			name:    "blank owner among valid owners",
+			env:     map[string]string{"ATE_API_AUTHZ_BOOTSTRAP_OWNERS": "alice,,bob"},
+			wantErr: true,
+		},
+		{
+			name:    "multiple owner lists",
+			env:     map[string]string{"ATE_API_AUTHZ_BOOTSTRAP_OWNERS": "alice\nbob"},
 			wantErr: true,
 		},
 	} {
@@ -989,14 +1006,14 @@ func TestLoadAPIAuthz(t *testing.T) {
 			cfg, err := Load(Options{})
 			if tc.wantErr {
 				if err == nil || !strings.Contains(err.Error(), "bootstrap owner") {
-					t.Fatalf("Load() error = %v, want the missing bootstrap owner error", err)
+					t.Fatalf("Load() error = %v, want a bootstrap owner validation error", err)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatalf("Load() error = %v", err)
 			}
-			if cfg.APIAuthzBootstrapOwners != tc.wantOwners {
+			if !slices.Equal(cfg.APIAuthzBootstrapOwners, tc.wantOwners) {
 				t.Errorf("APIAuthzBootstrapOwners = %q, want %q", cfg.APIAuthzBootstrapOwners, tc.wantOwners)
 			}
 		})
