@@ -17,17 +17,19 @@
 package snapshotcache
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-func TestFindAndDropFiles(t *testing.T) {
+func TestOpenDirAndDrop(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "restore-state")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -38,21 +40,25 @@ func TestFindAndDropFiles(t *testing.T) {
 		}
 	}
 
-	files := FindFiles(dir, func(name string) bool {
+	pinned := OpenDir(dir, func(name string) bool {
 		ext := filepath.Ext(name)
 		return ext == ".img" || ext == ".tar"
 	})
-	if len(files) != 3 {
-		t.Fatalf("FindFiles() = %d files, want 3", len(files))
+	if pinned == nil {
+		t.Fatal("OpenDir() = nil, want non-nil")
+	}
+	defer func() { _ = pinned.Close() }()
+	if got := len(pinned.Files()); got != 3 {
+		t.Fatalf("len(Files()) = %d, want 3", got)
 	}
 
-	if !DropFiles(files) {
-		t.Fatalf("DropFiles() = false, want true")
+	if !pinned.Drop() {
+		t.Fatalf("Drop() = false, want true")
 	}
 
 	for _, name := range []string{"checkpoint.img", "pages.img", "durable-dir.tar"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
-			t.Fatalf("staged %s still exists after DropFiles: err=%v", name, err)
+			t.Fatalf("staged %s still exists after Drop: err=%v", name, err)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err != nil {
@@ -60,16 +66,17 @@ func TestFindAndDropFiles(t *testing.T) {
 	}
 }
 
-func TestDropFileSkipsReplacedInode(t *testing.T) {
+func TestDropSkipsReplacedInode(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "pages.img")
 	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	files := FindFiles(dir, func(name string) bool { return name == "pages.img" })
-	if len(files) != 1 {
-		t.Fatalf("FindFiles() = %d, want 1", len(files))
+	pinned := OpenDir(dir, func(name string) bool { return name == "pages.img" })
+	if pinned == nil || len(pinned.Files()) != 1 {
+		t.Fatalf("OpenDir() = %v, want 1 file", pinned)
 	}
+	defer func() { _ = pinned.Close() }()
 
 	replacement := filepath.Join(dir, "pages.img.new")
 	if err := os.WriteFile(replacement, []byte("new"), 0o600); err != nil {
@@ -79,8 +86,8 @@ func TestDropFileSkipsReplacedInode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if DropFiles(files) {
-		t.Fatalf("DropFiles() = true after inode replacement, want false")
+	if pinned.Drop() {
+		t.Fatalf("Drop() = true after inode replacement, want false")
 	}
 	got, err := os.ReadFile(path)
 	if err != nil {
@@ -91,7 +98,116 @@ func TestDropFileSkipsReplacedInode(t *testing.T) {
 	}
 }
 
-func TestEvictFiles(t *testing.T) {
+// TestPinnedDirSkipsRecreatedDirWithSharedHardLinks covers reverting and
+// immediately resuming the same actor from a cached golden snapshot: the next
+// activation recreates restore-state and hard-links the same cache inodes at
+// the same paths. Because Dir stays pinned to the original directory instance,
+// it never unlinks the recreated directory's links, and it skips eviction once
+// the original directory is removed.
+func TestPinnedDirSkipsRecreatedDirWithSharedHardLinks(t *testing.T) {
+	origCachestat := cachestatFn
+	origFadvise := fadviseFn
+	t.Cleanup(func() {
+		cachestatFn = origCachestat
+		fadviseFn = origFadvise
+	})
+
+	for _, tc := range []struct {
+		name           string
+		retireOld      func(t *testing.T, restoreDir string)
+		wantOldDropped bool
+	}{
+		{
+			name: "removed and recreated",
+			retireOld: func(t *testing.T, restoreDir string) {
+				t.Helper()
+				if err := os.RemoveAll(restoreDir); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantOldDropped: false,
+		},
+		{
+			name: "renamed aside and recreated",
+			retireOld: func(t *testing.T, restoreDir string) {
+				t.Helper()
+				if err := os.Rename(restoreDir, restoreDir+".trash"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantOldDropped: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			cacheDir := filepath.Join(root, "cache")
+			if err := os.MkdirAll(filepath.Join(cacheDir, "fs"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, rel := range []string{"checkpoint.img", "fs/pages.img"} {
+				if err := os.WriteFile(filepath.Join(cacheDir, rel), []byte("cached snapshot"), 0o444); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			restoreDir := filepath.Join(root, "restore-state")
+			linkFromCache := func() {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Join(restoreDir, "fs"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				for _, rel := range []string{"checkpoint.img", "fs/pages.img"} {
+					if err := os.Link(filepath.Join(cacheDir, rel), filepath.Join(restoreDir, rel)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			linkFromCache()
+
+			oldDir := OpenDir(restoreDir, func(name string) bool { return filepath.Ext(name) == ".img" })
+			if oldDir == nil || len(oldDir.Files()) != 2 {
+				t.Fatalf("OpenDir() = %v, want 2 files", oldDir)
+			}
+			defer func() { _ = oldDir.Close() }()
+
+			tc.retireOld(t, restoreDir)
+			linkFromCache()
+
+			var fadviseCalls int
+			cachestatFn = func(_ uint, _ *unix.CachestatRange, cstat *unix.Cachestat_t, _ uint) error {
+				*cstat = unix.Cachestat_t{Cache: 16}
+				return nil
+			}
+			fadviseFn = func(int, int64, int64, int) error {
+				fadviseCalls++
+				return nil
+			}
+
+			if oldDir.evict(t.Context()) {
+				t.Errorf("oldDir.evict() = true, want false")
+			}
+			if !tc.wantOldDropped && fadviseCalls != 0 {
+				t.Errorf("fadviseCalls = %d after directory removal, want 0", fadviseCalls)
+			}
+			if got := oldDir.Drop(); got != tc.wantOldDropped {
+				t.Errorf("oldDir.Drop() = %v, want %v", got, tc.wantOldDropped)
+			}
+
+			for _, rel := range []string{"checkpoint.img", "fs/pages.img"} {
+				if _, err := os.Stat(filepath.Join(restoreDir, rel)); err != nil {
+					t.Fatalf("recreated %s missing after oldDir.Drop(): %v", rel, err)
+				}
+				if tc.wantOldDropped {
+					if _, err := os.Stat(filepath.Join(restoreDir+".trash", rel)); !os.IsNotExist(err) {
+						t.Fatalf("retired %s still exists after oldDir.Drop(): err=%v", rel, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestDirEvict(t *testing.T) {
 	origCachestat := cachestatFn
 	origFadvise := fadviseFn
 	t.Cleanup(func() {
@@ -104,10 +220,11 @@ func TestEvictFiles(t *testing.T) {
 	if err := os.WriteFile(img, []byte("checkpoint pages"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	targets := FindFiles(dir, func(name string) bool { return name == "pages.img" })
-	if len(targets) != 1 {
-		t.Fatalf("FindFiles() = %d, want 1", len(targets))
+	pinned := OpenDir(dir, func(name string) bool { return name == "pages.img" })
+	if pinned == nil || len(pinned.Files()) != 1 {
+		t.Fatalf("OpenDir() = %v, want 1 file", pinned)
 	}
+	defer func() { _ = pinned.Close() }()
 
 	t.Run("evicts clean cached pages", func(t *testing.T) {
 		var fadviseCalls int
@@ -122,8 +239,8 @@ func TestEvictFiles(t *testing.T) {
 			fadviseCalls++
 			return nil
 		}
-		if EvictFiles(targets) {
-			t.Errorf("EvictFiles() = true, want false when clean pages were evicted")
+		if pinned.evict(t.Context()) {
+			t.Errorf("evict() = true, want false when clean pages were evicted")
 		}
 		if fadviseCalls != 1 {
 			t.Errorf("fadviseCalls = %d, want 1", fadviseCalls)
@@ -140,8 +257,8 @@ func TestEvictFiles(t *testing.T) {
 			fadviseCalls++
 			return nil
 		}
-		if !EvictFiles(targets) {
-			t.Errorf("EvictFiles() = false, want true so retry passes run after writeback")
+		if !pinned.evict(t.Context()) {
+			t.Errorf("evict() = false, want true so retry passes run after writeback")
 		}
 		if fadviseCalls != 0 {
 			t.Errorf("fadviseCalls = %d, want 0 for dirty pages", fadviseCalls)
@@ -158,8 +275,8 @@ func TestEvictFiles(t *testing.T) {
 			fadviseCalls++
 			return nil
 		}
-		if EvictFiles(targets) {
-			t.Errorf("EvictFiles() = true, want false when Cache == 0")
+		if pinned.evict(t.Context()) {
+			t.Errorf("evict() = true, want false when Cache == 0")
 		}
 		if fadviseCalls != 0 {
 			t.Errorf("fadviseCalls = %d, want 0", fadviseCalls)
@@ -175,8 +292,8 @@ func TestEvictFiles(t *testing.T) {
 			fadviseCalls++
 			return nil
 		}
-		if EvictFiles(targets) {
-			t.Errorf("EvictFiles() = true on ENOSYS, want false")
+		if pinned.evict(t.Context()) {
+			t.Errorf("evict() = true on ENOSYS, want false")
 		}
 		if fadviseCalls != 0 {
 			t.Errorf("fadviseCalls = %d, want 0", fadviseCalls)
@@ -195,8 +312,102 @@ func TestEvictFiles(t *testing.T) {
 		if err := os.Rename(replacement, img); err != nil {
 			t.Fatal(err)
 		}
-		if EvictFiles(targets) {
-			t.Errorf("EvictFiles() = true after inode replacement, want false")
+		if pinned.evict(t.Context()) {
+			t.Errorf("evict() = true after inode replacement, want false")
+		}
+	})
+}
+
+func TestEvictWithRetries(t *testing.T) {
+	origCachestat := cachestatFn
+	origFadvise := fadviseFn
+	t.Cleanup(func() {
+		cachestatFn = origCachestat
+		fadviseFn = origFadvise
+	})
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "pages.img"), []byte("dirty pages"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pinned := OpenDir(dir, func(name string) bool { return name == "pages.img" })
+	if pinned == nil {
+		t.Fatal("OpenDir() = nil, want non-nil")
+	}
+	defer func() { _ = pinned.Close() }()
+
+	t.Run("retries until dirty pages clean", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var passes, fadviseCalls atomic.Int32
+			cachestatFn = func(_ uint, _ *unix.CachestatRange, cstat *unix.Cachestat_t, _ uint) error {
+				switch passes.Add(1) {
+				case 1:
+					*cstat = unix.Cachestat_t{Cache: 16, Dirty: 4}
+				case 2:
+					*cstat = unix.Cachestat_t{Cache: 16, Writeback: 2}
+				default:
+					*cstat = unix.Cachestat_t{Cache: 16}
+				}
+				return nil
+			}
+			fadviseFn = func(int, int64, int64, int) error {
+				fadviseCalls.Add(1)
+				return nil
+			}
+
+			pinned.EvictWithRetries(t.Context())
+			if got := passes.Load(); got != 3 {
+				t.Errorf("cachestat passes = %d, want 3", got)
+			}
+			if got := fadviseCalls.Load(); got != 1 {
+				t.Errorf("fadvise calls = %d, want 1", got)
+			}
+		})
+	})
+
+	t.Run("cancels during retry backoff", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var passes atomic.Int32
+			cachestatFn = func(_ uint, _ *unix.CachestatRange, cstat *unix.Cachestat_t, _ uint) error {
+				passes.Add(1)
+				*cstat = unix.Cachestat_t{Cache: 16, Dirty: 4}
+				return nil
+			}
+			fadviseFn = func(int, int64, int64, int) error {
+				return nil
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				pinned.EvictWithRetries(ctx)
+			}()
+			synctest.Wait()
+
+			if got := passes.Load(); got != 1 {
+				t.Fatalf("initial cachestat passes = %d, want 1", got)
+			}
+			cancel()
+			<-done
+			if got := passes.Load(); got != 1 {
+				t.Errorf("cachestat passes after cancel = %d, want 1", got)
+			}
+		})
+	})
+
+	t.Run("skips work when context is already canceled", func(t *testing.T) {
+		var passes atomic.Int32
+		cachestatFn = func(_ uint, _ *unix.CachestatRange, cstat *unix.Cachestat_t, _ uint) error {
+			passes.Add(1)
+			*cstat = unix.Cachestat_t{Cache: 16}
+			return nil
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		pinned.EvictWithRetries(ctx)
+		if got := passes.Load(); got != 0 {
+			t.Errorf("cachestat passes on canceled context = %d, want 0", got)
 		}
 	})
 }

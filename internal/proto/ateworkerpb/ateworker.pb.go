@@ -182,6 +182,9 @@ type ActorDirs struct {
 	// +k8s:maxLength=4096 # PATH_MAX
 	CheckpointDir string `protobuf:"bytes,3,opt,name=checkpoint_dir,json=checkpointDir,proto3" json:"checkpoint_dir,omitempty"`
 	// Where the snapshot files RestoreWorkload reads have been downloaded to.
+	// Unless preserve_restore_dir is set, the caller creates a new directory for
+	// each RestoreWorkload and the worker may unlink the files it was given until
+	// that directory is removed.
 	//
 	// +k8s:required
 	// +k8s:maxLength=4096 # PATH_MAX

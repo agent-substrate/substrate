@@ -26,13 +26,18 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/grpc/codes"
 
+	"go.ate.dev/substrate/internal/actorlock"
 	"go.ate.dev/substrate/internal/actorlog"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/ateattr"
+	"go.ate.dev/substrate/internal/atunnel"
+	"go.ate.dev/substrate/internal/atunnel/egress"
+	"go.ate.dev/substrate/internal/atunnel/ingress"
 	"go.ate.dev/substrate/internal/nodepath"
 	"go.ate.dev/substrate/internal/ocispec"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
@@ -346,4 +351,111 @@ func TestValidateRunscPathRequiresTheActorsOwnDir(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWorkloadLifecycleCancelsPriorActorEarly(t *testing.T) {
+	origActorsDir := nodepath.ActorsDir
+	nodepath.ActorsDir = t.TempDir()
+	t.Cleanup(func() { nodepath.ActorsDir = origActorsDir })
+
+	assetsDir := nodepath.ActorSandboxAssetsDir(testActor.UID)
+	if err := os.MkdirAll(assetsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runscPath := filepath.Join(assetsDir, "runsc")
+	if err := os.WriteFile(runscPath, nil, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	newService := func(t *testing.T, leafFiles map[string]string) (*AteWorkerService, *hostedActor, string) {
+		t.Helper()
+		s := &AteWorkerService{
+			locks:      actorlock.New(),
+			inFlight:   actorlock.NewInFlight(),
+			actors:     map[string]*hostedActor{},
+			maxActors:  1,
+			cgroupRoot: t.TempDir(),
+			flags:      &flagStore{cfg: &flagConfig{}},
+			tunnel:     &atunnel.Tunnel{Ingress: &ingress.Server{}, Egress: &egress.Proxy{}},
+		}
+		s.epoch.Store(1)
+		hosted, _, err := s.admitActor(testActor, "act-1", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf := s.sandboxLeaf(testActor.UID)
+		if err := os.Mkdir(leaf, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeCgroupFiles(t, leaf, leafFiles)
+		return s, hosted, leaf
+	}
+
+	for _, tc := range []struct {
+		name string
+		call func(*testing.T, *AteWorkerService) error
+	}{{
+		name: "RunWorkload cancels before stale sandbox cleanup",
+		call: func(t *testing.T, s *AteWorkerService) error {
+			req := validRunRequest()
+			req.ActorDirs.SandboxAssetsDir = assetsDir
+			req.RunscPath = runscPath
+			_, err := s.RunWorkload(t.Context(), req)
+			return err
+		},
+	}, {
+		name: "RestoreWorkload cancels before stale sandbox cleanup",
+		call: func(t *testing.T, s *AteWorkerService) error {
+			req := validRestoreRequest()
+			req.ActorDirs.SandboxAssetsDir = assetsDir
+			req.RunscPath = runscPath
+			_, err := s.RestoreWorkload(t.Context(), req)
+			return err
+		},
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Missing cgroup.events fails removeStaleSandboxLeaf before admitActor runs.
+			s, old, _ := newService(t, map[string]string{"cgroup.kill": ""})
+			if err := tc.call(t, s); err == nil {
+				t.Fatal("expected removeStaleSandboxLeaf error, got nil")
+			}
+			if s.lookupActor(testActor.UID) != old {
+				t.Fatal("prior actor was replaced; expected failure before admitActor")
+			}
+			if old.ctx.Err() == nil {
+				t.Error("prior actor ctx was not canceled before removeStaleSandboxLeaf")
+			}
+		})
+	}
+
+	t.Run("terminateWorkload cancels before teardownContainers completes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s, hosted, leaf := newService(t, map[string]string{
+				"cgroup.kill":   "",
+				"cgroup.events": "populated 1\n",
+			})
+			actorDirs := &ateworkerpb.ActorDirs{RootDir: t.TempDir(), OciBundleDir: t.TempDir()}
+
+			done := make(chan error, 1)
+			go func() {
+				// Nonexistent runscPath fails fork/exec in cmdDelete so teardown
+				// blocks in KillLeafUnder waiting for cgroup.events before unhostActor.
+				done <- s.terminateWorkload(t.Context(), testActor.Ref, testActor.UID, filepath.Join(t.TempDir(), "missing-runsc"), actorDirs, appContainers)
+			}()
+			synctest.Wait()
+
+			if s.lookupActor(testActor.UID) != hosted {
+				t.Fatal("actor already unhosted before teardownContainers finished")
+			}
+			if hosted.ctx.Err() == nil {
+				t.Error("hosted.ctx was not canceled before teardownContainers")
+			}
+
+			writeCgroupFiles(t, leaf, map[string]string{"cgroup.events": "populated 0\n"})
+			<-done
+			if s.lookupActor(testActor.UID) != nil {
+				t.Error("actor still hosted after terminateWorkload returned")
+			}
+		})
+	})
 }

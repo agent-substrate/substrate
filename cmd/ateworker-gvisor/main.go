@@ -527,10 +527,12 @@ func (s *AteWorkerService) gracefulShutdown(ctx context.Context) {
 		return
 	}
 
-	// The kill below ends every activation still hosted. Read each while its
-	// sandbox runs, and write its final record once the containers are gone.
+	// The kill below ends every activation still hosted. Cancel each actor's
+	// context first so background restore waits and eviction stop, read each
+	// while its sandbox runs, and write its final record once containers exit.
 	hosted := s.hostedActors()
 	for _, h := range hosted {
+		h.cancel()
 		s.readFinal(ctx, h)
 	}
 
@@ -697,6 +699,11 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		return nil, err
 	}
 	defer release()
+	// End any prior activation's background restore wait and cache eviction
+	// before killing the leftover sentry and resetting its runsc state dir.
+	if old := s.lookupActor(req.GetActorUid()); old != nil {
+		old.cancel()
+	}
 	// Kill a leftover sentry before resetting its records, so a failed kill
 	// leaves them for TerminateWorkload to delete the sandbox.
 	if err := s.removeStaleSandboxLeaf(ctx, req.GetActorUid()); err != nil {
@@ -1143,6 +1150,9 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	}
 	defer release()
 	// Same order as RunWorkload.
+	if old := s.lookupActor(req.GetActorUid()); old != nil {
+		old.cancel()
+	}
 	if err := s.removeStaleSandboxLeaf(ctx, req.GetActorUid()); err != nil {
 		return nil, err
 	}
@@ -1354,6 +1364,7 @@ func (s *AteWorkerService) TerminateWorkload(ctx context.Context, req *ateworker
 func (s *AteWorkerService) terminateWorkload(ctx context.Context, actorRef resources.ActorRef, actorUID, runscPath string, actorDirs *ateworkerpb.ActorDirs, containers []*ateworkerpb.Container) error {
 	if hosted := s.lookupActor(actorUID); hosted != nil {
 		hosted.stopping.Store(true)
+		hosted.cancel()
 	}
 	var errs []error
 	if err := s.tunnel.Deactivate(ctx, resources.ActorAttribution{Ref: actorRef, UID: actorUID}); err != nil {

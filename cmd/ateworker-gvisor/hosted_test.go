@@ -120,7 +120,8 @@ func TestGracefulShutdownStopsAnActorRestoredDuringTheWait(t *testing.T) {
 		synctest.Wait()
 
 		// The restore finishes.
-		if _, _, err := s.admitActor(resources.ActorAttribution{UID: "actor-a"}, "", 0); err != nil {
+		hosted, _, err := s.admitActor(resources.ActorAttribution{UID: "actor-a"}, "", 0)
+		if err != nil {
 			t.Fatal(err)
 		}
 		f := &fakeRunsc{}
@@ -128,6 +129,9 @@ func TestGracefulShutdownStopsAnActorRestoredDuringTheWait(t *testing.T) {
 		release()
 		<-returned
 
+		if hosted.ctx.Err() == nil {
+			t.Error("gracefulShutdown did not cancel hosted.ctx")
+		}
 		assertCalls(t, f, "kill app SIGTERM", "wait app")
 	})
 }
