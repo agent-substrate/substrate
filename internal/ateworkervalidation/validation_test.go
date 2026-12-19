@@ -494,6 +494,24 @@ func TestValidateContainer(t *testing.T) {
 		obj:  valid(func(c *ateworkerpb.Container) { c.ImageVolumeMounts[0].MountPath = "/" + strings.Repeat("x", 4096) }),
 		want: field.ErrorList{field.TooLong(field.NewPath("image_volume_mounts").Index(0).Child("mount_path"), nil, 4096).WithOrigin("maxLength")},
 	}, {
+		name: "valid external mount sub_path and read_only",
+		obj: valid(func(c *ateworkerpb.Container) {
+			c.ExternalVolumeMounts[0].SubPath = "sessions/018f2c"
+			c.ExternalVolumeMounts[0].ReadOnly = true
+		}),
+	}, {
+		name: "external mount sub_path absolute",
+		obj:  valid(func(c *ateworkerpb.Container) { c.ExternalVolumeMounts[0].SubPath = "/absolute" }),
+		want: field.ErrorList{field.Invalid(field.NewPath("external_volume_mounts").Index(0).Child("sub_path"), nil, "")},
+	}, {
+		name: "external mount sub_path with dot-dot",
+		obj:  valid(func(c *ateworkerpb.Container) { c.ExternalVolumeMounts[0].SubPath = "a/../b" }),
+		want: field.ErrorList{field.Invalid(field.NewPath("external_volume_mounts").Index(0).Child("sub_path"), nil, "")},
+	}, {
+		name: "external mount sub_path too many segments",
+		obj:  valid(func(c *ateworkerpb.Container) { c.ExternalVolumeMounts[0].SubPath = strings.Repeat("a/", 16) + "a" }),
+		want: field.ErrorList{field.Invalid(field.NewPath("external_volume_mounts").Index(0).Child("sub_path"), nil, "")},
+	}, {
 		name: "external mount nested under another in its list",
 		obj: valid(func(c *ateworkerpb.Container) {
 			c.ExternalVolumeMounts = append(c.ExternalVolumeMounts, &ateworkerpb.VolumeMount{Name: "ext-2", MountPath: "/ext/inner"})
