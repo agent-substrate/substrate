@@ -297,6 +297,7 @@ func main() {
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
 		WatchNamespace: *watchNamespace,
+		Recorder:       mgr.GetEventRecorder("sandboxconfig-protection-controller"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "SandboxConfigProtection")
 		os.Exit(1)
