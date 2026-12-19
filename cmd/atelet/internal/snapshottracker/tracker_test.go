@@ -1004,6 +1004,57 @@ func TestTrackerNotStartedSince(t *testing.T) {
 	}
 }
 
+// DropLocal clears an undurable LatestLocal it names, with its upload and
+// detach, and leaves a durable one, another snapshot, or one a Run or Restore
+// has begun from.
+func TestTrackerDropLocal(t *testing.T) {
+	s1 := testRef("s1", 1, time.Time{})
+	for _, tc := range []struct {
+		name     string
+		durable  bool
+		started  bool
+		drop     SnapshotRef
+		wantKept bool
+	}{
+		{name: "undurable", drop: s1},
+		{name: "durable", durable: true, drop: s1, wantKept: true},
+		{name: "another snapshot", drop: testRef("s2", 2, time.Time{}), wantKept: true},
+		{name: "started since", started: true, drop: s1, wantKept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := newIdleTestTracker(t, newFakeSnapshotStore())
+			tr.CommitLocal(trackedActorUID, testRef("s1", 1, tr.clock.Now()))
+			if tc.durable {
+				tr.CommitPromoted(trackedActorUID, testRef("s1", 1, time.Time{}))
+			}
+			if tc.started {
+				end, err := tr.BeginStart(t.Context(), trackedActorUID)
+				if err != nil {
+					t.Fatalf("BeginStart: %v", err)
+				}
+				end()
+			}
+			before := tr.State(trackedActorUID)
+			detachBefore := detachDueOf(tr, trackedActorUID)
+
+			tr.DropLocal(trackedActorUID, tc.drop.Snapshot)
+			st := tr.State(trackedActorUID)
+			if tc.wantKept {
+				if !proto.Equal(st, before) || !detachDueOf(tr, trackedActorUID).Equal(detachBefore) {
+					t.Errorf("state = %v, detach due %v, want %v, %v as before", st, detachDueOf(tr, trackedActorUID), before, detachBefore)
+				}
+				return
+			}
+			if !proto.Equal(st, &ateletpb.ActorSnapshotState{}) || !detachDueOf(tr, trackedActorUID).IsZero() {
+				t.Errorf("state = %v, detach due %v, want nothing to upload or detach", st, detachDueOf(tr, trackedActorUID))
+			}
+			if got := newTracker(t).State(trackedActorUID); !proto.Equal(got, st) {
+				t.Errorf("state from the file = %v, want %v", got, st)
+			}
+		})
+	}
+}
+
 // When a retried immediate Checkpoint promotes inside its checkpoint hold,
 // ending the promote restores the checkpoint hold so detaches stay blocked
 // until the checkpoint ends.
