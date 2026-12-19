@@ -21,6 +21,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -28,8 +29,11 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -300,6 +304,66 @@ func TestStart(t *testing.T) {
 	}
 }
 
+// issueClient returns a client certificate for the SPIFFE ID id, issued by ca.
+func (ca testCA) issueClient(t *testing.T, id string) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uri, err := url.Parse(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		URIs:         []*url.URL{uri},
+	}, ca.cert, &key.PublicKey, ca.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+// TestStartAdmitsListedClients checks that Start passes each ID of
+// ClientIdentity to the ingress server.
+func TestStartAdmitsListedClients(t *testing.T) {
+	const other = "spiffe://cluster.local/ns/other/sa/router"
+	cfg, ca := testConfigAndCA(t)
+	router := cfg.ClientIdentity
+	cfg.ClientIdentity = router + "," + other
+	startTunnel(t, cfg)
+
+	for name, tc := range map[string]struct {
+		id      string
+		wantErr bool
+	}{
+		"first listed ID":  {id: router},
+		"second listed ID": {id: other},
+		"unlisted ID":      {id: "spiffe://cluster.local/ns/other/sa/unlisted", wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+				MinVersion:         tls.VersionTLS12,
+				InsecureSkipVerify: true, // Test only the server's client authentication here.
+				Certificates:       []tls.Certificate{ca.issueClient(t, tc.id)},
+			}}}
+			// No actor is active, so any HTTP response shows that the handshake passed.
+			resp, err := client.Get("https://" + cfg.ListenAddress)
+			if err == nil {
+				resp.Body.Close()
+			}
+			if (err != nil) != tc.wantErr {
+				t.Errorf("request as %s: error = %v, want error %t", tc.id, err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestStartErrors(t *testing.T) {
 	inUse, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -345,6 +409,10 @@ func TestStartErrors(t *testing.T) {
 			edit:    func(_ *testing.T, cfg *Config) { cfg.ConnectListenAddress = inUse.Addr().String() },
 			wantErr: true,
 		},
+		"client identity that is not a SPIFFE ID": {
+			edit:    func(_ *testing.T, cfg *Config) { cfg.ClientIdentity = "atenet-router" },
+			wantErr: true,
+		},
 		"egress address without a port": {
 			edit:    func(_ *testing.T, cfg *Config) { cfg.EgressListenAddress = "0.0.0.0" },
 			wantErr: true,
@@ -368,6 +436,34 @@ func TestStartErrors(t *testing.T) {
 			t.Fatalf("Start error = %v, want an error", err)
 		}
 	})
+}
+
+func TestParseClientIdentity(t *testing.T) {
+	const (
+		router = "spiffe://cluster.local/ns/ate-system/sa/atenet-router"
+		other  = "spiffe://cluster.local/ns/other/sa/router"
+	)
+	for name, tc := range map[string]struct {
+		value   string
+		want    []string
+		wantErr bool
+	}{
+		"one ID":          {value: router, want: []string{router}},
+		"two IDs":         {value: router + "," + other, want: []string{router, other}},
+		"empty element":   {value: router + ",", wantErr: true},
+		"empty value":     {wantErr: true},
+		"not a SPIFFE ID": {value: router + ",router", wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := parseClientIdentity(tc.value)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("parseClientIdentity(%q) error = %v, want error %t", tc.value, err, tc.wantErr)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("parseClientIdentity(%q) = %q, want %q", tc.value, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestPrepareEgress(t *testing.T) {

@@ -151,15 +151,14 @@ leaves that role with no holder.
 |---|---|---|
 | `controller` | `ate-controller` | Create, get, list, update, delete and drain workers |
 | `egress_gateway` | `atenet-egress`, and any other SPIFFE IDs passed with `--egress-gateway-spiffe-id`, which ate-setup sets from `ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS` | Get actors and their egress policies; list actors across all atespaces; mint actor JWTs and certificates |
-| `ingress_router` | `atenet-router`, and any other SPIFFE IDs passed with `--ingress-router-spiffe-id`. The flag replaces the default, so list `atenet-router` too | Resume actors; list actors across all atespaces |
-| `ingress_router` | `atenet-router` | Resume actors; list actors across all atespaces |
+| `ingress_router` | `atenet-router`, and any other SPIFFE IDs passed with `--ingress-router-spiffe-id`. The flag replaces the default, so list `atenet-router` too. ate-setup passes `atenet-router` and the IDs of `ATE_INGRESS_ROUTER_EXTRA_SPIFFE_IDS` | Resume actors; list actors across all atespaces |
 | `api_server_sidecar` | the `ate-api-server` pod identity, which its sidecars share, today the objectstore control plugin | Get actors, to derive the snapshot prefixes a per-actor storage credential may cover |
 
 With `--no-atenet-router`, ate-setup does not give `ingress_router` to
-`atenet-router`, so no client holds it. With `--no-atenet-egress`, it does not
+`atenet-router`, so only the extra SPIFFE IDs hold it. With `--no-atenet-egress`, it does not
 give `egress_gateway` to `atenet-egress`, so only the extra SPIFFE IDs hold it.
-Pass the flag on every `deploy ate-system` and `deploy apiserver`: a deploy
-without it gives the role back.
+Pass these settings on every `deploy ate-system` and `deploy apiserver`: a deploy
+without them gives the role back and drops the extra SPIFFE IDs.
 
 Only `egress_gateway` can mint actor credentials: not even a global owner can,
 since a credential lets its holder act as the actor.
