@@ -24,6 +24,7 @@ import (
 
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/principal"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -38,7 +39,8 @@ const ServerElapsedTrailer = "x-server-elapsed-us"
 
 // NewServerUnaryInterceptor returns a unary interceptor for ateapi. A handler's
 // error reaches the caller with the code apierror gives it; any other error,
-// including a status received from an upstream service, is Internal.
+// including a status received from an upstream service, is Internal with a
+// generic message and the trace ID when available.
 //
 // When includeDebugInfo is true, the full server-side error string is attached
 // as a google.rpc.DebugInfo detail whenever it carries more context than the
@@ -84,18 +86,23 @@ func serverUnaryInterceptor(ctx context.Context, req any, info *grpc.UnaryServer
 	)
 
 	if err != nil {
-		if st, ok := apierror.FromError(err); ok {
-			if includeDebugInfo && err.Error() != st.Message() {
-				withDetails, detailErr := st.WithDetails(&errdetails.DebugInfo{Detail: err.Error()})
-				if detailErr != nil {
-					slog.WarnContext(ctx, "Failed to attach DebugInfo to gRPC status", slog.Any("err", detailErr))
-				} else {
-					st = withDetails
-				}
+		st, ok := apierror.FromError(err)
+		if !ok {
+			msg := "internal server error"
+			if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+				msg += " (trace_id: " + sc.TraceID().String() + ")"
 			}
-			return nil, st.Err()
+			st = status.New(codes.Internal, msg)
 		}
-		return nil, status.Errorf(codes.Internal, "internal server error: %v", err)
+		if includeDebugInfo && err.Error() != st.Message() {
+			withDetails, detailErr := st.WithDetails(&errdetails.DebugInfo{Detail: err.Error()})
+			if detailErr != nil {
+				slog.WarnContext(ctx, "Failed to attach DebugInfo to gRPC status", slog.Any("err", detailErr))
+			} else {
+				st = withDetails
+			}
+		}
+		return nil, st.Err()
 	}
 
 	return resp, err
