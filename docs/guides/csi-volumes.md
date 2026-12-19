@@ -127,8 +127,11 @@ New files get the process's umask, `022` by default, so other users in the group
 
 #### Provisioned volumes and `ExternalVolume` records
 
-The volume is provisioned on the actor's first resume. From then on each entry
-of the actor's `status.externalVolumes[]` references an
+The volume is provisioned on the actor's first resume. When the driver rejects
+the request as invalid, the resume fails with `INVALID_ARGUMENT` and the actor
+stays `SUSPENDED`. The actor's template, including `capacityBytes`, cannot be
+changed, so recovery needs a corrected template and a new actor. From then on
+each entry of the actor's `status.externalVolumes[]` references an
 `ExternalVolume` in the actor's atespace through `externalVolume`, and that
 `ExternalVolume` carries the CSI handle under `status.csi`. Its
 `status.managementMode` says Substrate manages the volume, and
