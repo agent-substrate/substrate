@@ -35,25 +35,37 @@ const (
 // AssetFile is one content-addressed file that atelet fetches for a sandbox
 // runtime (e.g. the gVisor runsc binary, or a micro-VM kernel/firmware/config).
 type AssetFile struct {
-	// url is where to download the asset from (e.g. a gs:// URL). atelet
-	// fetches every URL through the node's object-store plugin, with the
-	// plugin's credentials. The plugin refuses URLs under a snapshot location.
-	// The in-tree plugin serves only its storage backend's scheme: gs:// on
-	// GCS, s3:// on S3. A gs:// URL the plugin has no object for or cannot
-	// serve is then read anonymously, which serves public buckets such as
-	// gs://gvisor.
+	// url is where to download the asset from (e.g. a gs:// or https:// URL).
+	// atelet fetches every URL without archivePath through the node's
+	// object-store plugin first, with the plugin's credentials. The plugin
+	// refuses URLs under a snapshot location. The in-tree plugin serves only
+	// its storage backend's scheme: gs:// on GCS, s3:// on S3. A gs://,
+	// http:// or https:// URL the plugin has no object for or cannot serve is
+	// then read anonymously, which serves public buckets such as gs://gvisor
+	// and public HTTP(S) releases.
 	//
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=2048
 	URL string `json:"url"`
 
-	// sha256 is the lower-case hex SHA256 of the asset. It both names the cached
+	// sha256 is the lower-case hex SHA256 of the asset. When archivePath is
+	// set, this is the SHA256 of the extracted file. It both names the cached
 	// file (preventing collisions) and verifies the download's integrity.
 	//
 	// +required
 	// +kubebuilder:validation:Pattern=`^[a-f0-9]{64}$`
 	SHA256 string `json:"sha256"`
+
+	// archivePath names one file to extract when url points to a tar archive
+	// (.tar, .tar.gz, .tgz, .tar.bz2, .tbz2, .tar.zst, .tar.zstd). Must be a
+	// clean relative POSIX path with no leading "/", ".", or ".." segments.
+	//
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	// +kubebuilder:validation:Pattern=`^(([^./\\]|\.[^./\\]|\.\.[^/\\])[^/\\]*)(/([^./\\]|\.[^./\\]|\.\.[^/\\])[^/\\]*)*$`
+	ArchivePath *string `json:"archivePath,omitempty"`
 }
 
 // SandboxConfigClassDefaultAnnotation marks a SandboxConfig as a default for its

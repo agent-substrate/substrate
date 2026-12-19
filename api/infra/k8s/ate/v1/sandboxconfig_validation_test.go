@@ -211,6 +211,150 @@ func TestSandboxConfigValidation(t *testing.T) {
 		wantErr: true,
 		errMsg:  "sha256",
 	}, {
+		name: "asset valid archivePath",
+		sc: sandboxConfig("ok-archive-path", SandboxClassMicroVM, map[string]map[string]AssetFile{"amd64": func() map[string]AssetFile {
+			m := microVMAssets()
+			a := m["virtiofsd"]
+			a.URL = "https://example.com/kata-static.tar.zst"
+			a.ArchivePath = ptr.To("opt/kata/libexec/virtiofsd")
+			m["virtiofsd"] = a
+			return m
+		}()}),
+		wantErr: false,
+	}, {
+		name: "asset valid archivePath with query string",
+		sc: sandboxConfig("ok-archive-path-query", SandboxClassMicroVM, map[string]map[string]AssetFile{"amd64": func() map[string]AssetFile {
+			m := microVMAssets()
+			a := m["virtiofsd"]
+			a.URL = "https://example.com/kata.tar.zst?sig=1"
+			a.ArchivePath = ptr.To("opt/kata/libexec/virtiofsd")
+			m["virtiofsd"] = a
+			return m
+		}()}),
+		wantErr: false,
+	}, {
+		name: "asset valid archivePath with gs url and @ in path",
+		sc: sandboxConfig("ok-archive-path-gs", SandboxClassMicroVM, map[string]map[string]AssetFile{"amd64": func() map[string]AssetFile {
+			m := microVMAssets()
+			a := m["virtiofsd"]
+			a.URL = "gs://bucket/releases/v1@rc1/kata.tar.zst"
+			a.ArchivePath = ptr.To("opt/kata/libexec/virtiofsd")
+			m["virtiofsd"] = a
+			return m
+		}()}),
+		wantErr: false,
+	}, {
+		name: "asset archivePath unsupported s3 scheme",
+		sc: sandboxConfig("bad-archive-s3", SandboxClassMicroVM, map[string]map[string]AssetFile{"amd64": func() map[string]AssetFile {
+			m := microVMAssets()
+			a := m["virtiofsd"]
+			a.URL = "s3://bucket/kata-static.tar.zst"
+			a.ArchivePath = ptr.To("opt/kata/libexec/virtiofsd")
+			m["virtiofsd"] = a
+			return m
+		}()}),
+		wantErr: true,
+		errMsg:  "anonymous gs://, http://, or https:// url without userinfo",
+	}, {
+		name: "asset archivePath url with userinfo",
+		sc: sandboxConfig("bad-archive-userinfo", SandboxClassMicroVM, map[string]map[string]AssetFile{"amd64": func() map[string]AssetFile {
+			m := microVMAssets()
+			a := m["virtiofsd"]
+			a.URL = "https://user:pass@example.com/kata-static.tar.zst"
+			a.ArchivePath = ptr.To("opt/kata/libexec/virtiofsd")
+			m["virtiofsd"] = a
+			return m
+		}()}),
+		wantErr: true,
+		errMsg:  "anonymous gs://, http://, or https:// url without userinfo",
+	}, {
+		name: "gvisor asset with archivePath",
+		sc: sandboxConfig("bad-gvisor-archive-path", SandboxClassGvisor, map[string]map[string]AssetFile{"amd64": {
+			"gvisor": {URL: "gs://bucket/gvisor.tar.bz2", SHA256: validSHA256, ArchivePath: ptr.To("runsc")},
+		}}),
+		wantErr: true,
+		errMsg:  "must not set archivePath on the 'gvisor' asset",
+	}, {
+		name: "asset archivePath non-tar url",
+		sc: sandboxConfig("bad-archive-non-tar", SandboxClassMicroVM, map[string]map[string]AssetFile{"amd64": func() map[string]AssetFile {
+			m := microVMAssets()
+			a := m["virtiofsd"]
+			a.URL = "https://example.com/bin"
+			a.ArchivePath = ptr.To("opt/kata/libexec/virtiofsd")
+			m["virtiofsd"] = a
+			return m
+		}()}),
+		wantErr: true,
+		errMsg:  "url whose path ends with",
+	}, {
+		name: "asset archivePath tar suffix in query",
+		sc: sandboxConfig("bad-archive-query-suffix", SandboxClassMicroVM, map[string]map[string]AssetFile{"amd64": func() map[string]AssetFile {
+			m := microVMAssets()
+			a := m["virtiofsd"]
+			a.URL = "https://example.com/bin?x=.tar.zst"
+			a.ArchivePath = ptr.To("opt/kata/libexec/virtiofsd")
+			m["virtiofsd"] = a
+			return m
+		}()}),
+		wantErr: true,
+		errMsg:  "url whose path ends with",
+	}, {
+		name: "asset archivePath tar suffix in fragment",
+		sc: sandboxConfig("bad-archive-fragment-suffix", SandboxClassMicroVM, map[string]map[string]AssetFile{"amd64": func() map[string]AssetFile {
+			m := microVMAssets()
+			a := m["virtiofsd"]
+			a.URL = "https://example.com/bin#x=.tar.zst"
+			a.ArchivePath = ptr.To("opt/kata/libexec/virtiofsd")
+			m["virtiofsd"] = a
+			return m
+		}()}),
+		wantErr: true,
+		errMsg:  "url whose path ends with",
+	}, {
+		name: "asset archivePath leading slash",
+		sc: sandboxConfig("bad-archive-abs", SandboxClassMicroVM, map[string]map[string]AssetFile{"amd64": func() map[string]AssetFile {
+			m := microVMAssets()
+			a := m["virtiofsd"]
+			a.ArchivePath = ptr.To("/opt/kata/libexec/virtiofsd")
+			m["virtiofsd"] = a
+			return m
+		}()}),
+		wantErr: true,
+		errMsg:  "archivePath",
+	}, {
+		name: "asset archivePath dotdot",
+		sc: sandboxConfig("bad-archive-dotdot", SandboxClassMicroVM, map[string]map[string]AssetFile{"amd64": func() map[string]AssetFile {
+			m := microVMAssets()
+			a := m["virtiofsd"]
+			a.ArchivePath = ptr.To("opt/../etc/passwd")
+			m["virtiofsd"] = a
+			return m
+		}()}),
+		wantErr: true,
+		errMsg:  "archivePath",
+	}, {
+		name: "asset archivePath trailing slash",
+		sc: sandboxConfig("bad-archive-trailing", SandboxClassMicroVM, map[string]map[string]AssetFile{"amd64": func() map[string]AssetFile {
+			m := microVMAssets()
+			a := m["virtiofsd"]
+			a.ArchivePath = ptr.To("opt/kata/")
+			m["virtiofsd"] = a
+			return m
+		}()}),
+		wantErr: true,
+		errMsg:  "archivePath",
+	}, {
+		name: "asset archivePath backslash",
+		sc: sandboxConfig("bad-archive-backslash", SandboxClassMicroVM, map[string]map[string]AssetFile{"amd64": func() map[string]AssetFile {
+			m := microVMAssets()
+			a := m["virtiofsd"]
+			a.ArchivePath = ptr.To(`opt\kata\virtiofsd`)
+			m["virtiofsd"] = a
+			return m
+		}()}),
+		wantErr: true,
+		errMsg:  "archivePath",
+	}, {
 		name:    "valid gvisor with two versions",
 		sc:      withVersions(sandboxConfig("ok-two-versions", SandboxClassGvisor, gvisorAssets()), sandboxVersion("v2", gvisorAssets())),
 		wantErr: false,
