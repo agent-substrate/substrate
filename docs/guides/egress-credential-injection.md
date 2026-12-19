@@ -348,7 +348,7 @@ different certificates never share a connection to the origin.
 | Request decided by an `http` or `https` rule, carries the header, provider configured, credential resolves | Header value replaced with the credential; request re-originated upstream |
 | Request decided by an `http` or `https` rule, does not carry the header | Forwarded unchanged; no credential is fetched |
 | Request decided by an `http` or `https` rule, carries the header, no provider configured (`--credential-provider='{"enabled":false}'`) | **500** (Envoy) or **403** (agentgateway), fail closed |
-| Secret missing, or namespace not authorized for the atespace | **403**, fail closed |
+| Secret missing, or the atespace is not allowed to use it | **403**, fail closed |
 | Provider unreachable or timed out | **503**, fail closed but retryable |
 | Provider returns an empty credential, or one containing control characters | **503**, fail closed |
 | URI names a provider class this gateway does not serve; unusable header name; unparseable URI | **500** (Envoy) or **403** (agentgateway), fail closed |
@@ -614,10 +614,21 @@ then names the old actor.
 a label change, or a deleted Secret can take that long to take effect. The
 namespace policy is checked on every fetch.
 
+**In `kubernetes-rbac` mode the reference provider caches access reviews.** It
+reuses each decision, allow or deny, for `--sar-cache-ttl` (10s by default; 0
+disables the cache). So a new grant, a revoked grant, or a new provider
+RoleBinding can take that long to apply. It can take up to 4s more if a review
+was already running. Each decision that is not cached costs one Kubernetes API
+call, in addition to the Secret read. Both count against `--kube-api-qps` and
+`--kube-api-burst` (50 and 100 by default). Raise them if the provider logs
+`client rate limiter Wait returned an error`.
+
 **Scope of the reference provider's RBAC.** The sample deployment grants read
 on Secrets cluster-wide so the policy may name any namespace; a production
 deployment should scope this to the namespaces the provider is allowed to
-serve (see the note in `k8s-credential-provider.yaml`).
+serve (see the note in `k8s-credential-provider.yaml`). In `kubernetes-rbac`
+mode the provider does not need a cluster-wide binding. See
+[Authorizing with Kubernetes RBAC](#authorizing-with-kubernetes-rbac).
 
 ## For credential provider developers
 
@@ -662,9 +673,171 @@ succeed); `Unavailable` and `DeadlineExceeded` fail closed with a retryable
 `cmd/credential-provider/kubernetes-secrets` is a working example to start
 from. It resolves URIs of the `k8s.io` class,
 `ate-secret://k8s.io/default/<namespace>/<secret>/<key>`, to Kubernetes Secret
-values, and enforces a **default-deny atespace→namespace policy**, read from
-the `k8s-credential-provider-namespace-policy` ConfigMap: an actor's atespace
-may only resolve Secrets in namespaces explicitly granted to it.
+values. `--authz-mode` sets how it checks whether an actor's atespace may use
+a Secret. Both modes deny by default.
+
+| `--authz-mode` | Where the grants are |
+|---|---|
+| `namespace-policy` (default) | The `k8s-credential-provider-namespace-policy` ConfigMap, which the provider reads through `--namespace-policy-file`. An atespace may only resolve Secrets in namespaces the policy grants it. See [Enable it](#enable-it) |
+| `kubernetes-rbac` | A Role and RoleBinding in the Secret's own namespace. See [Authorizing with Kubernetes RBAC](#authorizing-with-kubernetes-rbac) |
+
+#### Authorizing with Kubernetes RBAC
+
+`ate-setup` deploys the provider in `namespace-policy` mode, and each deploy
+resets the Deployment's arguments. To use this mode you have to run your own
+provider Deployment. Start it with `--authz-mode=kubernetes-rbac` and leave
+out `--namespace-policy-file`. The provider does not start with both.
+
+For each fetch, the provider creates a `LocalSubjectAccessReview` in the
+Secret's namespace, or reuses the decision from an earlier one (see
+[Operational notes](#operational-notes)). It resolves the Secret only if the
+API server allows the review. The review has these fields:
+
+| Review field | Value |
+|---|---|
+| Groups | `ate.dev:actors:<atespace>` and `ate.dev:actors` |
+| Verb | `use` |
+| API group | `credprovider.ate.dev` |
+| Resource | `credentials` |
+| Resource name | The Secret's name |
+
+The API server passes the review to every authorizer it runs. On a cluster
+with a webhook authorizer, the webhook can allow a review, just as RBAC can.
+
+`credentials.credprovider.ate.dev` is not a real API resource. It only appears
+in RBAC rules. A grant allows credential injection. It does not let anyone read
+the Secret through the Kubernetes API.
+
+**Grant an atespace a Secret.** Create a Role and RoleBinding in the Secret's
+namespace:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: use-gemini-api-key
+  namespace: ns-a
+rules:
+- apiGroups: ["credprovider.ate.dev"]
+  resources: ["credentials"]
+  resourceNames: ["gemini-api-key"]
+  verbs: ["use"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: atespace-a-use-gemini-api-key
+  namespace: ns-a
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: use-gemini-api-key
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: Group
+  name: ate.dev:actors:atespace-a
+```
+
+* List the Secrets in `resourceNames`. Without it, the rule covers every
+  Secret in the namespace. RBAC cannot select Secrets by label the way the
+  namespace policy's `secretSelector` does.
+* To grant every atespace, bind the group `ate.dev:actors`.
+* A `User` subject does nothing, because the review only names groups.
+
+**Who can write a grant.** Kubernetes only lets you create a Role or
+RoleBinding for permissions you already have. A cluster admin has every
+permission. A namespace admin does not have `use` on `credentials` until you
+give it to them. This ClusterRole gives it to everyone who has the built-in
+`admin` ClusterRole, in the namespaces they administer:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: k8s-credential-provider-aggregate-to-admin
+  labels:
+    rbac.authorization.k8s.io/aggregate-to-admin: "true"
+rules:
+- apiGroups: ["credprovider.ate.dev"]
+  resources: ["credentials"]
+  verbs: ["use"]
+```
+
+A controller that writes grants for tenants needs the same rule.
+
+**Give the provider access.** In each namespace it serves, the provider needs
+to read Secrets and create reviews:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: k8s-credential-provider-namespace-access
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["get"]
+- apiGroups: ["authorization.k8s.io"]
+  resources: ["localsubjectaccessreviews"]
+  verbs: ["create"]
+```
+
+Bind it in each namespace that opts in. The provider then cannot read Secrets
+in any other namespace:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: k8s-credential-provider
+  namespace: ns-a
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: k8s-credential-provider-namespace-access
+subjects:
+- kind: ServiceAccount
+  name: k8s-credential-provider
+  namespace: ate-system
+```
+
+In a namespace without that binding, the API server forbids the review. The
+provider then denies the fetch and logs
+`access review forbidden: the provider may not review access in this namespace`.
+The same happens when a URI names a namespace that does not exist.
+
+You can use a ClusterRoleBinding to the same ClusterRole instead. The provider
+then serves every namespace, including system namespaces, and the tenant grant
+is the only check.
+
+**Check a grant.** Create the same review the provider creates. The command
+prints `true` or `false`, and a namespace admin can run it. It needs
+`--validate=false` because kubectl otherwise lists CRDs first, which a
+namespace admin is not allowed to do:
+
+```bash
+kubectl create --validate=false -o jsonpath='{.status.allowed}{"\n"}' -f - <<EOF
+apiVersion: authorization.k8s.io/v1
+kind: LocalSubjectAccessReview
+metadata:
+  namespace: ns-a
+spec:
+  groups: ["ate.dev:actors:atespace-a", "ate.dev:actors"]
+  resourceAttributes:
+    namespace: ns-a
+    verb: use
+    group: credprovider.ate.dev
+    resource: credentials
+    name: gemini-api-key
+EOF
+```
+
+`kubectl auth can-i` does not work for this. It cannot find `credentials` in
+API discovery, so it asks about a different resource and answers `no`.
+
+In this mode the provider's `/statusz` reports
+`"authz_mode": "kubernetes-rbac"`. See [Operational notes](#operational-notes)
+for how long a grant takes to apply.
 
 ## See also
 
