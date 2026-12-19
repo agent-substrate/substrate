@@ -129,11 +129,15 @@ def classify(log: str) -> tuple[str, Optional[str]]:
 
 # ── main analysis ─────────────────────────────────────────────────────────────
 
-def analyse(repo: str, fetch_limit: int, sample: int, workflow: str) -> dict:
-    print(f"Fetching last {fetch_limit} {workflow} runs ...", file=sys.stderr)
-    runs = _gh_json("run", "list", "--repo", repo, "--workflow", workflow,
-                    "--limit", str(fetch_limit),
-                    "--json", "databaseId,conclusion,event,headBranch,createdAt")
+def analyse(repo: str, fetch_limit: int, sample: int, workflows: list[str]) -> dict:
+    runs_by_id: dict[int, dict] = {}
+    for workflow in workflows:
+        print(f"Fetching last {fetch_limit} {workflow} runs ...", file=sys.stderr)
+        for r in _gh_json("run", "list", "--repo", repo, "--workflow", workflow,
+                          "--limit", str(fetch_limit),
+                          "--json", "databaseId,conclusion,event,headBranch,createdAt"):
+            runs_by_id[r["databaseId"]] = r
+    runs = sorted(runs_by_id.values(), key=lambda r: r.get("createdAt", ""), reverse=True)
     failed = [r for r in runs if r["conclusion"] == "failure"]
     print(f"  {len(failed)} failed runs found. Sampling {min(sample, len(failed))} ...",
           file=sys.stderr)
@@ -241,9 +245,11 @@ def main() -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--repo", default="agent-substrate/substrate")
-    parser.add_argument("--workflow", default="pr-workflow")
+    parser.add_argument("--workflow", action="append", default=None,
+                        help="Workflow name or filename to analyze; repeatable "
+                             "(default: pr-workflow.yaml and ci.yaml)")
     parser.add_argument("--fetch-limit", type=int, default=300,
-                        help="How many recent runs to fetch before filtering (default: 300)")
+                        help="How many recent runs to fetch per workflow before filtering (default: 300)")
     parser.add_argument("--sample", type=int, default=30,
                         help="How many failed runs to pull logs for (default: 30; "
                              "each costs one API call per job)")
@@ -252,7 +258,8 @@ def main() -> None:
                         help="Save full results to JSON for later diffing")
     args = parser.parse_args()
 
-    data = analyse(args.repo, args.fetch_limit, args.sample, args.workflow)
+    workflows = args.workflow or ["pr-workflow.yaml", "ci.yaml"]
+    data = analyse(args.repo, args.fetch_limit, args.sample, workflows)
 
     if args.format == "json":
         print(json.dumps(data, indent=2))

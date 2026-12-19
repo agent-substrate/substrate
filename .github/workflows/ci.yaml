@@ -28,5 +28,6 @@ permissions:
 # Concurrency is configured in pr-workflow.yaml; defining the same group here
 # would deadlock caller and callee.
 jobs:
+  # hack/release/cut-release.sh matches the "ci / " prefix from this job id.
   ci:
     uses: ./.github/workflows/pr-workflow.yaml
