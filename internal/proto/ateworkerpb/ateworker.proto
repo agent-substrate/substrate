@@ -275,6 +275,13 @@ message WorkloadSpec {
   // +k8s:listType=map
   // +k8s:listMapKey=name
   repeated Container containers = 1;
+
+  // runtime_golden stops RunWorkload after the sandbox runtime boots and before
+  // application containers start, so CheckpointWorkload captures a runtime-only
+  // golden snapshot.
+  //
+  // +k8s:optional
+  bool runtime_golden = 2;
 }
 
 // A container's mounts split into four typed lists. Each list's key keeps

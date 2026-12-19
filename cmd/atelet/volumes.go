@@ -46,6 +46,13 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 		// disabling the gate while in use would be an orphaned volume
 		// attachment, we are NOT checking the ExternalVolumes gate in the
 		// mount/unmount logic.
+		if vol.GetEmptyDir() != nil {
+			hostPath := ateletpath.ExternalVolumeHostPath(actorUID, vol.GetName())
+			if err := resetEmptyDir(hostPath); err != nil {
+				return fmt.Errorf("failed to prepare empty_dir volume %q at %q: %w", vol.GetName(), hostPath, err)
+			}
+			continue
+		}
 		ext := vol.GetExternal()
 		if ext == nil {
 			continue
@@ -86,6 +93,15 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 		}
 	}
 	return nil
+}
+
+// resetEmptyDir recreates path as an empty directory so a golden actor never
+// inherits files from an earlier attempt.
+func resetEmptyDir(path string) error {
+	if err := os.RemoveAll(path); err != nil {
+		return err
+	}
+	return os.MkdirAll(path, 0o750)
 }
 
 // externalVolumeModeBits are the mode bits atelet adds to an external volume's
