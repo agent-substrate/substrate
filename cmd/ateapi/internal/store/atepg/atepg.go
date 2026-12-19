@@ -23,6 +23,7 @@ package atepg
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -258,8 +259,10 @@ func createSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error 
 	return nil
 }
 
-// poolConfig parses a DSN, assumes the configured role, and refreshes TLS
-// material from projected certificate files for each new connection.
+// poolConfig parses a DSN, assumes the configured role, and refreshes server
+// root certificates in place before each new connection. pgx reloads sslcert
+// and sslkey on each TLS certificate request when the TLSConfig pointer stays
+// intact, while sslrootcert is read only at parse time.
 func poolConfig(dsn, role string) (*pgxpool.Config, error) {
 	if role == "" {
 		return nil, fmt.Errorf("PostgreSQL role must not be empty")
@@ -277,11 +280,11 @@ func poolConfig(dsn, role string) (*pgxpool.Config, error) {
 	// Per-statement trace spans; the watch and probe pools inherit this through
 	// resizedPoolConfig.
 	cfg.ConnConfig.Tracer = newQueryTracer(otel.GetTracerProvider(), cfg.ConnConfig)
-	usesTLS := cfg.ConnConfig.TLSConfig != nil
+	usesRootCAs := cfg.ConnConfig.TLSConfig != nil && cfg.ConnConfig.TLSConfig.RootCAs != nil
 	for _, fallback := range cfg.ConnConfig.Fallbacks {
-		usesTLS = usesTLS || fallback.TLSConfig != nil
+		usesRootCAs = usesRootCAs || (fallback.TLSConfig != nil && fallback.TLSConfig.RootCAs != nil)
 	}
-	if !usesTLS {
+	if !usesRootCAs {
 		return cfg, nil
 	}
 	cfg.BeforeConnect = func(_ context.Context, cc *pgx.ConnConfig) error {
@@ -289,11 +292,42 @@ func poolConfig(dsn, role string) (*pgxpool.Config, error) {
 		if err != nil {
 			return fmt.Errorf("re-reading PostgreSQL TLS material: invalid value")
 		}
-		cc.TLSConfig = fresh.TLSConfig
-		cc.Fallbacks = fresh.Fallbacks
+		if len(cc.Fallbacks) != len(fresh.Fallbacks) {
+			return fmt.Errorf("re-reading PostgreSQL TLS material: fallback count changed from %d to %d", len(cc.Fallbacks), len(fresh.Fallbacks))
+		}
+		if err := refreshTLSRoots(cc.TLSConfig, fresh.TLSConfig); err != nil {
+			return err
+		}
+		for i, fallback := range cc.Fallbacks {
+			if err := refreshTLSRoots(fallback.TLSConfig, fresh.Fallbacks[i].TLSConfig); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	return cfg, nil
+}
+
+// refreshTLSRoots copies parsed CA pools and the verify-ca/require
+// VerifyPeerCertificate closure onto dst in place, keeping pgx's
+// client-certificate loader keyed by dst intact.
+func refreshTLSRoots(dst, src *tls.Config) error {
+	if (dst == nil) != (src == nil) {
+		return fmt.Errorf("re-reading PostgreSQL TLS material: TLS configuration changed")
+	}
+	if dst == nil {
+		return nil
+	}
+	if dst.InsecureSkipVerify != src.InsecureSkipVerify ||
+		dst.ServerName != src.ServerName ||
+		(dst.RootCAs == nil) != (src.RootCAs == nil) ||
+		(dst.VerifyPeerCertificate == nil) != (src.VerifyPeerCertificate == nil) {
+		return fmt.Errorf("re-reading PostgreSQL TLS material: TLS configuration changed")
+	}
+	dst.RootCAs = src.RootCAs
+	dst.ClientCAs = src.ClientCAs
+	dst.VerifyPeerCertificate = src.VerifyPeerCertificate
+	return nil
 }
 
 // NewPersistence wraps an already-open pool, applying pending migrations.
