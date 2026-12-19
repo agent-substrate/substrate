@@ -98,6 +98,10 @@ const (
 	// field and snapshots are stored under ate-api-server's
 	// --snapshot-location.
 	GatePerTemplateSnapshotLocation Gate = "PerTemplateSnapshotLocation"
+
+	// GateRuntimeGoldenSnapshots controls GOLDEN_SNAPSHOT_MODE_RUNTIME on
+	// ActorTemplate.
+	GateRuntimeGoldenSnapshots Gate = "RuntimeGoldenSnapshots"
 )
 
 // All is the pseudo-gate name that enables every known gate.
@@ -143,7 +147,7 @@ var realGates = map[Gate]GateInfo{
 	GateExternalVolumes: {
 		IntroducedIn: "v1.0",
 		ClientOptIn:  true,
-		Description:  "Integrates Agent Substrate with Container Storage Interface (CSI) drivers to dynamically provision per-actor external volumes whose state persists across suspends and resumes.",
+		Description:  "Integrates Agent Substrate with Container Storage Interface (CSI) drivers to provision per-actor and standalone shared external volumes whose state persists across suspends and resumes.",
 		Docs: []DocLink{
 			{Title: "CSI Volumes", Path: "../guides/csi-volumes.md"},
 			{Title: "Deploying CSI Drivers", Path: "../guides/csi-deployment.md"},
@@ -172,6 +176,14 @@ var realGates = map[Gate]GateInfo{
 		Docs: []DocLink{
 			{Title: "Snapshot Storage Layout", Path: "api-guide.md#snapshot-storage-layout"},
 			{Title: "Snapshot storage", Path: "../guides/operator-install.md#snapshot-storage"},
+		},
+	},
+	GateRuntimeGoldenSnapshots: {
+		IntroducedIn: "v1.1",
+		ClientOptIn:  true,
+		Description:  "Enables `GOLDEN_SNAPSHOT_MODE_RUNTIME` on `ActorTemplate`, capturing a golden snapshot of the booted runtime before application containers start.",
+		Docs: []DocLink{
+			{Title: "CSI Volumes", Path: "../guides/csi-volumes.md"},
 		},
 	},
 }

@@ -198,6 +198,13 @@ func TestClaimDeactivateReleaseSharedExternalVolumes(t *testing.T) {
 	if err := claimSharedExternalVolumes(ctx, fs, actor1); err != nil {
 		t.Fatalf("claim actor1: %v", err)
 	}
+	vAfterClaim := fs.volumes[ref].GetMetadata().GetVersion()
+	if err := claimSharedExternalVolumes(ctx, fs, actor1); err != nil {
+		t.Fatalf("idempotent claim actor1: %v", err)
+	}
+	if got := fs.volumes[ref].GetMetadata().GetVersion(); got != vAfterClaim {
+		t.Fatalf("idempotent claim bumped version from %d to %d", vAfterClaim, got)
+	}
 	if err := claimSharedExternalVolumes(ctx, fs, actor2); apierror.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("claim actor2 while actor1 active = %v, want FailedPrecondition", err)
 	}

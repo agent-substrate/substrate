@@ -135,7 +135,7 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 			return nil, false, err
 		}
 		defer func() {
-			if err != nil {
+			if err != nil && leaseCtx.Err() == nil && !errors.Is(err, store.ErrVersionConflict) {
 				w.releaseFailedResumeClaims(leaseCtx, actorRef, actor, actorTemplate)
 			}
 		}()
@@ -1029,8 +1029,8 @@ func recordRestoredUpload(ctx context.Context, status *ateapi.ActorStatus) error
 // releaseFailedResumeClaims terminates the workload and detaches volumes after
 // a failed ResumeActor, releasing active shared ExternalVolume claims only
 // when both succeed so another actor cannot mount a volume with a live writer.
-func (w *ActorWorkflow) releaseFailedResumeClaims(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate) {
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+func (w *ActorWorkflow) releaseFailedResumeClaims(leaseCtx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate) {
+	cleanupCtx, cancel := context.WithTimeout(leaseCtx, 30*time.Second)
 	defer cancel()
 	if err := w.ensureAteletTerminated(cleanupCtx, actorRef, actor, actorTemplate, ateattr.OperationResume); err != nil {
 		slog.WarnContext(cleanupCtx, "Failed to terminate workload during failed resume cleanup; retaining shared ExternalVolume claims",

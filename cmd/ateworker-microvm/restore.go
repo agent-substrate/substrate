@@ -174,6 +174,14 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 		}
 	}
 
+	runtimeGolden, err := readRuntimeGolden(restoreDir)
+	if err != nil {
+		return nil, err
+	}
+	if runtimeGolden && req.GetFidelity() != ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY {
+		return nil, apierror.FailedPrecondition("runtime golden snapshot requires MEMORY fidelity")
+	}
+
 	switch scope := req.GetFidelity(); scope {
 	case ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY:
 		if err := s.restoreMemoryFidelity(ctx, p, scope, restoreDir, req.GetPreserveRestoreDir(), tStart); err != nil {

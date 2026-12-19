@@ -88,6 +88,10 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 	if err != nil {
 		return nil, err
 	}
+	if isGoldenActor(inActor, template) && !isGoldenActorCreate(ctx) {
+		return nil, apierror.InvalidArgument("actor name %q is reserved for template %s/%s golden actor",
+			inActor.GetMetadata().GetName(), template.GetMetadata().GetAtespace(), template.GetMetadata().GetName())
+	}
 
 	// Resolve the explicit tag, or freeze the template's current golden default.
 	tagRef := inActor.GetSourceTag()
@@ -382,6 +386,9 @@ func (s *ServiceImpl) validatedActorMutation(ctx context.Context, mutate func(*a
 					return err
 				}
 			case errors.Is(err, errActorTemplateNotFound):
+				if len(oldVal.GetExternalVolumeBindings()) > 0 || templateHasSharedExternalVolume(newTemplate) {
+					return apierror.FailedPrecondition("cannot change actor template when the previous template is deleted and shared external volumes are in use")
+				}
 				// The old template is gone, so there is nothing left to
 				// compare the volume layout against.
 			default:

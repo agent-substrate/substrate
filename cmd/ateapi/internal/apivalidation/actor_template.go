@@ -57,9 +57,13 @@ func ValidateActorTemplateUpdate(ctx context.Context, gates *preview.Gates, fldP
 
 // ValidateCustom_CreateActorTemplateRequest_ActorTemplate holds the rules
 // that span more than one field of a template.
-func ValidateCustom_CreateActorTemplateRequest_ActorTemplate(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ *ateapi.ActorTemplate) field.ErrorList {
+func ValidateCustom_CreateActorTemplateRequest_ActorTemplate(_ context.Context, op operation.Operation, fldPath *field.Path, value, _ *ateapi.ActorTemplate) field.ErrorList {
 	var errs field.ErrorList
-	if value.GetGoldenEgressPolicy() != nil && value.GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode() == ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED {
+	mode := value.GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode()
+	if enabled, _ := op.HasOption(string(preview.GateRuntimeGoldenSnapshots)); mode == ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_RUNTIME && !enabled {
+		errs = append(errs, field.Forbidden(fldPath.Child("snapshot_config", "golden_snapshot_config", "mode"), "requires the RuntimeGoldenSnapshots preview gate"))
+	}
+	if value.GetGoldenEgressPolicy() != nil && mode == ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED {
 		errs = append(errs, field.Forbidden(fldPath.Child("golden_egress_policy"), "requires golden snapshots to be enabled"))
 	}
 	declared := make(map[string]bool, len(value.GetVolumes()))

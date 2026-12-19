@@ -17,7 +17,6 @@ package combinedvolumes
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -61,17 +60,13 @@ func newRuntimeGoldenFixture(t *testing.T) *runtimeGoldenFixture {
 		t.Fatal("real ExternalVolumeClass CSI required")
 	}
 	ns := e2e.CreateNamespace(t)
-	env, err := e2e.CheckEnv("BUCKET_NAME")
-	if err != nil {
-		t.Fatal(err)
-	}
 	probeAtespace, _ := e2e.DeployProbe(t, "runtimegolden")
 	src := e2e.SubstrateFixture{Atespace: probeAtespace, Name: probeName, PoolNamespace: probeAtespace, PoolName: probeName}
 	golden := e2e.CreateSubstrateTemplateFrom(ctx, t, clients, ns.Name, src, e2e.SubstrateTemplateOptions{
 		Atespace: atespace, Name: "runtime-" + ns.Name, PoolName: probeName, PoolReplicas: 2,
 		Labels: map[string]string{"runtimegolden": ns.Name},
 		SnapshotConfig: &ateapi.SnapshotConfig{
-			StorageLocation:      fmt.Sprintf("gs://%s/%s/", env["BUCKET_NAME"], ns.Name),
+			StorageLocation:      e2e.SnapshotLocation(t, ns.Name),
 			GoldenSnapshotConfig: &ateapi.GoldenSnapshotConfig{Mode: ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_RUNTIME},
 		},
 		Modify: func(x *ateapi.ActorTemplate) {
@@ -86,7 +81,7 @@ func newRuntimeGoldenFixture(t *testing.T) *runtimeGoldenFixture {
 	cold.Metadata = &ateapi.ResourceMetadata{Atespace: atespace, Name: "cold-" + ns.Name}
 	cold.Status = nil
 	cold.SnapshotConfig.GoldenSnapshotConfig.Mode = ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED
-	cold, err = clients.SubstrateAPI.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: cold})
+	cold, err := clients.SubstrateAPI.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: cold})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1348,11 +1348,10 @@ type ActorExternalVolume struct {
 	// +k8s:update=NoModify
 	// +k8s:update=NoUnset # set-once; immutable would reject the create ratchet's nil->set when the final object is validated as an update
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	// `external_volume` is the ExternalVolume, in the actor's atespace, that
-	// records this volume. Unset until the actor first resumes, then never
-	// changed. Its `status.csi` is unset until the volume is provisioned. An
-	// ExternalVolume that Substrate provisioned for the actor is deleted with
-	// the actor.
+	// `external_volume` is the ExternalVolume that records this volume. For
+	// per-actor volumes it is in the actor's atespace, unset until first resume,
+	// and deleted with the actor. For shared volumes it is set at actor creation
+	// and may live in another atespace when allowed by a ReferencePolicy.
 	//
 	// +k8s:optional
 	// +k8s:subfield(atespace)=+k8s:required
@@ -2881,8 +2880,8 @@ type ActorStatus struct {
 	// +k8s:optional
 	WorkerAssignment *WorkerAssignment `protobuf:"bytes,2,opt,name=worker_assignment,json=workerAssignment,proto3" json:"worker_assignment,omitempty"`
 	// external_volumes has one entry per external volume of the actor's
-	// template. Each template volume appears at most once. These volumes only
-	// live as long as the actor and are deleted with it.
+	// template. Each template volume appears at most once. Per-actor volumes are
+	// deleted with the actor; shared volumes outlive the actor.
 	//
 	// +k8s:optional
 	// +k8s:maxItems=32 # matches the template's volumes bound
@@ -3465,6 +3464,7 @@ type ExternalVolume struct {
 	// access_mode controls whether multiple running actors may mount this volume
 	// at the same time. Defaults to READ_WRITE_ONCE on CreateExternalVolume.
 	//
+	// +k8s:ifDisabled(ExternalVolumes)=+k8s:forbidden
 	// +k8s:optional
 	// +k8s:minimum=0
 	// +k8s:maximum=2 # keep this in sync with the ExternalVolumeAccessMode enum
@@ -5103,7 +5103,8 @@ type Volume struct {
 	// +k8s:optional
 	// +k8s:unionMember
 	DurableDir *DurableDirVolumeSource `protobuf:"bytes,2,opt,name=durable_dir,json=durableDir,proto3" json:"durable_dir,omitempty"`
-	// external is a CSI volume: provisioned for this actor from a template.
+	// external is a CSI volume, either provisioned for this actor or referencing
+	// an existing ExternalVolume.
 	//
 	// +k8s:ifDisabled(ExternalVolumes)=+k8s:forbidden
 	// +k8s:optional
@@ -8784,6 +8785,7 @@ type CreateExternalVolumeRequest struct {
 	// The volume to create.
 	//
 	// +k8s:required
+	// +k8s:subfield(template)=+k8s:required
 	ExternalVolume *ExternalVolume `protobuf:"bytes,1,opt,name=external_volume,json=externalVolume,proto3" json:"external_volume,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
@@ -13666,17 +13668,17 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x06shared\x18\x03 \x01(\bR\x06shared\"y\n" +
 	"\x1aActorExternalVolumeBinding\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12G\n" +
-	"\x0fexternal_volume\x18\x02 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\x0eexternalVolume\"\xe9\x03\n" +
+	"\x0fexternal_volume\x18\x02 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\x0eexternalVolume\"\xe7\x03\n" +
 	"\x05Actor\x12A\n" +
 	"\bmetadata\x18\x01 \x01(\v2%.substrate.ateapi.v1.ResourceMetadataR\bmetadata\x12E\n" +
 	"\x0eactor_template\x18\x02 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\ractorTemplate\x12F\n" +
 	"\x0fworker_selector\x18\x03 \x01(\v2\x1d.substrate.ateapi.v1.SelectorR\x0eworkerSelector\x12=\n" +
 	"\n" +
 	"source_tag\x18\x04 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\tsourceTag\x128\n" +
-	"\x06status\x18\x05 \x01(\v2 .substrate.ateapi.v1.ActorStatusR\x06status\x12\x84\x01\n" +
-	"\x18external_volume_bindings\x18\x06 \x03(\v2/.substrate.ateapi.v1.ActorExternalVolumeBindingB\x19\x82\xb5\x18\x15\n" +
-	"\x13\n" +
-	"\x0fExternalVolumes\x10\x01R\x16externalVolumeBindings:\x0e\x82\xb5\x18\n" +
+	"\x06status\x18\x05 \x01(\v2 .substrate.ateapi.v1.ActorStatusR\x06status\x12\x82\x01\n" +
+	"\x18external_volume_bindings\x18\x06 \x03(\v2/.substrate.ateapi.v1.ActorExternalVolumeBindingB\x17\x82\xb5\x18\x13\n" +
+	"\x11\n" +
+	"\x0fExternalVolumesR\x16externalVolumeBindings:\x0e\x82\xb5\x18\n" +
 	"\x18\x01\"\x06Actors\"\xa7\x01\n" +
 	"\fEgressPolicy\x12A\n" +
 	"\bmetadata\x18\x01 \x01(\v2%.substrate.ateapi.v1.ResourceMetadataR\bmetadata\x125\n" +
@@ -13777,27 +13779,33 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\bmetadata\x18\x01 \x01(\v2%.substrate.ateapi.v1.ResourceMetadataR\bmetadata\x126\n" +
 	"\x06status\x18\x02 \x01(\v2\x1e.substrate.ateapi.v1.TagStatusR\x06status\x123\n" +
 	"\x05scope\x18\x03 \x01(\x0e2\x1d.substrate.ateapi.v1.TagScopeR\x05scope\x12A\n" +
-	"\fsource_actor\x18\x04 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\vsourceActor:\f\x82\xb5\x18\b\x18\x01\"\x04Tags\"\xe3\x02\n" +
+	"\fsource_actor\x18\x04 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\vsourceActor:\f\x82\xb5\x18\b\x18\x01\"\x04Tags\"\xfa\x02\n" +
 	"\x0eExternalVolume\x12A\n" +
 	"\bmetadata\x18\x01 \x01(\v2%.substrate.ateapi.v1.ResourceMetadataR\bmetadata\x12A\n" +
-	"\x06status\x18\x02 \x01(\v2).substrate.ateapi.v1.ExternalVolumeStatusR\x06status\x12b\n" +
-	"\btemplate\x18\x03 \x01(\v2+.substrate.ateapi.v1.ExternalVolumeTemplateB\x19\x82\xb5\x18\x15\n" +
-	"\x13\n" +
-	"\x0fExternalVolumes\x10\x01R\btemplate\x12N\n" +
-	"\vaccess_mode\x18\x04 \x01(\x0e2-.substrate.ateapi.v1.ExternalVolumeAccessModeR\n" +
+	"\x06status\x18\x02 \x01(\v2).substrate.ateapi.v1.ExternalVolumeStatusR\x06status\x12`\n" +
+	"\btemplate\x18\x03 \x01(\v2+.substrate.ateapi.v1.ExternalVolumeTemplateB\x17\x82\xb5\x18\x13\n" +
+	"\x11\n" +
+	"\x0fExternalVolumesR\btemplate\x12g\n" +
+	"\vaccess_mode\x18\x04 \x01(\x0e2-.substrate.ateapi.v1.ExternalVolumeAccessModeB\x17\x82\xb5\x18\x13\n" +
+	"\x11\n" +
+	"\x0fExternalVolumesR\n" +
 	"accessMode:\x17\x82\xb5\x18\x13\x18\x01\"\x0fExternalVolumes\"\x83\x01\n" +
 	"\x16ExternalVolumeActorRef\x12\x1b\n" +
 	"\tactor_uid\x18\x01 \x01(\tR\bactorUid\x124\n" +
 	"\x05actor\x18\x02 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\x05actor\x12\x16\n" +
-	"\x06active\x18\x03 \x01(\bR\x06active\"\x94\x03\n" +
+	"\x06active\x18\x03 \x01(\bR\x06active\"\xca\x03\n" +
 	"\x14ExternalVolumeStatus\x126\n" +
 	"\x03csi\x18\x01 \x01(\v2$.substrate.ateapi.v1.CsiVolumeStatusR\x03csi\x12Z\n" +
 	"\x0fmanagement_mode\x18\x02 \x01(\x0e21.substrate.ateapi.v1.ExternalVolumeManagementModeR\x0emanagementMode\x12?\n" +
 	"\vowner_actor\x18\x03 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\n" +
 	"ownerActor\x12&\n" +
-	"\x0fowner_actor_uid\x18\x04 \x01(\tR\rownerActorUid\x12>\n" +
-	"\x05state\x18\x05 \x01(\x0e2(.substrate.ateapi.v1.ExternalVolumeStateR\x05state\x12?\n" +
-	"\x04refs\x18\x06 \x03(\v2+.substrate.ateapi.v1.ExternalVolumeActorRefR\x04refs\"\x96\x02\n" +
+	"\x0fowner_actor_uid\x18\x04 \x01(\tR\rownerActorUid\x12Y\n" +
+	"\x05state\x18\x05 \x01(\x0e2(.substrate.ateapi.v1.ExternalVolumeStateB\x19\x82\xb5\x18\x15\n" +
+	"\x13\n" +
+	"\x0fExternalVolumes\x10\x01R\x05state\x12Z\n" +
+	"\x04refs\x18\x06 \x03(\v2+.substrate.ateapi.v1.ExternalVolumeActorRefB\x19\x82\xb5\x18\x15\n" +
+	"\x13\n" +
+	"\x0fExternalVolumes\x10\x01R\x04refs\"\x96\x02\n" +
 	"\x0fCsiVolumeStatus\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x12\x1f\n" +
 	"\vdriver_name\x18\x02 \x01(\tR\n" +

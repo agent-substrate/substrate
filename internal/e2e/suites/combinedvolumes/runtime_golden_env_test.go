@@ -17,11 +17,15 @@ package combinedvolumes
 import (
 	"testing"
 
+	"go.ate.dev/substrate/internal/e2e"
 	"go.ate.dev/substrate/internal/e2e/runtimegoldenenv"
+	"go.ate.dev/substrate/internal/preview"
 )
 
 func requireRuntimeGolden(t *testing.T) {
 	t.Helper()
+	e2e.RequirePreview(t, preview.GateExternalVolumes)
+	e2e.RequirePreview(t, preview.GateRuntimeGoldenSnapshots)
 	if err := runtimegoldenenv.Check(); err != nil {
 		t.Fatal(err)
 	}

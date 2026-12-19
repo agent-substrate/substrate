@@ -650,11 +650,10 @@ message ActorExternalVolume {
   // +k8s:update=NoUnset # set-once; immutable would reject the create ratchet's nil->set when the final object is validated as an update
   string name = 1;
 
-  // `external_volume` is the ExternalVolume, in the actor's atespace, that
-  // records this volume. Unset until the actor first resumes, then never
-  // changed. Its `status.csi` is unset until the volume is provisioned. An
-  // ExternalVolume that Substrate provisioned for the actor is deleted with
-  // the actor.
+  // `external_volume` is the ExternalVolume that records this volume. For
+  // per-actor volumes it is in the actor's atespace, unset until first resume,
+  // and deleted with the actor. For shared volumes it is set at actor creation
+  // and may live in another atespace when allowed by a ReferencePolicy.
   //
   // +k8s:optional
   // +k8s:subfield(atespace)=+k8s:required
@@ -742,10 +741,7 @@ message Actor {
   // +k8s:listType=map
   // +k8s:listMapKey=name
   repeated ActorExternalVolumeBinding external_volume_bindings = 6
-      [ (field).preview_gate = {
-        name : "ExternalVolumes"
-        allow_when_disabled : true
-      } ];
+      [ (field).preview_gate.name = "ExternalVolumes" ];
 }
 
 // EgressPolicy is an egress policy resource nested under an Actor. An Actor has
@@ -1242,8 +1238,8 @@ message ActorStatus {
   WorkerAssignment worker_assignment = 2;
 
   // external_volumes has one entry per external volume of the actor's
-  // template. Each template volume appears at most once. These volumes only
-  // live as long as the actor and are deleted with it.
+  // template. Each template volume appears at most once. Per-actor volumes are
+  // deleted with the actor; shared volumes outlive the actor.
   //
   // +k8s:optional
   // +k8s:maxItems=32 # matches the template's volumes bound
@@ -1514,19 +1510,18 @@ message ExternalVolume {
   // +k8s:optional
   // +k8s:immutable
   ExternalVolumeTemplate template = 3
-      [ (field).preview_gate = {
-        name : "ExternalVolumes"
-        allow_when_disabled : true
-      } ];
+      [ (field).preview_gate.name = "ExternalVolumes" ];
 
   // access_mode controls whether multiple running actors may mount this volume
   // at the same time. Defaults to READ_WRITE_ONCE on CreateExternalVolume.
   //
+  // +k8s:ifDisabled(ExternalVolumes)=+k8s:forbidden
   // +k8s:optional
   // +k8s:minimum=0
   // +k8s:maximum=2 # keep this in sync with the ExternalVolumeAccessMode enum
   // +k8s:immutable
-  ExternalVolumeAccessMode access_mode = 4;
+  ExternalVolumeAccessMode access_mode = 4
+      [ (field).preview_gate.name = "ExternalVolumes" ];
 }
 
 // ExternalVolumeAccessMode controls concurrent attachment across actors.
@@ -1613,7 +1608,10 @@ message ExternalVolumeStatus {
   // +k8s:optional
   // +k8s:minimum=0
   // +k8s:maximum=3 # keep this in sync with the ExternalVolumeState enum
-  ExternalVolumeState state = 5;
+  ExternalVolumeState state = 5 [ (field).preview_gate = {
+    name : "ExternalVolumes"
+    allow_when_disabled : true
+  } ];
 
   // refs lists every actor currently referencing this ExternalVolume.
   //
@@ -1621,7 +1619,10 @@ message ExternalVolumeStatus {
   // +k8s:maxItems=256
   // +k8s:listType=map
   // +k8s:listMapKey=actor_uid
-  repeated ExternalVolumeActorRef refs = 6;
+  repeated ExternalVolumeActorRef refs = 6 [ (field).preview_gate = {
+    name : "ExternalVolumes"
+    allow_when_disabled : true
+  } ];
 }
 
 // ExternalVolumeManagementMode says who manages an ExternalVolume's storage
@@ -2163,7 +2164,8 @@ message Volume {
   // +k8s:unionMember
   DurableDirVolumeSource durable_dir = 2;
 
-  // external is a CSI volume: provisioned for this actor from a template.
+  // external is a CSI volume, either provisioned for this actor or referencing
+  // an existing ExternalVolume.
   //
   // +k8s:ifDisabled(ExternalVolumes)=+k8s:forbidden
   // +k8s:optional
@@ -3128,6 +3130,7 @@ message CreateExternalVolumeRequest {
   // The volume to create.
   //
   // +k8s:required
+  // +k8s:subfield(template)=+k8s:required
   ExternalVolume external_volume = 1;
 }
 

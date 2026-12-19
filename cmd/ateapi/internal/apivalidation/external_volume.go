@@ -37,9 +37,6 @@ func ValidateCreateExternalVolumeRequest(ctx context.Context, gates *preview.Gat
 	op := MakeCreateOp(ctx, gates)
 	errs := Validate_CreateExternalVolumeRequest(ctx, op, nil, req, nil)
 	if ev := req.GetExternalVolume(); ev != nil {
-		if ev.GetTemplate() == nil {
-			errs = append(errs, field.Required(field.NewPath("external_volume", "template"), "template is required when creating an ExternalVolume"))
-		}
 		if ev.GetAccessMode() == ateapi.ExternalVolumeAccessMode_EXTERNAL_VOLUME_ACCESS_MODE_READ_WRITE_MANY {
 			errs = append(errs, field.Invalid(field.NewPath("external_volume", "access_mode"), ev.GetAccessMode().String(), "READ_WRITE_MANY is not yet supported"))
 		}

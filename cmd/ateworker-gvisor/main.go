@@ -868,6 +868,11 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 			phaselog.CheckpointDurationKey, err, timing.phases())
 	}()
 
+	runtimeGolden := s.isRuntimeGolden(req.GetActorUid())
+	if runtimeGolden && fidelity != ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY {
+		return nil, apierror.FailedPrecondition("runtime golden requires MEMORY fidelity")
+	}
+
 	if err := s.tunnel.Deactivate(ctx, attribution); err != nil {
 		return nil, err
 	}
@@ -875,10 +880,6 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	s.actorLogger.EmitLifecycleLog(ctx, "Actor checkpointing", attribution)
 	// Read before the snapshot: a checkpoint stops the sandbox, and its
 	// cgroup with it. The final record waits for the teardown.
-	runtimeGolden := s.isRuntimeGolden(req.GetActorUid())
-	if runtimeGolden && fidelity != ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY {
-		return nil, apierror.FailedPrecondition("runtime golden requires MEMORY fidelity")
-	}
 	hosted := s.lookupActor(req.GetActorUid())
 	if hosted != nil {
 		s.readFinal(ctx, hosted)
@@ -916,8 +917,10 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 
 	containers := req.GetSpec().GetContainers()
 	durablePaths := durableFSCheckpointPaths(containers)
+	terminateContainers := containers
 	if runtimeGolden {
 		durablePaths = nil
+		terminateContainers = nil
 	}
 
 	// Cleanup the containers after checkpointing. This also unhosts the actor,
@@ -926,7 +929,7 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	terminate := func() error {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		err := s.terminateWorkload(cleanupCtx, attribution.Ref, attribution.UID, req.GetRunscPath(), req.GetActorDirs(), containers)
+		err := s.terminateWorkload(cleanupCtx, attribution.Ref, attribution.UID, req.GetRunscPath(), req.GetActorDirs(), terminateContainers)
 		if err != nil {
 			slog.WarnContext(cleanupCtx, "failed to terminate workload after checkpoint",
 				slog.String("actor", attribution.Ref.String()),

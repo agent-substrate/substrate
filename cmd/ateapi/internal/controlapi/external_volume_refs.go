@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
@@ -27,6 +28,19 @@ import (
 )
 
 const maxExternalVolumeUpdateRetries = 5
+
+var errExternalVolumeNoOp = errors.New("external volume unchanged")
+
+type goldenActorCreateKey struct{}
+
+func withGoldenActorCreate(ctx context.Context) context.Context {
+	return context.WithValue(ctx, goldenActorCreateKey{}, true)
+}
+
+func isGoldenActorCreate(ctx context.Context) bool {
+	v, _ := ctx.Value(goldenActorCreateKey{}).(bool)
+	return v
+}
 
 // isGoldenActor reports whether actor is the temporary golden actor built by
 // ActorTemplateReconciler for template.
@@ -172,20 +186,24 @@ func updateExternalVolumeWithRetry(ctx context.Context, volumeStore externalVolu
 		if err != nil {
 			return nil, err
 		}
-		var changed bool
 		updated, err := volumeStore.UpdateExternalVolume(ctx, volumeRef, store.PreconditionFrom(current), func(toUpdate *ateapi.ExternalVolume) error {
-			var mErr error
-			changed, mErr = mutate(toUpdate)
-			return mErr
+			changed, mErr := mutate(toUpdate)
+			if mErr != nil {
+				return mErr
+			}
+			if !changed {
+				return errExternalVolumeNoOp
+			}
+			return nil
 		})
+		if errors.Is(err, errExternalVolumeNoOp) {
+			return current, nil
+		}
 		if errors.Is(err, store.ErrVersionConflict) {
 			continue
 		}
 		if err != nil {
 			return nil, err
-		}
-		if !changed {
-			return current, nil
 		}
 		return updated, nil
 	}
@@ -193,7 +211,7 @@ func updateExternalVolumeWithRetry(ctx context.Context, volumeStore externalVolu
 }
 
 // claimSharedExternalVolumes marks actor's refs active on every borrowed
-// ExternalVolume, enforcing READ_WRITE_ONCE exclusion. On partial failure, any
+// ExternalVolume, enforcing single-writer exclusion. On partial failure, any
 // newly activated claims are deactivated before returning.
 func claimSharedExternalVolumes(ctx context.Context, volumeStore externalVolumeStore, actor *ateapi.Actor) (err error) {
 	borrowed := borrowedExternalVolumes(actor)
@@ -207,8 +225,10 @@ func claimSharedExternalVolumes(ctx context.Context, volumeStore externalVolumeS
 		if err == nil || len(acquired) == 0 {
 			return
 		}
-		if rbErr := deactivateExternalVolumeRefs(ctx, volumeStore, actorUID, acquired); rbErr != nil {
-			slog.WarnContext(ctx, "Failed to roll back partial shared ExternalVolume claims",
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if rbErr := deactivateExternalVolumeRefs(rbCtx, volumeStore, actorUID, acquired); rbErr != nil {
+			slog.WarnContext(rbCtx, "Failed to roll back partial shared ExternalVolume claims",
 				slog.String("actor_uid", actorUID), slog.Any("err", rbErr))
 		}
 	}()
@@ -232,7 +252,7 @@ func claimSharedExternalVolumes(ctx context.Context, volumeStore externalVolumeS
 					selfRef = ref
 					continue
 				}
-				if ref.GetActive() && ev.GetAccessMode() != ateapi.ExternalVolumeAccessMode_EXTERNAL_VOLUME_ACCESS_MODE_READ_WRITE_MANY {
+				if ref.GetActive() {
 					return false, apierror.FailedPrecondition("ExternalVolume %s is already mounted by actor %s/%s",
 						evRef, ref.GetActor().GetAtespace(), ref.GetActor().GetName())
 				}

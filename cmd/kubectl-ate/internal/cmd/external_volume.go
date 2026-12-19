@@ -25,12 +25,16 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/kubectl-ate/internal/printer"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 var (
 	getExternalVolumeAtespaceFlag     string
 	getExternalVolumeAllAtespacesFlag bool
 	getExternalVolumeUsableByFlag     string
+	createExternalVolumeFilenameFlag  string
+	deleteExternalVolumeAtespaceFlag  string
+	deleteExternalVolumeGuard         deleteGuardFlags
 )
 
 type externalVolumeClient interface {
@@ -132,9 +136,82 @@ var getExternalVolumesCmd = &cobra.Command{
 	},
 }
 
+var createExternalVolumeCmd = &cobra.Command{
+	Use:     "external-volume -f <manifest>",
+	Aliases: []string{"external-volumes", "externalvolume", "externalvolumes"},
+	Short:   "Create a standalone external volume from a manifest",
+	Args:    noArgs("the external volume name comes from the manifest passed to -f/--filename", "filename"),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		data, err := readFileOrStdin(cmd.InOrStdin(), createExternalVolumeFilenameFlag)
+		if err != nil {
+			return err
+		}
+		jsonBytes, err := manifestToJSON(data)
+		if err != nil {
+			return fmt.Errorf("parsing external volume manifest: %w", err)
+		}
+		var vol ateapi.ExternalVolume
+		if err := protojson.Unmarshal(jsonBytes, &vol); err != nil {
+			return fmt.Errorf("parsing external volume manifest: %w", err)
+		}
+		client, err := newAPIClient(cmd)
+		if err != nil {
+			return fmt.Errorf("failed to connect to ate-api-server: %w", err)
+		}
+		defer client.Close()
+		created, err := client.CreateExternalVolume(cmd.Context(), &ateapi.CreateExternalVolumeRequest{ExternalVolume: &vol})
+		if err != nil {
+			return fmt.Errorf("failed to create external volume: %w", err)
+		}
+		return printer.PrintExternalVolumeTo(cmd.OutOrStdout(), created, outputFmt)
+	},
+}
+
+var deleteExternalVolumeCmd = &cobra.Command{
+	Use:     "external-volume <volume-name>",
+	Aliases: []string{"external-volumes", "externalvolume", "externalvolumes"},
+	Short:   "Delete a standalone external volume",
+	Args:    exactlyOneArg("<volume-name>"),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		opts, err := deleteOptionsFromFlags(deleteGuardFlags{
+			uidSet:     cmd.Flags().Changed("uid"),
+			uid:        deleteExternalVolumeGuard.uid,
+			versionSet: cmd.Flags().Changed("version"),
+			version:    deleteExternalVolumeGuard.version,
+		})
+		if err != nil {
+			return wrapUsageError(err)
+		}
+		client, err := newAPIClient(cmd)
+		if err != nil {
+			return fmt.Errorf("failed to connect to ate-api-server: %w", err)
+		}
+		defer client.Close()
+		_, err = client.DeleteExternalVolume(cmd.Context(), &ateapi.DeleteExternalVolumeRequest{
+			ExternalVolume: &ateapi.ObjectRef{Atespace: deleteExternalVolumeAtespaceFlag, Name: args[0]},
+			Options:        opts,
+		})
+		if err != nil {
+			return fmt.Errorf("failed to delete external volume %q: %w", args[0], err)
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "ExternalVolume %s/%s deleted\n", deleteExternalVolumeAtespaceFlag, args[0])
+		return nil
+	},
+}
+
 func init() {
 	getExternalVolumesCmd.Flags().StringVarP(&getExternalVolumeAtespaceFlag, "atespace", "a", "", "get external volumes in a specific atespace (mutually exclusive with --all-atespaces and --usable-by)")
 	getExternalVolumesCmd.Flags().BoolVarP(&getExternalVolumeAllAtespacesFlag, "all-atespaces", "A", false, "get external volumes across all atespaces (mutually exclusive with --atespace and --usable-by)")
 	getExternalVolumesCmd.Flags().StringVar(&getExternalVolumeUsableByFlag, "usable-by", "", "list external volumes usable by an atespace (mutually exclusive with --atespace and --all-atespaces)")
 	getCmd.AddCommand(getExternalVolumesCmd)
+
+	createExternalVolumeCmd.Flags().StringVarP(&createExternalVolumeFilenameFlag, "filename", "f", "", "path to the YAML or JSON external volume manifest, or '-' for stdin")
+	_ = createExternalVolumeCmd.MarkFlagRequired("filename")
+	createCmd.AddCommand(createExternalVolumeCmd)
+
+	deleteExternalVolumeCmd.Flags().StringVarP(&deleteExternalVolumeAtespaceFlag, "atespace", "a", "", "atespace of the external volume")
+	_ = deleteExternalVolumeCmd.MarkFlagRequired("atespace")
+	deleteExternalVolumeCmd.Flags().StringVar(&deleteExternalVolumeGuard.uid, "uid", "", "require the external volume to have this UID before deleting")
+	deleteExternalVolumeCmd.Flags().Int64Var(&deleteExternalVolumeGuard.version, "version", 0, "require the external volume to be at this version before deleting")
+	deleteCmd.AddCommand(deleteExternalVolumeCmd)
 }

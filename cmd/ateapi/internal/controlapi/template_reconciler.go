@@ -194,7 +194,7 @@ func (r *ActorTemplateReconciler) resync(ctx context.Context, q workqueue.TypedR
 			return
 		}
 		for _, tmpl := range page.Items {
-			if tmpl.GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode() == ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED {
+			if templateSkipsGoldenSnapshot(tmpl) {
 				continue
 			}
 			ref := resources.ActorTemplateRefFromActorTemplate(tmpl)
@@ -274,7 +274,7 @@ func (r *ActorTemplateReconciler) reconcileOne(ctx context.Context, ref resource
 		return 0, nil
 	}
 
-	if tmpl.GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode() == ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED {
+	if templateSkipsGoldenSnapshot(tmpl) {
 		return 0, nil
 	}
 
@@ -496,6 +496,17 @@ func truncateUTF8(s string, n int) string {
 	return s[:n]
 }
 
+// templateSkipsGoldenSnapshot reports whether tmpl should not build a golden
+// snapshot. Templates with shared external volumes only support runtime-only
+// golden snapshots.
+func templateSkipsGoldenSnapshot(tmpl *ateapi.ActorTemplate) bool {
+	mode := tmpl.GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode()
+	if mode == ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED {
+		return true
+	}
+	return templateHasSharedExternalVolume(tmpl) && mode != ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_RUNTIME
+}
+
 // goldenSnapshotDone reports whether the golden snapshot build reached a
 // terminal state: the snapshot was recorded, or the build failed.
 func goldenSnapshotDone(snapshotStatus *ateapi.GoldenSnapshotStatus) bool {
@@ -532,7 +543,7 @@ func (r *ActorTemplateReconciler) ensureActorExists(ctx context.Context, tmpl *a
 	if apierror.Code(err) != codes.NotFound {
 		return nil, fmt.Errorf("while getting golden actor: %w", err)
 	}
-	actor, err = r.control.CreateActor(preview.ContextWithOptIn(ctx), &ateapi.CreateActorRequest{
+	actor, err = r.control.CreateActor(withGoldenActorCreate(preview.ContextWithOptIn(ctx)), &ateapi.CreateActorRequest{
 		Actor: &ateapi.Actor{
 			Metadata: &ateapi.ResourceMetadata{
 				Atespace: goldenActorRef.GetAtespace(),

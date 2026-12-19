@@ -190,6 +190,12 @@ func (s *Atelet) unmountExternalVolumes(ctx context.Context, actorUID string, vo
 		// mount/unmount logic.
 		ext := vol.GetExternal()
 		if ext == nil {
+			if vol.GetEmptyDir() != nil {
+				hostPath := ateletpath.ExternalVolumeHostPath(actorUID, vol.GetName())
+				if err := os.RemoveAll(hostPath); err != nil {
+					errs = append(errs, fmt.Errorf("failed to remove empty_dir %q: %w", hostPath, err))
+				}
+			}
 			continue
 		}
 		hostPath := ateletpath.ExternalVolumeHostPath(actorUID, vol.GetName())

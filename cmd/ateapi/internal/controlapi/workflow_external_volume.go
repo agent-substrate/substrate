@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
@@ -49,13 +50,27 @@ func (s *RPCService) CreateExternalVolume(ctx context.Context, req *ateapi.Creat
 		return nil, err
 	}
 
+	volRef := resources.ExternalVolumeRef{
+		Atespace: inVol.GetMetadata().GetAtespace(),
+		Name:     inVol.GetMetadata().GetName(),
+	}
+	lease, err := s.impl.AcquireLease(ctx, "lease:externalvolume:"+volRef.Atespace+":"+volRef.Name)
+	if err != nil {
+		if errors.Is(err, store.ErrLeaseConflict) {
+			return nil, apierror.Aborted("ExternalVolume %s is busy; retry", volRef).WithCause(err)
+		}
+		return nil, fmt.Errorf("while acquiring lease for ExternalVolume %s: %w", volRef, err)
+	}
+	defer lease.Close()
+	leaseCtx := lease.Context()
+
 	record := proto.CloneOf(inVol)
 	record.Status = &ateapi.ExternalVolumeStatus{
 		ManagementMode: ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED,
 		State:          ateapi.ExternalVolumeState_EXTERNAL_VOLUME_STATE_PENDING,
 	}
 
-	created, err := s.impl.CreateExternalVolume(ctx, record)
+	created, err := s.impl.CreateExternalVolume(leaseCtx, record)
 	if err != nil {
 		if errors.Is(err, store.ErrAlreadyExists) {
 			return nil, apierror.AlreadyExists("ExternalVolume %s/%s already exists",
@@ -67,24 +82,20 @@ func (s *RPCService) CreateExternalVolume(ctx context.Context, req *ateapi.Creat
 		return nil, fmt.Errorf("while recording external volume: %w", err)
 	}
 
-	volRef := resources.ExternalVolumeRef{
-		Atespace: created.GetMetadata().GetAtespace(),
-		Name:     created.GetMetadata().GetName(),
-	}
-	plugin, release, err := s.GetPlugin(ctx, class.driver)
+	plugin, release, err := s.GetPlugin(leaseCtx, class.driver)
 	if err != nil {
-		s.cleanupPendingExternalVolume(ctx, volRef, created)
+		s.cleanupPendingExternalVolume(leaseCtx, volRef, created)
 		return nil, apierror.FailedPrecondition("failed to get volume plugin for driver %q (ExternalVolumeClass %q): %v",
 			class.driver, class.name, err)
 	}
-	resp, err := callCreateVolume(ctx, plugin, release, volume.CreateVolumeRequest{
+	resp, err := callCreateVolume(leaseCtx, plugin, release, volume.CreateVolumeRequest{
 		Name:          "substrate-ev-" + created.GetMetadata().GetUid(),
 		CapacityBytes: inVol.GetTemplate().GetCapacityBytes(),
 		Parameters:    class.params,
 		MountOptions:  class.mountOptions,
 	})
 	if err != nil {
-		s.cleanupPendingExternalVolume(ctx, volRef, created)
+		s.cleanupPendingExternalVolume(leaseCtx, volRef, created)
 		return nil, apierror.Internal("failed to provision ExternalVolume %s: %v", volRef, err)
 	}
 
@@ -94,12 +105,13 @@ func (s *RPCService) CreateExternalVolume(ctx context.Context, req *ateapi.Creat
 		VolumeContext: resp.VolumeContext,
 		MountOptions:  class.mountOptions,
 	}
-	if errs := apivalidation.ValidateCSIVolume(ctx, field.NewPath("external_volume", "status", "csi"), csi); len(errs) > 0 {
-		s.cleanupPendingExternalVolume(ctx, volRef, created)
+	if errs := apivalidation.ValidateCSIVolume(leaseCtx, field.NewPath("external_volume", "status", "csi"), csi); len(errs) > 0 {
+		s.cleanupProvisionedCSI(leaseCtx, class.driver, resp.VolumeID)
+		s.cleanupPendingExternalVolume(leaseCtx, volRef, created)
 		return nil, resources.ToInternalError(errs)
 	}
 
-	ready, err := s.impl.UpdateExternalVolume(ctx, volRef, store.PreconditionFrom(created), func(toUpdate *ateapi.ExternalVolume) error {
+	ready, err := s.impl.UpdateExternalVolume(leaseCtx, volRef, store.PreconditionFrom(created), func(toUpdate *ateapi.ExternalVolume) error {
 		if toUpdate.Status == nil {
 			toUpdate.Status = &ateapi.ExternalVolumeStatus{}
 		}
@@ -108,9 +120,26 @@ func (s *RPCService) CreateExternalVolume(ctx context.Context, req *ateapi.Creat
 		return nil
 	})
 	if err != nil {
+		s.cleanupProvisionedCSI(leaseCtx, class.driver, resp.VolumeID)
+		s.cleanupPendingExternalVolume(leaseCtx, volRef, created)
 		return nil, fmt.Errorf("while finalizing ExternalVolume %s: %w", volRef, err)
 	}
 	return ready, nil
+}
+
+func (s *RPCService) cleanupProvisionedCSI(ctx context.Context, driverName, volumeID string) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	plugin, release, err := s.GetPlugin(cleanupCtx, driverName)
+	if err != nil {
+		slog.WarnContext(cleanupCtx, "Failed to get volume plugin while cleaning up provisioned CSI volume",
+			slog.String("driver", driverName), slog.String("volume_id", volumeID), slog.Any("err", err))
+		return
+	}
+	if err := callDeleteVolume(cleanupCtx, plugin, release, volumeID); err != nil && status.Code(err) != codes.NotFound {
+		slog.WarnContext(cleanupCtx, "Failed to delete provisioned CSI volume after error",
+			slog.String("driver", driverName), slog.String("volume_id", volumeID), slog.Any("err", err))
+	}
 }
 
 func (s *RPCService) cleanupPendingExternalVolume(ctx context.Context, volRef resources.ExternalVolumeRef, created *ateapi.ExternalVolume) {
