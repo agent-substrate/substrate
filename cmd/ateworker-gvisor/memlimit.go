@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/ateworker/cgroup"
 	"go.ate.dev/substrate/internal/ocispec"
+	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 )
 
 // throttleSandboxMemory swaps the memory.max runsc set on the sandbox leaf for
@@ -51,24 +53,60 @@ func (s *AteWorkerService) throttleSandboxMemory(ctx context.Context, hosted *ho
 	hosted.memory.Resume(limit)
 }
 
-// removeStaleSandboxLeaf removes a sandbox leaf an earlier activation of the
-// actor left behind when its runsc delete never ran. runsc joins an existing
-// cgroup as is, so the new sandbox would get no memory.max, a sentry sized to
-// the host's RAM, and no watch.
-// https://github.com/google/gvisor/blob/0068142bdeb9de91fe72bf9794204de6dec92cb4/runsc/cgroup/cgroup_v2.go#L138-L153
-func (s *AteWorkerService) removeStaleSandboxLeaf(ctx context.Context, actorUID string) error {
-	return s.removeContainerLeaf(ctx, actorUID, sandboxCgroupContainer)
+// removeStaleSandbox stops the previous execution before replacing its
+// records, including a sentry left in the checkpoint cgroup. Removing the
+// leaves also resets their memory limits for the next activation.
+func (s *AteWorkerService) removeStaleSandbox(ctx context.Context, actorUID string, containers []string) error {
+	hosted := s.lookupActor(actorUID)
+	if hosted != nil && hosted.session != nil {
+		for _, name := range hosted.session.containers {
+			if !slices.Contains(containers, name) {
+				containers = append(containers, name)
+			}
+		}
+	}
+	if err := s.killSandbox(ctx, actorUID, containers); err != nil {
+		return err
+	}
+	// Startup can finish cleanup before a retry has released this activation.
+	if hosted != nil && hosted.session != nil {
+		s.recordFinal(ctx, hosted)
+	}
+	return nil
 }
 
-// removeContainerLeaf kills what is left in the cgroup leaf of one of the
-// actor's runsc containers and removes the leaf.
-func (s *AteWorkerService) removeContainerLeaf(ctx context.Context, actorUID, containerName string) error {
-	dir := s.containerLeaf(actorUID, containerName)
+// releaseStopped unhosts stopped, the activation removeStaleSandbox stopped,
+// when the startup that stopped it failed before hosting its replacement.
+// Nothing else would: the crash watch skips a stopping activation.
+func (s *AteWorkerService) releaseStopped(ctx context.Context, stopped *hostedActor, actorDirs *ateworkerpb.ActorDirs) {
+	if stopped == nil {
+		return
+	}
+	uid := stopped.attribution.UID
+	if s.lookupActor(uid) != stopped {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := s.tunnel.Deactivate(cleanupCtx, stopped.attribution); err != nil {
+		slog.WarnContext(cleanupCtx, "Failed to deactivate the stopped actor's networking", slog.String("actorUID", uid), slog.Any("err", err))
+	}
+	if err := releaseContainers(actorDirs); err != nil {
+		slog.WarnContext(cleanupCtx, "Failed to release the stopped actor's runtime state", slog.String("actorUID", uid), slog.Any("err", err))
+	}
+	if err := s.unhostActor(cleanupCtx, uid); err != nil {
+		slog.WarnContext(cleanupCtx, "Failed to clean up the stopped actor's network", slog.String("actorUID", uid), slog.Any("err", err))
+	}
+}
+
+// removeExecutionLeaf kills any remaining processes in a cgroup and removes it.
+func (s *AteWorkerService) removeExecutionLeaf(ctx context.Context, dir string) error {
 	killCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := cgroup.KillLeafUnder(killCtx, s.cgroupRoot, filepath.Base(dir)); err != nil {
 		return fmt.Errorf("while clearing leftover cgroup %q: %w", dir, err)
 	}
+	// Removal rejects live processes even on kernels without cgroup.kill.
 	if err := os.Remove(dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("while removing leftover cgroup %q: %w", dir, err)
 	}
