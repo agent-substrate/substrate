@@ -32,6 +32,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/spf13/pflag"
 	"go.ate.dev/substrate/api/objectstore/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/actorhook"
 	"go.ate.dev/substrate/cmd/ateapi/internal/apiauthn"
 	"go.ate.dev/substrate/cmd/ateapi/internal/authz"
 	"go.ate.dev/substrate/cmd/ateapi/internal/controlapi"
@@ -49,6 +50,7 @@ import (
 	"go.ate.dev/substrate/internal/serverboot"
 	"go.ate.dev/substrate/internal/serverboot/pprofserver"
 	"go.ate.dev/substrate/internal/version"
+	"go.ate.dev/substrate/pkg/proto/ateconfigpb"
 	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -92,7 +94,7 @@ var (
 
 	actorIDCAPoolFile      = pflag.String("actor-id-ca-pool", "", "The file that contains the CA pool for signing actor JWTs")
 	podIdentityCACerts     = pflag.String("pod-identity-ca-certs", "", "The file that contains the pod-identity CA bundle, used both for verifying client certificates presented to the gRPC server and for verifying atelet serving certificates when dialing atelet. If empty, client-cert verification is disabled and atelet dials will fail.")
-	ateletClientCredBundle = pflag.String("atelet-client-cred-bundle", "", "Credential bundle presented as the client certificate when dialing atelet.")
+	ateletClientCredBundle = pflag.String("atelet-client-cred-bundle", "", "Credential bundle presented as the client certificate when dialing atelet, and default client credential for API actor hooks.")
 	ateletServiceAccount   = pflag.String("atelet-service-account", installdefaults.AteletServiceAccount, "ServiceAccount atelet runs as. It is the service-account segment of the SPIFFE ID expected on atelet's certificate, so it has to match what the deployment actually creates; a deployment that prefixes resource names needs it set.")
 	ateletConnPoolSize     = pflag.Int("atelet-conn-pool-size", controlapi.DefaultAteletConnPoolSize, "Maximum number of pooled atelet gRPC connections kept when idle. Active connections stay open until in-flight RPCs finish and excess entries close on release. Must be at least 1.")
 
@@ -314,6 +316,17 @@ func main() {
 		serverboot.Fatal(ctx, "while loading the Actor ID JWT authority pool", err)
 	}
 
+	hookClient, err := initActorHooks(config.GetApiActorHooks(), previewGates, actorhook.TLSOptions{
+		DefaultCABundleFile:         *podIdentityCACerts,
+		DefaultClientCredBundleFile: *ateletClientCredBundle,
+	})
+	if err != nil {
+		serverboot.Fatal(ctx, "Failed to initialize API actor hooks", err)
+	}
+	if hookClient != nil {
+		defer func() { _ = hookClient.Close() }()
+	}
+
 	cacheCtx, stopCaches := context.WithCancel(ctx)
 	defer stopCaches()
 	srv, err := server.New(cacheCtx, shutdownCtx, server.Config{
@@ -337,6 +350,7 @@ func main() {
 		TemplateReconcilerWorkers:   *templateReconcilerWorkers,
 		IncludeErrorDebugInfo:       config.GetIncludeErrorDebugInfo(),
 		PreviewGates:                previewGates,
+		ActorHooks:                  hookClient,
 		Meter:                       otel.Meter("ateapi"),
 	})
 	if err != nil {
@@ -628,6 +642,20 @@ func buildJWTProviders(ctx context.Context, cfg *apiconfig.AuthenticationConfig)
 		slog.InfoContext(ctx, "Configured JWT provider", slog.String("name", providerCfg.Name), slog.String("issuer", providerCfg.Issuer))
 	}
 	return serverCfg, nil
+}
+
+func initActorHooks(hooksCfg *ateconfigpb.APIActorHooksConfig, gates *preview.Gates, tlsOpts actorhook.TLSOptions) (actorhook.Hooks, error) {
+	if len(hooksCfg.GetHooks()) == 0 {
+		return nil, nil
+	}
+	if gates == nil || !gates.IsEnabled(preview.GateAPIActorHooks) {
+		return nil, fmt.Errorf("api_actor_hooks config requires the %s preview gate to be enabled", preview.GateAPIActorHooks)
+	}
+	client, err := actorhook.NewClient(hooksCfg, actorhook.WithTLSOptions(tlsOpts))
+	if err != nil {
+		return nil, err
+	}
+	return client, nil
 }
 
 // validateActorJWTIssuer checks that issuer is an OpenID issuer identifier: an

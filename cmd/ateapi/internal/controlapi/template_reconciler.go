@@ -64,6 +64,7 @@ const (
 	reasonGoldenTagConflict          = "GoldenTagConflict"
 	reasonGoldenEgressPolicyConflict = "GoldenEgressPolicyConflict"
 	reasonGoldenActorInvalid         = "GoldenActorInvalid"
+	reasonGoldenActorDenied          = "GoldenActorDenied"
 	reasonGoldenActorCrashed         = "GoldenActorCrashed"
 	reasonUnexpectedState            = "GoldenActorUnexpectedState"
 )
@@ -320,7 +321,13 @@ func (r *ActorTemplateReconciler) reconcileOne(ctx context.Context, ref resource
 
 		actor, err := r.ensureActorExists(ctx, tmpl, goldenActorRef)
 		if err != nil {
-			if apierror.Code(err) == codes.InvalidArgument || errors.Is(err, errMissingExternalVolumeClass) {
+			switch apierror.Code(err) {
+			case codes.InvalidArgument:
+				return 0, r.fail(ctx, tmpl, reasonGoldenActorInvalid, err.Error())
+			case codes.PermissionDenied, codes.ResourceExhausted:
+				return 0, r.fail(ctx, tmpl, reasonGoldenActorDenied, err.Error())
+			}
+			if errors.Is(err, errMissingExternalVolumeClass) {
 				// Invalid or retired template spec; retrying can't help.
 				return 0, r.fail(ctx, tmpl, reasonGoldenActorInvalid, err.Error())
 			}
@@ -442,7 +449,7 @@ func (r *ActorTemplateReconciler) tagGoldenActor(ctx context.Context, tmpl *atea
 // saveGoldenTag finishes cleanup before recording terminal success, so retries
 // can rediscover the tag even if deletion or the status write fails.
 func (r *ActorTemplateReconciler) saveGoldenTag(ctx context.Context, tmpl *ateapi.ActorTemplate, ref *ateapi.ObjectRef) error {
-	if _, err := r.control.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: ref}); err != nil && apierror.Code(err) != codes.NotFound {
+	if _, err := r.control.DeleteActor(withInternalGoldenActor(ctx), &ateapi.DeleteActorRequest{Actor: ref}); err != nil && apierror.Code(err) != codes.NotFound {
 		return fmt.Errorf("while deleting golden actor: %w", err)
 	}
 	_, err := r.checkpoint(ctx, tmpl, func(snapshotStatus *ateapi.GoldenSnapshotStatus) {
@@ -526,7 +533,7 @@ func (r *ActorTemplateReconciler) ensureActorExists(ctx context.Context, tmpl *a
 	if apierror.Code(err) != codes.NotFound {
 		return nil, fmt.Errorf("while getting golden actor: %w", err)
 	}
-	actor, err = r.control.CreateActor(ctx, &ateapi.CreateActorRequest{
+	actor, err = r.control.CreateActor(withInternalGoldenActor(ctx), &ateapi.CreateActorRequest{
 		Actor: &ateapi.Actor{
 			Metadata: &ateapi.ResourceMetadata{
 				Atespace: goldenActorRef.GetAtespace(),

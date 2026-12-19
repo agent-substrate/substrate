@@ -23,6 +23,7 @@ package ateconfigpb
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	durationpb "google.golang.org/protobuf/types/known/durationpb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -42,8 +43,10 @@ type APIConfig struct {
 	// When true, ate-api-server attaches the full server-side error as a
 	// google.rpc.DebugInfo detail on gRPC error responses. Defaults to false.
 	IncludeErrorDebugInfo bool `protobuf:"varint,2,opt,name=include_error_debug_info,json=includeErrorDebugInfo,proto3" json:"include_error_debug_info,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// Optional validating API actor hook configuration for actor mutations.
+	ApiActorHooks *APIActorHooksConfig `protobuf:"bytes,3,opt,name=api_actor_hooks,json=apiActorHooks,proto3" json:"api_actor_hooks,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *APIConfig) Reset() {
@@ -88,6 +91,13 @@ func (x *APIConfig) GetIncludeErrorDebugInfo() bool {
 		return x.IncludeErrorDebugInfo
 	}
 	return false
+}
+
+func (x *APIConfig) GetApiActorHooks() *APIActorHooksConfig {
+	if x != nil {
+		return x.ApiActorHooks
+	}
+	return nil
 }
 
 type APILogging struct {
@@ -135,17 +145,225 @@ func (x *APILogging) GetLevel() string {
 	return ""
 }
 
+// APIActorHooksConfig configures validating APIActorHook targets invoked
+// during CreateActor, UpdateActor, and DeleteActor.
+type APIActorHooksConfig struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Preview enforces at most one hook target.
+	Hooks         []*APIActorHookTarget `protobuf:"bytes,1,rep,name=hooks,proto3" json:"hooks,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *APIActorHooksConfig) Reset() {
+	*x = APIActorHooksConfig{}
+	mi := &file_pkg_proto_ateconfigpb_apiconfig_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *APIActorHooksConfig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*APIActorHooksConfig) ProtoMessage() {}
+
+func (x *APIActorHooksConfig) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_ateconfigpb_apiconfig_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use APIActorHooksConfig.ProtoReflect.Descriptor instead.
+func (*APIActorHooksConfig) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_ateconfigpb_apiconfig_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *APIActorHooksConfig) GetHooks() []*APIActorHookTarget {
+	if x != nil {
+		return x.Hooks
+	}
+	return nil
+}
+
+// APIActorHookTarget configures a single validating APIActorHook endpoint.
+type APIActorHookTarget struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Unique operator-chosen name for logs and errors.
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// Direct gRPC endpoint (dns://, passthrough://, or tcp://).
+	Endpoint string `protobuf:"bytes,2,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
+	// Per-call RPC timeout. Defaults to 100ms; max 250ms.
+	Timeout *durationpb.Duration `protobuf:"bytes,3,opt,name=timeout,proto3" json:"timeout,omitempty"`
+	// Outbound TLS 1.3 mTLS configuration for dialing endpoint.
+	Tls *APIActorHookTLSConfig `protobuf:"bytes,4,opt,name=tls,proto3" json:"tls,omitempty"`
+	// When true, invoke hooks for reconciler-created golden actors too.
+	IncludeGoldenActors bool `protobuf:"varint,5,opt,name=include_golden_actors,json=includeGoldenActors,proto3" json:"include_golden_actors,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *APIActorHookTarget) Reset() {
+	*x = APIActorHookTarget{}
+	mi := &file_pkg_proto_ateconfigpb_apiconfig_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *APIActorHookTarget) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*APIActorHookTarget) ProtoMessage() {}
+
+func (x *APIActorHookTarget) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_ateconfigpb_apiconfig_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use APIActorHookTarget.ProtoReflect.Descriptor instead.
+func (*APIActorHookTarget) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_ateconfigpb_apiconfig_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *APIActorHookTarget) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *APIActorHookTarget) GetEndpoint() string {
+	if x != nil {
+		return x.Endpoint
+	}
+	return ""
+}
+
+func (x *APIActorHookTarget) GetTimeout() *durationpb.Duration {
+	if x != nil {
+		return x.Timeout
+	}
+	return nil
+}
+
+func (x *APIActorHookTarget) GetTls() *APIActorHookTLSConfig {
+	if x != nil {
+		return x.Tls
+	}
+	return nil
+}
+
+func (x *APIActorHookTarget) GetIncludeGoldenActors() bool {
+	if x != nil {
+		return x.IncludeGoldenActors
+	}
+	return false
+}
+
+// APIActorHookTLSConfig configures outbound TLS 1.3 mTLS verification.
+type APIActorHookTLSConfig struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// PEM CA bundle verifying the hook server (defaults to --pod-identity-ca-certs).
+	CaBundleFile string `protobuf:"bytes,1,opt,name=ca_bundle_file,json=caBundleFile,proto3" json:"ca_bundle_file,omitempty"`
+	// Client cert/key bundle presented to the hook server (defaults to
+	// --atelet-client-cred-bundle).
+	ClientCredBundleFile string `protobuf:"bytes,2,opt,name=client_cred_bundle_file,json=clientCredBundleFile,proto3" json:"client_cred_bundle_file,omitempty"`
+	// Expected DNS SAN or spiffe:// URI SAN on the hook server certificate.
+	ServerName    string `protobuf:"bytes,3,opt,name=server_name,json=serverName,proto3" json:"server_name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *APIActorHookTLSConfig) Reset() {
+	*x = APIActorHookTLSConfig{}
+	mi := &file_pkg_proto_ateconfigpb_apiconfig_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *APIActorHookTLSConfig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*APIActorHookTLSConfig) ProtoMessage() {}
+
+func (x *APIActorHookTLSConfig) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_ateconfigpb_apiconfig_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use APIActorHookTLSConfig.ProtoReflect.Descriptor instead.
+func (*APIActorHookTLSConfig) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_ateconfigpb_apiconfig_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *APIActorHookTLSConfig) GetCaBundleFile() string {
+	if x != nil {
+		return x.CaBundleFile
+	}
+	return ""
+}
+
+func (x *APIActorHookTLSConfig) GetClientCredBundleFile() string {
+	if x != nil {
+		return x.ClientCredBundleFile
+	}
+	return ""
+}
+
+func (x *APIActorHookTLSConfig) GetServerName() string {
+	if x != nil {
+		return x.ServerName
+	}
+	return ""
+}
+
 var File_pkg_proto_ateconfigpb_apiconfig_proto protoreflect.FileDescriptor
 
 const file_pkg_proto_ateconfigpb_apiconfig_proto_rawDesc = "" +
 	"\n" +
-	"%pkg/proto/ateconfigpb/apiconfig.proto\x12\vateconfigpb\"w\n" +
+	"%pkg/proto/ateconfigpb/apiconfig.proto\x12\vateconfigpb\x1a\x1egoogle/protobuf/duration.proto\"\xc1\x01\n" +
 	"\tAPIConfig\x121\n" +
 	"\alogging\x18\x01 \x01(\v2\x17.ateconfigpb.APILoggingR\alogging\x127\n" +
-	"\x18include_error_debug_info\x18\x02 \x01(\bR\x15includeErrorDebugInfo\"\"\n" +
+	"\x18include_error_debug_info\x18\x02 \x01(\bR\x15includeErrorDebugInfo\x12H\n" +
+	"\x0fapi_actor_hooks\x18\x03 \x01(\v2 .ateconfigpb.APIActorHooksConfigR\rapiActorHooks\"\"\n" +
 	"\n" +
 	"APILogging\x12\x14\n" +
-	"\x05level\x18\x01 \x01(\tR\x05levelB,Z*go.ate.dev/substrate/pkg/proto/ateconfigpbb\x06proto3"
+	"\x05level\x18\x01 \x01(\tR\x05level\"L\n" +
+	"\x13APIActorHooksConfig\x125\n" +
+	"\x05hooks\x18\x01 \x03(\v2\x1f.ateconfigpb.APIActorHookTargetR\x05hooks\"\xe3\x01\n" +
+	"\x12APIActorHookTarget\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
+	"\bendpoint\x18\x02 \x01(\tR\bendpoint\x123\n" +
+	"\atimeout\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\atimeout\x124\n" +
+	"\x03tls\x18\x04 \x01(\v2\".ateconfigpb.APIActorHookTLSConfigR\x03tls\x122\n" +
+	"\x15include_golden_actors\x18\x05 \x01(\bR\x13includeGoldenActors\"\x95\x01\n" +
+	"\x15APIActorHookTLSConfig\x12$\n" +
+	"\x0eca_bundle_file\x18\x01 \x01(\tR\fcaBundleFile\x125\n" +
+	"\x17client_cred_bundle_file\x18\x02 \x01(\tR\x14clientCredBundleFile\x12\x1f\n" +
+	"\vserver_name\x18\x03 \x01(\tR\n" +
+	"serverNameB,Z*go.ate.dev/substrate/pkg/proto/ateconfigpbb\x06proto3"
 
 var (
 	file_pkg_proto_ateconfigpb_apiconfig_proto_rawDescOnce sync.Once
@@ -159,18 +377,26 @@ func file_pkg_proto_ateconfigpb_apiconfig_proto_rawDescGZIP() []byte {
 	return file_pkg_proto_ateconfigpb_apiconfig_proto_rawDescData
 }
 
-var file_pkg_proto_ateconfigpb_apiconfig_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_pkg_proto_ateconfigpb_apiconfig_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_pkg_proto_ateconfigpb_apiconfig_proto_goTypes = []any{
-	(*APIConfig)(nil),  // 0: ateconfigpb.APIConfig
-	(*APILogging)(nil), // 1: ateconfigpb.APILogging
+	(*APIConfig)(nil),             // 0: ateconfigpb.APIConfig
+	(*APILogging)(nil),            // 1: ateconfigpb.APILogging
+	(*APIActorHooksConfig)(nil),   // 2: ateconfigpb.APIActorHooksConfig
+	(*APIActorHookTarget)(nil),    // 3: ateconfigpb.APIActorHookTarget
+	(*APIActorHookTLSConfig)(nil), // 4: ateconfigpb.APIActorHookTLSConfig
+	(*durationpb.Duration)(nil),   // 5: google.protobuf.Duration
 }
 var file_pkg_proto_ateconfigpb_apiconfig_proto_depIdxs = []int32{
 	1, // 0: ateconfigpb.APIConfig.logging:type_name -> ateconfigpb.APILogging
-	1, // [1:1] is the sub-list for method output_type
-	1, // [1:1] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	2, // 1: ateconfigpb.APIConfig.api_actor_hooks:type_name -> ateconfigpb.APIActorHooksConfig
+	3, // 2: ateconfigpb.APIActorHooksConfig.hooks:type_name -> ateconfigpb.APIActorHookTarget
+	5, // 3: ateconfigpb.APIActorHookTarget.timeout:type_name -> google.protobuf.Duration
+	4, // 4: ateconfigpb.APIActorHookTarget.tls:type_name -> ateconfigpb.APIActorHookTLSConfig
+	5, // [5:5] is the sub-list for method output_type
+	5, // [5:5] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_pkg_proto_ateconfigpb_apiconfig_proto_init() }
@@ -184,7 +410,7 @@ func file_pkg_proto_ateconfigpb_apiconfig_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pkg_proto_ateconfigpb_apiconfig_proto_rawDesc), len(file_pkg_proto_ateconfigpb_apiconfig_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

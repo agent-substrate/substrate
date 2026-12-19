@@ -25,7 +25,10 @@ import (
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/api/hook/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/actorhook"
 	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
 	"go.ate.dev/substrate/cmd/ateapi/internal/defaults"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
@@ -78,7 +81,61 @@ func (s *RPCService) CreateActor(ctx context.Context, req *ateapi.CreateActorReq
 	return stored, err
 }
 
+type (
+	internalGoldenActorKey struct{}
+	updateActorHookKey     struct{}
+)
+
+func withInternalGoldenActor(ctx context.Context) context.Context {
+	return context.WithValue(ctx, internalGoldenActorKey{}, true)
+}
+
+func isInternalGoldenActor(ctx context.Context) bool {
+	v, _ := ctx.Value(internalGoldenActorKey{}).(bool)
+	return v
+}
+
+func withUpdateActorHook(ctx context.Context) context.Context {
+	return context.WithValue(ctx, updateActorHookKey{}, true)
+}
+
+func hasUpdateActorHook(ctx context.Context) bool {
+	v, _ := ctx.Value(updateActorHookKey{}).(bool)
+	return v
+}
+
+func (s *ServiceImpl) hooksActive(ctx context.Context) bool {
+	return s.hooks != nil && s.gates != nil && s.gates.IsEnabled(preview.GateAPIActorHooks) && s.hooks.Enabled(isInternalGoldenActor(ctx))
+}
+
+func hookCallerPrincipal(ctx context.Context) *hook.CallerPrincipal {
+	if isInternalGoldenActor(ctx) {
+		return nil
+	}
+	return actorhook.CallerPrincipalFromContext(ctx)
+}
+
 func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*ateapi.Actor, error) {
+	atespace := inActor.GetMetadata().GetAtespace()
+	name := inActor.GetMetadata().GetName()
+	actorRef := resources.ActorRefFromActor(inActor)
+	hooksActive := s.hooksActive(ctx)
+	if hooksActive {
+		var lease *store.Lease
+		var err error
+		ctx, lease, err = acquireLease(ctx, s.store, actorLeaseKey(actorRef), "actor")
+		if err != nil {
+			return nil, err
+		}
+		defer lease.Close()
+
+		if _, err := s.store.GetActor(ctx, actorRef); err == nil {
+			return nil, apierror.AlreadyExists("Actor %s already exists", name)
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("while checking existing actor: %w", err)
+		}
+	}
+
 	// Check that the referenced ActorTemplate exists.
 	// FIXME: This is not atomic and it is not a guarantee that the template
 	// will still exist later.  Checking it here produces a nice error UX, but
@@ -110,9 +167,6 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 			return nil, err
 		}
 	}
-
-	atespace := inActor.GetMetadata().GetAtespace()
-	name := inActor.GetMetadata().GetName()
 
 	// Volume creation is completed asynchronously after the actor is recorded.
 	var initVols []*ateapi.ActorExternalVolume
@@ -156,6 +210,25 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 		return nil, resources.ToInternalError(errs)
 	}
 
+	var committed bool
+	if hooksActive && outActor.Metadata != nil {
+		outActor.Metadata.Uid = uuid.NewString()
+		outActor.Metadata.Version = 1
+		now := timestamppb.Now()
+		outActor.Metadata.CreateTime = now
+		outActor.Metadata.UpdateTime = proto.CloneOf(now)
+
+		outcome, err := s.hooks.OnCreateActor(ctx, outActor, hookCallerPrincipal(ctx))
+		defer func() {
+			if !committed {
+				outcome.Rollback(ctx)
+			}
+		}()
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// Save the data in the storage layer.
 	stored, err := s.store.CreateActor(ctx, outActor)
 	if err != nil {
@@ -167,6 +240,7 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 		}
 		return nil, fmt.Errorf("while recording actor: %w", err)
 	}
+	committed = true
 
 	// Without this an actor that is created and never resumed has no record at
 	// all, at any retention.
@@ -270,7 +344,7 @@ func (s *RPCService) UpdateActor(ctx context.Context, req *ateapi.UpdateActorReq
 	}
 	defer lease.Close()
 
-	storedActor, err := s.impl.UpdateActor(ctx, actorRef, store.PreconditionFrom(inActor), func(toUpdate *ateapi.Actor) error {
+	storedActor, err := s.impl.UpdateActor(withUpdateActorHook(ctx), actorRef, store.PreconditionFrom(inActor), func(toUpdate *ateapi.Actor) error {
 		if toUpdate.GetMetadata().GetDeleteTime() != nil {
 			return apierror.FailedPrecondition("Actor %s is being deleted", actorRef)
 		}
@@ -380,6 +454,13 @@ func (s *ServiceImpl) validatedActorMutation(ctx context.Context, mutate func(*a
 		// Validate the final value before storing it.
 		if errs := apivalidation.ValidateActorUpdate(ctx, s.gates, field.NewPath("actor"), newVal, oldVal, true); len(errs) > 0 {
 			return resources.ToInternalError(errs)
+		}
+
+		// Invoke OnUpdateActor only for RPC UpdateActor calls, not internal workflow transitions.
+		if hasUpdateActorHook(ctx) && s.hooksActive(ctx) {
+			if err := s.hooks.OnUpdateActor(ctx, oldVal, newVal, hookCallerPrincipal(ctx)); err != nil {
+				return err
+			}
 		}
 
 		return nil
