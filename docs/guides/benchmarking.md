@@ -786,9 +786,9 @@ RUN=<dest>/runs/<test>/run_date=<YYYY-MM-DD>/run_ts=<ts>/run_tag=<commit>
 gcloud storage cat "$RUN/stats.jsonl" | grep '"metric": "ladder_step_'
 ```
 
-`<dest>` is the orchestrator's `--dest`, and its log has the full `RUN` path
-on each `Uploaded ... -> gs://...` line. All runs of one orchestrator invocation
-share its `run_ts`.
+`<dest>` is the orchestrator's `--dest`, and the orchestrator prints the full
+`RUN` URI in its summary when `--dest` is set. All runs of one orchestrator
+invocation share its `run_ts`.
 
 ### Isolate Mode
 
@@ -937,13 +937,16 @@ from `kubectl logs`.
 
 ## Benchmark output files
 
-A run writes the following to `--dest`. Each run produces them fresh; none of
-them are checked into the repository.
+A run uploads the following to `--dest` when set. `status.json`, and
+`stats.jsonl` when it fits in the ConfigMap, also come back through the
+status ConfigMap. Each run produces them fresh; none of them are checked
+into the repository.
 
 * `status.json`: `locust_exit_code`, `stats_generated`, `alerts` (empty when none
   fired), optional `evaluation_error`, and optional `observers`. Runners also
-  write `status.json` to a per-Job `ConfigMap` in `benchmarking` when
-  `--status-configmap` is set, for the orchestrator to read.
+  write `status.json` and (when within 1 MiB) `stats.jsonl` to a per-Job
+  `ConfigMap` in `benchmarking` when `--status-configmap` is set, for the
+  orchestrator to read.
 * `stats.csv`, `stats_history.csv`, `failures.csv`, `exceptions.csv`: Locust's
   own CSV output. `stats_history.csv` has a row per operation every second as
   well as the `Aggregated` row, so each operation's latency can be charted

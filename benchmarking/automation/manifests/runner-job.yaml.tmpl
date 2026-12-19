@@ -14,7 +14,7 @@
 
 # Per-test Job manifest. Rendered by orchestrator.py at runtime; placeholders
 # (${JOB_NAME}, ${IMAGE}, ${TEST_FILE}, ${DURATION}, ${USERS}, ${TAG},
-# ${NAME}, ${DEST}, ${RUN_TS}) are substituted before kubectl apply.
+# ${NAME}, ${RUN_TS}) are substituted before kubectl apply.
 
 apiVersion: v1
 kind: Namespace
@@ -246,8 +246,6 @@ spec:
         - "${TAG}"
         - "--name"
         - "${NAME}"
-        - "--dest"
-        - "${DEST}"
         - "--run-ts"
         - "${RUN_TS}"
         - "--status-configmap"

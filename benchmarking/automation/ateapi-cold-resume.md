@@ -104,6 +104,7 @@ mkdir -p $D
 benchmarking/automation/venv/bin/python -u benchmarking/automation/orchestrator.py \
   --substrate-dir . --env-file .ate-dev-env.sh \
   --dest gs://<results-bucket>/<prefix> \
+  --out $D \
   --tests benchmarking/automation/tests.yaml \
   --test-name ateapi_cold_resume_pause_fake_smoke \
   --junit-output $D/junit.xml 2>&1 | tee $D/orchestrator.log
@@ -116,13 +117,14 @@ long ladders, run the command under `setsid nohup` or in a VM.
 ## 7. Results
 
 [Analyzing a ResumePaused Ladder Run](../../docs/guides/benchmarking.md#analyzing-a-resumepaused-ladder-run)
-explains the per-step rows and where the run path is in the log.
-[Benchmark output files](../../docs/guides/benchmarking.md#benchmark-output-files)
-lists the files. To copy them all down:
+explains the per-step rows. [Benchmark output files](../../docs/guides/benchmarking.md#benchmark-output-files)
+lists the files. With `--out`, `status.json` and `stats.jsonl` are saved under
+`$D/runs/...`; with `--dest`, the summary prints each run's `uri:` line so you
+can copy all artifacts down:
 
 ```bash
-st=$(grep -o 'gs://[^ ]*/status.json' $D/orchestrator.log | head -1)
-mkdir -p $D/results && gcloud storage cp "${st%/status.json}/*" $D/results/
+RUN=$(grep -o 'uri: gs://[^ ]*' "$D/orchestrator.log" | head -1 | cut -d' ' -f2)
+mkdir -p $D/results && gcloud storage cp "${RUN:?no uri: line found in $D/orchestrator.log}/*" $D/results/
 ```
 
 The capacity is the highest step whose `resume_rps` keeps up with its
