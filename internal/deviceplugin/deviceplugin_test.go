@@ -20,6 +20,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -133,18 +134,61 @@ func TestAllocateReturnsOnlyTheRequestedDevice(t *testing.T) {
 	}
 }
 
-// A node without the device must not advertise the resource, so the scheduler
-// keeps pods that need it off that node.
-func TestAvailableFiltersToPresentDevices(t *testing.T) {
-	// /dev/null is a character device everywhere the tests run; resolving it
-	// under "/" mirrors how the node's /dev is mounted at a different root.
-	devs := []HostDevice{
-		{ResourceName: "ate.dev/null", Path: "/dev/null"},
-		{ResourceName: "ate.dev/absent", Path: "/dev/definitely-not-a-device"},
+// atelet advertises ate.dev/hypervisor for whichever hypervisor device the
+// node has, and ate.dev/kvm only for /dev/kvm. Allocate hands out only that
+// device, so the worker sees one and detects its backend.
+func TestHypervisorDevices(t *testing.T) {
+	tests := []struct {
+		name    string
+		present []string
+		want    []HostDevice
+	}{
+		{"kvm only", []string{"kvm"}, []HostDevice{
+			{ResourceName: ResourceHypervisor, Path: "/dev/kvm"},
+			{ResourceName: ResourceKVM, Path: "/dev/kvm"},
+		}},
+		{"mshv only", []string{"mshv"}, []HostDevice{
+			{ResourceName: ResourceHypervisor, Path: "/dev/mshv"},
+		}},
+		{"both", []string{"kvm", "mshv"}, []HostDevice{
+			{ResourceName: ResourceHypervisor, Path: "/dev/kvm"},
+			{ResourceName: ResourceKVM, Path: "/dev/kvm"},
+		}},
+		{"neither", nil, nil},
+		{"regular file named kvm", nil, nil},
 	}
-	got := Available(devs, "/dev")
-	if len(got) != 1 || got[0].ResourceName != "ate.dev/null" {
-		t.Fatalf("Available() = %+v, want only ate.dev/null", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			devRoot := t.TempDir()
+			// Symlinks to /dev/null stand in for the devices: Present follows
+			// them to a character device.
+			for _, name := range tt.present {
+				if err := os.Symlink("/dev/null", filepath.Join(devRoot, name)); err != nil {
+					t.Fatalf("setup: %v", err)
+				}
+			}
+			if tt.name == "regular file named kvm" {
+				if err := os.WriteFile(filepath.Join(devRoot, "kvm"), nil, 0o600); err != nil {
+					t.Fatalf("setup: %v", err)
+				}
+			}
+			got := HypervisorDevices(devRoot)
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("HypervisorDevices() = %+v, want %+v", got, tt.want)
+			}
+			for _, dev := range got {
+				resp, err := New(dev).Allocate(t.Context(), &pluginapi.AllocateRequest{
+					ContainerRequests: []*pluginapi.ContainerAllocateRequest{{}},
+				})
+				if err != nil {
+					t.Fatalf("Allocate: %v", err)
+				}
+				devs := resp.GetContainerResponses()[0].GetDevices()
+				if len(devs) != 1 || devs[0].GetHostPath() != dev.Path {
+					t.Errorf("%s Allocate devices = %v, want only %s", dev.ResourceName, devs, dev.Path)
+				}
+			}
+		})
 	}
 }
 
