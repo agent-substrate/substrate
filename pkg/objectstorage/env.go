@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
@@ -43,6 +44,13 @@ func NewS3ClientFromEnv(ctx context.Context) (*s3.Client, error) {
 	return s3.NewFromConfig(cfg, func(o *s3.Options) {
 		if usePathStyle := os.Getenv("AWS_S3_USE_PATH_STYLE"); usePathStyle == "true" {
 			o.UsePathStyle = true
+		}
+		// Some S3-compatible object stores reject the aws-chunked
+		// STREAMING-UNSIGNED-PAYLOAD-TRAILER requests the SDK sends when it
+		// calculates request checksums by default. Calculate them only when
+		// required unless the operator configured a checksum mode.
+		if os.Getenv("AWS_REQUEST_CHECKSUM_CALCULATION") == "" {
+			o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		}
 	}), nil
 }
