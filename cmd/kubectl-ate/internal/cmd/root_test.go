@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"go.ate.dev/substrate/internal/preview"
 	"google.golang.org/grpc/metadata"
 )
@@ -128,5 +129,116 @@ func TestPreviewFlag(t *testing.T) {
 				t.Errorf("outgoing %s = %q, want %q", preview.Header, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCompactFlagSummary(t *testing.T) {
+	t.Parallel()
+
+	type flagDef struct {
+		name, short string
+		hidden      bool
+	}
+	newFlagSet := func(defs ...flagDef) *pflag.FlagSet {
+		fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+		for _, d := range defs {
+			fs.BoolP(d.name, d.short, false, "")
+			if d.hidden {
+				_ = fs.MarkHidden(d.name)
+			}
+		}
+		return fs
+	}
+
+	tests := []struct {
+		name string
+		defs []flagDef
+		want string
+	}{
+		{
+			name: "empty and ignored flags",
+			defs: []flagDef{
+				{name: "help", short: "h"},
+				{name: "secret", hidden: true},
+			},
+			want: "",
+		},
+		{
+			name: "single line with shorthands",
+			defs: []flagDef{
+				{name: "alpha"},
+				{name: "output", short: "o"},
+			},
+			want: "Flags: --alpha, -o/--output",
+		},
+		{
+			name: "exact 80-column boundary with trailing comma stays on first line",
+			// "Flags: " (7) + "--" + 30 (32) + ", " (2) + "--" + 36 (38) + "," (1) = 80
+			defs: []flagDef{
+				{name: "a" + strings.Repeat("1", 29)},
+				{name: "b" + strings.Repeat("2", 35)},
+				{name: "c"},
+			},
+			want: "Flags: --a" + strings.Repeat("1", 29) + ", --b" + strings.Repeat("2", 35) + ",\n  --c",
+		},
+		{
+			name: "81 columns with trailing comma wraps before second flag",
+			// "Flags: " (7) + "--" + 30 (32) + ", " (2) + "--" + 37 (39) + "," (1) = 81
+			defs: []flagDef{
+				{name: "a" + strings.Repeat("1", 29)},
+				{name: "b" + strings.Repeat("2", 36)},
+				{name: "c"},
+			},
+			want: "Flags: --a" + strings.Repeat("1", 29) + ",\n  --b" + strings.Repeat("2", 36) + ", --c",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := compactFlagSummary(newFlagSet(tc.defs...))
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("compactFlagSummary() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestRootHelpCompactFlags(t *testing.T) {
+	stdout, stderr, err := runRootCLI(t, "-h")
+	if err != nil {
+		t.Fatalf("runRootCLI(-h) error = %v (stderr: %s)", err, stderr)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want empty", stderr)
+	}
+	if strings.Contains(stdout, "path to the kubeconfig file") {
+		t.Errorf("root -h must omit verbose flag descriptions:\n%s", stdout)
+	}
+	for _, want := range []string{"create", "\nFlags: ", "--kubeconfig", "--token-file", "--version", "for command and flag details."} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("root -h missing %q:\n%s", want, stdout)
+		}
+	}
+	_, flagsBlock, ok := strings.Cut(stdout, "\nFlags: ")
+	if !ok {
+		t.Fatalf("root -h missing compact Flags block:\n%s", stdout)
+	}
+	for _, line := range strings.Split("Flags: "+flagsBlock, "\n") {
+		if strings.HasPrefix(line, "Use ") || line == "" {
+			break
+		}
+		if len(line) > 80 {
+			t.Errorf("root -h Flags line exceeds 80 columns (%d): %q", len(line), line)
+		}
+	}
+
+	// Subcommand help keeps full Global Flags descriptions.
+	subOut, subErr, err := runRootCLI(t, "get", "--help")
+	if err != nil {
+		t.Fatalf("runRootCLI(get --help) error = %v (stderr: %s)", err, subErr)
+	}
+	if subErr != "" || !strings.Contains(subOut, "Global Flags:") || !strings.Contains(subOut, "path to the kubeconfig file") {
+		t.Errorf("get --help missing Global Flags descriptions (stderr=%q):\n%s", subErr, subOut)
 	}
 }
