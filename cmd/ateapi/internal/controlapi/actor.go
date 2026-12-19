@@ -92,15 +92,16 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 	// Resolve the explicit tag, or freeze the template's current golden default.
 	tagRef := inActor.GetSourceTag()
 	if tagRef == nil {
-		tagRef = template.GetStatus().GetGoldenSnapshotStatus().GetGoldenTag()
+		if !templateHasSharedExternalVolume(template) ||
+			template.GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode() == ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_RUNTIME {
+			tagRef = template.GetStatus().GetGoldenSnapshotStatus().GetGoldenTag()
+		}
 	} else {
 		// NOTE: whether the ExternalVolumes gate is enabled or not, we do not
 		// support cloning from a tag that has external volumes.
-		for _, volume := range template.GetVolumes() {
-			if volume.GetExternal().GetTemplate() != nil {
-				// TODO: Permit cloning after CSI volume snapshots are supported.
-				return nil, apierror.FailedPrecondition("Tag cloning does not support ActorTemplates with external volumes")
-			}
+		if templateHasAnyExternalVolume(template) {
+			// TODO: Permit cloning after CSI volume snapshots are supported.
+			return nil, apierror.FailedPrecondition("Tag cloning does not support ActorTemplates with external volumes")
 		}
 	}
 	var sourceTag *ateapi.Tag
@@ -116,9 +117,10 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 
 	// Volume creation is completed asynchronously after the actor is recorded.
 	var initVols []*ateapi.ActorExternalVolume
-	if templateHasExternalVolumes(template) {
-		// Check the gate before resolving any ExternalVolumeClass, so a caller
-		// without preview access sees the gate error first.
+	if templateHasAnyExternalVolume(template) {
+		// Check the gate before resolving any ExternalVolumeClass or
+		// ExternalVolume, so a caller without preview access sees the gate
+		// error first.
 		if !s.gates.IsEnabledFor(ctx, preview.GateExternalVolumes) {
 			errs := field.ErrorList{
 				field.Forbidden(field.NewPath("actor", "actor_template"),
@@ -126,10 +128,17 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 			}
 			return nil, resources.ToAPIError(errs)
 		}
-		if initVols, err = initialExternalVolumes(ctx, s, template); err != nil {
-			return nil, err
+		if templateHasExternalVolumes(template) {
+			if initVols, err = initialExternalVolumes(ctx, s, template); err != nil {
+				return nil, err
+			}
 		}
 	}
+	sharedVols, err := resolveSharedExternalVolumeRefs(ctx, s, inActor, template)
+	if err != nil {
+		return nil, err
+	}
+	initVols = append(initVols, sharedVols...)
 
 	// Verify that the result is properly valid before storing it.
 	outActor := proto.CloneOf(inActor)
@@ -163,6 +172,9 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 			return nil, apierror.AlreadyExists("Actor %s already exists", name).WithCause(err)
 		}
 		if errors.Is(err, store.ErrFailedPrecondition) {
+			if len(borrowedExternalVolumes(outActor)) > 0 {
+				return nil, apierror.FailedPrecondition("Atespace %s or a referenced ExternalVolume is not ready", atespace).WithCause(err)
+			}
 			return nil, apierror.FailedPrecondition("Atespace %s not found", atespace).WithCause(err)
 		}
 		return nil, fmt.Errorf("while recording actor: %w", err)

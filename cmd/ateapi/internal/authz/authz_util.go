@@ -77,6 +77,7 @@ const (
 	RelationCanCreateTag            = "can_create_tag"
 	RelationCanListTags             = "can_list_tags"
 	RelationCanUseTag               = "can_use_tag"
+	RelationCanCreateExternalVolume = "can_create_external_volume"
 	RelationCanListExternalVolumes  = "can_list_external_volumes"
 	RelationCanMintActorJWT         = "can_mint_actor_jwt"
 	RelationCanMintActorCertificate = "can_mint_actor_certificate"

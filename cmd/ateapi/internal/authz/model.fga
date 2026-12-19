@@ -120,6 +120,7 @@ type atespace
     define can_list_actor_templates: viewer
     define can_create_tag: editor
     define can_list_tags: viewer
+    define can_create_external_volume: editor
     define can_list_external_volumes: viewer
     define can_list_usable_external_volumes: viewer
     define can_get: viewer
@@ -155,13 +156,13 @@ type tag
     # Create actors from this tag (CreateActor source_tag).
     define can_use_tag: editor from parent_atespace
 
-# A record of a storage volume, owned by its atespace. Read-only: the server
-# creates and deletes it.
+# A record of a storage volume, owned by its atespace.
 type external_volume
   relations
     define parent_atespace: [atespace]
 
     define can_get: viewer from parent_atespace
+    define can_delete: editor from parent_atespace
 
     # Reference policy: one per volume, so its permissions live on the volume.
     # Sharing a volume outside its atespace needs the atespace owner.

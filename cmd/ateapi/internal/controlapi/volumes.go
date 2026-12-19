@@ -180,7 +180,7 @@ func resolveActorVolumes(ctx context.Context, volumeStore externalVolumeGetter, 
 func recordActorVolumes(ctx context.Context, volumeStore externalVolumeStore, actor *ateapi.Actor) ([]*ateapi.ActorExternalVolume, error) {
 	volumes := slices.Clone(actor.GetStatus().GetExternalVolumes())
 	for i, vol := range volumes {
-		if vol.GetExternalVolume() != nil {
+		if vol.GetShared() || vol.GetExternalVolume() != nil {
 			continue
 		}
 		volumeRef := provisionedExternalVolumeRef(actor, vol.GetName())
@@ -218,7 +218,7 @@ func recordActorVolumes(ctx context.Context, volumeStore externalVolumeStore, ac
 // volume is left alone.
 func deleteUnprovisionedRecords(ctx context.Context, volumeStore externalVolumeStore, actor *ateapi.Actor) {
 	for _, vol := range actor.GetStatus().GetExternalVolumes() {
-		if vol.GetExternalVolume() != nil {
+		if vol.GetShared() || vol.GetExternalVolume() != nil {
 			continue
 		}
 		volumeRef := provisionedExternalVolumeRef(actor, vol.GetName())
@@ -245,6 +245,22 @@ func provisionActorVolumes(ctx context.Context, registry VolumePluginRegistry, c
 	resolved := make([]actorVolume, 0, len(vols))
 	for _, vol := range vols {
 		volName := vol.GetName()
+		if vol.GetShared() {
+			volumeRef := resources.ExternalVolumeRefFromObjectRef(vol.GetExternalVolume())
+			record, err := volumeStore.GetExternalVolume(ctx, volumeRef)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return nil, apierror.FailedPrecondition("ExternalVolume %s not found", volumeRef).WithCause(err)
+				}
+				return nil, apierror.Internal("while reading ExternalVolume %s: %v", volumeRef, err)
+			}
+			csi := record.GetStatus().GetCsi()
+			if csi == nil {
+				return nil, apierror.FailedPrecondition("ExternalVolume %s is not provisioned", volumeRef)
+			}
+			resolved = append(resolved, actorVolume{name: volName, csi: csi})
+			continue
+		}
 		var specVol *ateapi.Volume
 		for _, tVol := range template.GetVolumes() {
 			if tVol.GetName() == volName {
@@ -347,6 +363,9 @@ func deleteActorVolumes(ctx context.Context, registry VolumePluginRegistry, clas
 	}
 	var errs []error
 	for _, vol := range actor.GetStatus().GetExternalVolumes() {
+		if vol.GetShared() {
+			continue
+		}
 		// The record outlives a failed actor write, so it is looked up by its
 		// derived name when the actor does not reference it.
 		volumeRef := provisionedExternalVolumeRef(actor, vol.GetName())

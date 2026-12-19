@@ -396,13 +396,20 @@ var defaultRPCPermissions = map[string]rpcRule{
 		return onTag(RelationCanDelete, r.GetTag(), field.NewPath("tag"))
 	})),
 
-	// External volumes are read-only: atespace viewers get and list. Their
-	// reference policy is read by viewers and written by owners.
+	// External volumes: atespace editors create and delete standalone volumes;
+	// viewers get and list. Reference policy is read by viewers and written by
+	// owners.
+	ateapi.Control_CreateExternalVolume_FullMethodName: rule(checksOf(func(r *ateapi.CreateExternalVolumeRequest) ([]check, field.ErrorList) {
+		return onAtespace(RelationCanCreateExternalVolume, r.GetExternalVolume().GetMetadata().GetAtespace(), field.NewPath("external_volume", "metadata", "atespace"))
+	})),
 	ateapi.Control_GetExternalVolume_FullMethodName: rule(checksOf(func(r *ateapi.GetExternalVolumeRequest) ([]check, field.ErrorList) {
 		return onExternalVolume(RelationCanGet, r.GetExternalVolume(), field.NewPath("external_volume"))
 	})),
 	ateapi.Control_ListExternalVolumes_FullMethodName: rule(checksOf(func(r *ateapi.ListExternalVolumesRequest) ([]check, field.ErrorList) {
 		return onAtespaceOrGlobal(RelationCanListExternalVolumes, r.GetAtespace(), field.NewPath("atespace"))
+	})),
+	ateapi.Control_DeleteExternalVolume_FullMethodName: rule(checksOf(func(r *ateapi.DeleteExternalVolumeRequest) ([]check, field.ErrorList) {
+		return onExternalVolume(RelationCanDelete, r.GetExternalVolume(), field.NewPath("external_volume"))
 	})),
 	ateapi.Control_ListUsableExternalVolumes_FullMethodName: rule(checksOf(func(r *ateapi.ListUsableExternalVolumesRequest) ([]check, field.ErrorList) {
 		return onAtespace(RelationCanListUsableExternalVolumes, r.GetAtespace().GetName(), field.NewPath("atespace", "name"))

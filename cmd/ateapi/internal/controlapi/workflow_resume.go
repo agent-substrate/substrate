@@ -130,6 +130,16 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 		return nil, false, err
 	}
 	actor = assigned
+	if len(borrowedExternalVolumes(actor)) > 0 {
+		if err = claimSharedExternalVolumes(leaseCtx, w.store, actor); err != nil {
+			return nil, false, err
+		}
+		defer func() {
+			if err != nil {
+				w.releaseFailedResumeClaims(leaseCtx, actorRef, actor, actorTemplate)
+			}
+		}()
+	}
 	volumePublishContexts, err := w.ensureVolumesAttached(leaseCtx, actor, volumes, worker, actorTemplate)
 	if err != nil {
 		return nil, false, err
@@ -816,7 +826,7 @@ func (w *ActorWorkflow) ensureAteletRestored(ctx context.Context, actorRef resou
 	defer release()
 	client := ateletpb.NewAteletClient(ateletConn)
 
-	workloadSpec, err := workloadSpecFromActorTemplate(actorTemplate, volumes, volumePublishContexts)
+	workloadSpec, err := workloadSpecFromActorTemplate(actorTemplate, volumes, volumePublishContexts, isGoldenActor(actor, actorTemplate))
 	if err != nil {
 		return tele, 0, "", err
 	}
@@ -1014,4 +1024,22 @@ func recordRestoredUpload(ctx context.Context, status *ateapi.ActorStatus) error
 		return err
 	}
 	return applyDetach(status, node, snap.GetGeneration())
+}
+
+// releaseFailedResumeClaims terminates the workload and detaches volumes after
+// a failed ResumeActor, releasing active shared ExternalVolume claims only
+// when both succeed so another actor cannot mount a volume with a live writer.
+func (w *ActorWorkflow) releaseFailedResumeClaims(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := w.ensureAteletTerminated(cleanupCtx, actorRef, actor, actorTemplate, ateattr.OperationResume); err != nil {
+		slog.WarnContext(cleanupCtx, "Failed to terminate workload during failed resume cleanup; retaining shared ExternalVolume claims",
+			slog.Any("actor", actorRef), slog.Any("err", err))
+		return
+	}
+	if err := w.ensureVolumesDetached(cleanupCtx, actor, actorTemplate, "DetachVolumesOnResumeFailure", ateattr.OperationResume); err != nil {
+		slog.WarnContext(cleanupCtx, "Failed to detach volumes during failed resume cleanup; retaining shared ExternalVolume claims",
+			slog.Any("actor", actorRef), slog.Any("err", err))
+		return
+	}
 }

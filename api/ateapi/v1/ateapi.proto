@@ -135,6 +135,14 @@ service Control {
     option (method).resource = "Tag";
   }
 
+  // Create a standalone ExternalVolume.
+  rpc CreateExternalVolume(CreateExternalVolumeRequest) returns (ExternalVolume) {
+    option (method) = {
+      resource : "ExternalVolume"
+      preview_gate : {name : "ExternalVolumes"}
+    };
+  }
+
   // Get an ExternalVolume.
   rpc GetExternalVolume(GetExternalVolumeRequest) returns (ExternalVolume) {
     option (method).resource = "ExternalVolume";
@@ -142,6 +150,12 @@ service Control {
 
   // List ExternalVolumes.
   rpc ListExternalVolumes(ListExternalVolumesRequest) returns (ListExternalVolumesResponse) {
+    option (method).resource = "ExternalVolume";
+  }
+
+  // Delete a standalone ExternalVolume. Not preview gated, so existing volumes
+  // stay deletable while ExternalVolumes is disabled.
+  rpc DeleteExternalVolume(DeleteExternalVolumeRequest) returns (ExternalVolume) {
     option (method).resource = "ExternalVolume";
   }
 
@@ -647,6 +661,29 @@ message ActorExternalVolume {
   // +k8s:update=NoModify
   // +k8s:update=NoUnset
   ObjectRef external_volume = 2;
+
+  // shared is true when this volume references an existing ExternalVolume
+  // rather than a volume provisioned for and owned by this actor.
+  //
+  // +k8s:optional
+  // +k8s:update=NoModify
+  bool shared = 3;
+}
+
+// ActorExternalVolumeBinding binds an unnamed template external volume
+// reference to an ExternalVolume at actor creation time.
+message ActorExternalVolumeBinding {
+  // name of the template volume whose external.volume.external_volume is unset.
+  //
+  // +k8s:required
+  // +k8s:format=k8s-short-name
+  string name = 1;
+
+  // external_volume is the ExternalVolume to mount for this actor.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef external_volume = 2;
 }
 
 message Actor {
@@ -694,6 +731,21 @@ message Actor {
   //
   // +k8s:optional
   ActorStatus status = 5;
+
+  // external_volume_bindings binds each unnamed external.volume in the actor's
+  // template to an ExternalVolume. Set at creation and immutable afterward.
+  //
+  // +k8s:ifDisabled(ExternalVolumes)=+k8s:forbidden
+  // +k8s:optional
+  // +k8s:immutable
+  // +k8s:maxItems=32
+  // +k8s:listType=map
+  // +k8s:listMapKey=name
+  repeated ActorExternalVolumeBinding external_volume_bindings = 6
+      [ (field).preview_gate = {
+        name : "ExternalVolumes"
+        allow_when_disabled : true
+      } ];
 }
 
 // EgressPolicy is an egress policy resource nested under an Actor. An Actor has
@@ -1454,6 +1506,67 @@ message ExternalVolume {
   // +k8s:optional
   // +k8s:update=NoUnset
   ExternalVolumeStatus status = 2;
+
+  // template provisions a standalone managed volume from an ExternalVolumeClass
+  // when CreateExternalVolume is called. Immutable after creation.
+  //
+  // +k8s:ifDisabled(ExternalVolumes)=+k8s:forbidden
+  // +k8s:optional
+  // +k8s:immutable
+  ExternalVolumeTemplate template = 3
+      [ (field).preview_gate = {
+        name : "ExternalVolumes"
+        allow_when_disabled : true
+      } ];
+
+  // access_mode controls whether multiple running actors may mount this volume
+  // at the same time. Defaults to READ_WRITE_ONCE on CreateExternalVolume.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  // +k8s:maximum=2 # keep this in sync with the ExternalVolumeAccessMode enum
+  // +k8s:immutable
+  ExternalVolumeAccessMode access_mode = 4;
+}
+
+// ExternalVolumeAccessMode controls concurrent attachment across actors.
+enum ExternalVolumeAccessMode {
+  EXTERNAL_VOLUME_ACCESS_MODE_UNSPECIFIED = 0;
+  // At most one running actor may mount the volume at a time.
+  EXTERNAL_VOLUME_ACCESS_MODE_READ_WRITE_ONCE = 1;
+  // Multiple running actors may mount the volume at the same time.
+  EXTERNAL_VOLUME_ACCESS_MODE_READ_WRITE_MANY = 2;
+}
+
+// ExternalVolumeState is the lifecycle state of a standalone ExternalVolume.
+enum ExternalVolumeState {
+  EXTERNAL_VOLUME_STATE_UNSPECIFIED = 0;
+  // The volume is being provisioned.
+  EXTERNAL_VOLUME_STATE_PENDING = 1;
+  // The volume is provisioned and ready for actors to bind and mount.
+  EXTERNAL_VOLUME_STATE_READY = 2;
+  // The volume is being deleted; new actor bindings are rejected.
+  EXTERNAL_VOLUME_STATE_DELETING = 3;
+}
+
+// ExternalVolumeActorRef records one actor that references an ExternalVolume.
+message ExternalVolumeActorRef {
+  // actor_uid is the referencing actor's UID.
+  //
+  // +k8s:required
+  // +k8s:format=k8s-uuid
+  string actor_uid = 1;
+
+  // actor names the referencing actor.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef actor = 2;
+
+  // active is true while the actor holds an active mount claim on the volume.
+  //
+  // +k8s:optional
+  bool active = 3;
 }
 
 // ExternalVolumeStatus is the server-managed state of an ExternalVolume.
@@ -1476,8 +1589,8 @@ message ExternalVolumeStatus {
   ExternalVolumeManagementMode management_mode = 2;
 
   // `owner_actor` is the Actor a managed volume was provisioned for. Unset
-  // when the volume is not owned by an actor (e.g. an unmanaged volume).
-  // Set when the ExternalVolume is created, then never changed.
+  // when the volume is not owned by an actor (e.g. an unmanaged or standalone
+  // shared volume). Set when the ExternalVolume is created, then never changed.
   //
   // +k8s:optional
   // +k8s:subfield(atespace)=+k8s:required
@@ -1493,6 +1606,22 @@ message ExternalVolumeStatus {
   // +k8s:update=NoModify
   // +k8s:update=NoUnset
   string owner_actor_uid = 4;
+
+  // state is the provisioning and deletion state of a standalone
+  // ExternalVolume. Unset on actor-owned volumes.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  // +k8s:maximum=3 # keep this in sync with the ExternalVolumeState enum
+  ExternalVolumeState state = 5;
+
+  // refs lists every actor currently referencing this ExternalVolume.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=256
+  // +k8s:listType=map
+  // +k8s:listMapKey=actor_uid
+  repeated ExternalVolumeActorRef refs = 6;
 }
 
 // ExternalVolumeManagementMode says who manages an ExternalVolume's storage
@@ -1803,21 +1932,27 @@ message SnapshotConfig {
   GoldenSnapshotConfig golden_snapshot_config = 3;
 }
 
-// GoldenSnapshotMode selects whether a template builds a golden snapshot.
+// GoldenSnapshotMode selects whether and how a template builds a golden
+// snapshot.
 enum GoldenSnapshotMode {
   GOLDEN_SNAPSHOT_MODE_UNSPECIFIED = 0;
   GOLDEN_SNAPSHOT_MODE_ENABLED = 1;
   GOLDEN_SNAPSHOT_MODE_DISABLED = 2;
+  // GOLDEN_SNAPSHOT_MODE_RUNTIME captures the booted runtime before application
+  // containers start. Each cloned actor mounts its own volumes and starts the
+  // application fresh on first resume. Supported on microVM and gVisor.
+  GOLDEN_SNAPSHOT_MODE_RUNTIME = 3;
 }
 
 // GoldenSnapshotConfig controls automated golden snapshot creation for a template.
 message GoldenSnapshotConfig {
   // mode defaults to ENABLED when unspecified. DISABLED skips creating the
-  // template's golden actor and tag.
+  // template's golden actor and tag. RUNTIME captures the runtime before
+  // application startup.
   //
   // +k8s:required
   // +k8s:minimum=1
-  // +k8s:maximum=2 # keep this in sync with the GoldenSnapshotMode enum
+  // +k8s:maximum=3 # keep this in sync with the GoldenSnapshotMode enum
   GoldenSnapshotMode mode = 1;
 }
 
@@ -2047,7 +2182,8 @@ message Volume {
   ImageVolumeSource image = 5;
 }
 
-// ExternalVolumeSource is a CSI volume provisioned for the actor from a template.
+// ExternalVolumeSource selects either a per-actor provisioned volume or a
+// reference to an existing ExternalVolume.
 message ExternalVolumeSource {
   // template provisions a volume for this actor alone; it is deleted with the
   // actor.
@@ -2055,6 +2191,24 @@ message ExternalVolumeSource {
   // +k8s:optional
   // +k8s:unionMember
   ExternalVolumeTemplate template = 1;
+
+  // volume references an existing ExternalVolume, either pinned in the template
+  // or bound per actor via Actor.external_volume_bindings.
+  //
+  // +k8s:optional
+  // +k8s:unionMember
+  ExternalVolumeReference volume = 2;
+}
+
+// ExternalVolumeReference references an existing ExternalVolume.
+message ExternalVolumeReference {
+  // external_volume names the ExternalVolume to mount. When unset, each actor
+  // created from this template must bind this volume name in
+  // Actor.external_volume_bindings.
+  //
+  // +k8s:optional
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef external_volume = 1;
 }
 
 // ImageVolumeSource mounts the contents of an OCI image, read-only. The
@@ -2969,6 +3123,14 @@ message DeleteTagRequest {
   DeleteOptions options = 2;
 }
 
+// CreateExternalVolumeRequest creates a standalone ExternalVolume.
+message CreateExternalVolumeRequest {
+  // The volume to create.
+  //
+  // +k8s:required
+  ExternalVolume external_volume = 1;
+}
+
 // GetExternalVolumeRequest identifies one ExternalVolume.
 message GetExternalVolumeRequest {
   // The volume to get.
@@ -2976,6 +3138,20 @@ message GetExternalVolumeRequest {
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef external_volume = 1;
+}
+
+// DeleteExternalVolumeRequest deletes a standalone ExternalVolume.
+message DeleteExternalVolumeRequest {
+  // The volume to delete.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef external_volume = 1;
+
+  // Optional per-delete preconditions.
+  //
+  // +k8s:optional
+  DeleteOptions options = 2;
 }
 
 // ListExternalVolumesRequest selects a page of ExternalVolumes.

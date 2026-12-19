@@ -91,6 +91,9 @@ func (w *ActorWorkflow) DeleteActor(ctx context.Context, actorRef resources.Acto
 		} else if err := w.ensureVolumesDeleted(ctx, actor, actorTemplate); err != nil {
 			errs = append(errs, fmt.Errorf("while deleting volumes: %w", err))
 		}
+		if err := releaseSharedExternalVolumes(ctx, w.store, actor); err != nil {
+			errs = append(errs, fmt.Errorf("while releasing shared external volumes: %w", err))
+		}
 	} else {
 		slog.WarnContext(ctx, "skipping releasing worker and deleting volumes due to atelet termination or volume detachment failure",
 			slog.Any("actor", actorRef),
@@ -150,7 +153,7 @@ func (w *ActorWorkflow) ensureAteletTerminated(ctx context.Context, actorRef res
 	}
 	var workloadSpec *ateletpb.WorkloadSpec
 	if actorTemplate != nil {
-		spec, err := workloadSpecFromActorTemplate(actorTemplate, volumes, nil)
+		spec, err := workloadSpecFromActorTemplate(actorTemplate, volumes, nil, isGoldenActor(actor, actorTemplate))
 		switch {
 		case errors.Is(err, errVolumeNotProvisioned):
 			// An earlier attempt of a delete already removed the volume's

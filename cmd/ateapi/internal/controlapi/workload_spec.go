@@ -35,9 +35,13 @@ func toAteletResources(r *ateapi.ResourceRequirements) *ateletpb.ResourceRequire
 }
 
 // workloadSpecFromActorTemplate builds a WorkloadSpec from the template;
-// container env is copied verbatim.
-func workloadSpecFromActorTemplate(actorTemplate *ateapi.ActorTemplate, volumes []actorVolume, volumePublishContexts map[string]map[string]string) (*ateletpb.WorkloadSpec, error) {
-	workloadSpec := &ateletpb.WorkloadSpec{}
+// container env is copied verbatim. When isGolden is true, runtime_golden is
+// set for GOLDEN_SNAPSHOT_MODE_RUNTIME templates and shared external volumes
+// are staged as empty_dir placeholders.
+func workloadSpecFromActorTemplate(actorTemplate *ateapi.ActorTemplate, volumes []actorVolume, volumePublishContexts map[string]map[string]string, isGolden bool) (*ateletpb.WorkloadSpec, error) {
+	workloadSpec := &ateletpb.WorkloadSpec{
+		RuntimeGolden: isGolden && actorTemplate.GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode() == ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_RUNTIME,
+	}
 
 	// Convert volumes to atelet's representation.  ActorTemplate validation has
 	// already ensured that only one source is set.
@@ -90,6 +94,15 @@ func workloadSpecFromActorTemplate(actorTemplate *ateapi.ActorTemplate, volumes 
 				},
 			})
 
+		case vol.GetExternal().GetVolume() != nil && isGolden:
+			if !isVolumeMounted(vol.GetName(), actorTemplate) {
+				continue
+			}
+			workloadSpec.Volumes = append(workloadSpec.Volumes, &ateletpb.Volume{
+				Name:     vol.GetName(),
+				EmptyDir: &ateletpb.EmptyDirVolumeSource{},
+			})
+
 		default:
 			continue // Drop unrecognized volumes.
 		}
@@ -99,7 +112,7 @@ func workloadSpecFromActorTemplate(actorTemplate *ateapi.ActorTemplate, volumes 
 	// nested mount support in general.
 	// This function is called from several places, so we do NOT check the
 	// ExternalVolumes gate here.  Callers must check it, if appropriate.
-	if err := appendExternalVolumes(workloadSpec, actorTemplate, volumes, volumePublishContexts); err != nil {
+	if err := appendExternalVolumes(workloadSpec, actorTemplate, volumes, volumePublishContexts, isGolden); err != nil {
 		return nil, err
 	}
 
@@ -139,12 +152,12 @@ var errVolumeNotProvisioned = errors.New("volume is not provisioned for the acto
 // and appends them to workloadSpec if they are referenced in container
 // volumeMounts. volumePublishContexts carries the attachment metadata of the current
 // resume by volume name; it is nil on paths that do not mount.
-func appendExternalVolumes(workloadSpec *ateletpb.WorkloadSpec, template *ateapi.ActorTemplate, volumes []actorVolume, volumePublishContexts map[string]map[string]string) error {
+func appendExternalVolumes(workloadSpec *ateletpb.WorkloadSpec, template *ateapi.ActorTemplate, volumes []actorVolume, volumePublishContexts map[string]map[string]string, isGolden bool) error {
 	if template == nil {
 		return nil
 	}
 	for _, vol := range template.GetVolumes() {
-		if vol.GetExternal().GetTemplate() != nil {
+		if vol.GetExternal().GetTemplate() != nil || (!isGolden && vol.GetExternal().GetVolume() != nil) {
 			if !isVolumeMounted(vol.GetName(), template) {
 				continue
 			}

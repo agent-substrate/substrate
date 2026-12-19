@@ -327,7 +327,7 @@ func TestWorkloadSpecFromActorTemplate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := workloadSpecFromActorTemplate(tt.template, nil, nil)
+			got, err := workloadSpecFromActorTemplate(tt.template, nil, nil, false)
 			if err != nil {
 				t.Fatalf("workloadSpecFromActorTemplate failed: %v", err)
 			}
@@ -355,7 +355,7 @@ func TestWorkloadSpecFromActorTemplatePropagatesWakeupProbe(t *testing.T) {
 				Image: "side",
 			},
 		},
-	}, nil, nil)
+	}, nil, nil, false)
 	if err != nil {
 		t.Fatalf("workloadSpecFromActorTemplate failed: %v", err)
 	}
@@ -444,7 +444,7 @@ func TestAppendExternalVolumes(t *testing.T) {
 			}}
 			testVols[0].csi.MountOptions = tt.mountOptions
 			workloadSpec := &ateletpb.WorkloadSpec{}
-			if err := appendExternalVolumes(workloadSpec, template, testVols, tt.volumePublishContexts); err != nil {
+			if err := appendExternalVolumes(workloadSpec, template, testVols, tt.volumePublishContexts, false); err != nil {
 				t.Fatalf("appendExternalVolumes unexpected error: %v", err)
 			}
 
@@ -470,7 +470,7 @@ func TestAppendExternalVolumes(t *testing.T) {
 	}
 
 	// A mounted volume that is not provisioned returns an error.
-	if err := appendExternalVolumes(&ateletpb.WorkloadSpec{}, template, []actorVolume{{name: "vol-1"}}, nil); !errors.Is(err, errVolumeNotProvisioned) {
+	if err := appendExternalVolumes(&ateletpb.WorkloadSpec{}, template, []actorVolume{{name: "vol-1"}}, nil, false); !errors.Is(err, errVolumeNotProvisioned) {
 		t.Errorf("appendExternalVolumes for an unprovisioned volume = %v, want errVolumeNotProvisioned", err)
 	}
 }
@@ -536,7 +536,7 @@ func TestWorkloadSpecFromActorTemplatePropagatesSecurityContext(t *testing.T) {
 				SecurityContext: &ateapi.SecurityContext{RunAsUser: proto.Int32(0)},
 			},
 		},
-	}, nil, nil)
+	}, nil, nil, false)
 	if err != nil {
 		t.Fatalf("workloadSpecFromActorTemplate failed: %v", err)
 	}
@@ -640,7 +640,7 @@ func TestWorkloadSpecFromActorTemplatePropagatesResources(t *testing.T) {
 			},
 			{Name: "unlimited", Image: "main"},
 		},
-	}, nil, nil)
+	}, nil, nil, false)
 	if err != nil {
 		t.Fatalf("workloadSpecFromActorTemplate failed: %v", err)
 	}
@@ -660,5 +660,54 @@ func TestWorkloadSpecFromActorTemplatePropagatesResources(t *testing.T) {
 	}
 	if r := got.GetContainers()[1].GetResources(); r != nil {
 		t.Errorf("unlimited container Resources = %v, want nil", r)
+	}
+}
+
+func TestWorkloadSpecRuntimeGoldenAndSharedExternalVolumes(t *testing.T) {
+	tmpl := &ateapi.ActorTemplate{
+		Metadata: &ateapi.ResourceMetadata{Atespace: "ns", Name: "tmpl", Uid: "tmpl-uid"},
+		SnapshotConfig: &ateapi.SnapshotConfig{
+			GoldenSnapshotConfig: &ateapi.GoldenSnapshotConfig{
+				Mode: ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_RUNTIME,
+			},
+		},
+		Volumes: []*ateapi.Volume{{
+			Name:     "shared",
+			External: &ateapi.ExternalVolumeSource{Volume: &ateapi.ExternalVolumeReference{}},
+		}},
+		Containers: []*ateapi.Container{{
+			Name:         "app",
+			Image:        "main",
+			VolumeMounts: []*ateapi.VolumeMount{{Name: "shared", MountPath: "/mnt/shared"}},
+		}},
+	}
+
+	goldenSpec, err := workloadSpecFromActorTemplate(tmpl, nil, nil, true)
+	if err != nil {
+		t.Fatalf("golden workloadSpecFromActorTemplate: %v", err)
+	}
+	if !goldenSpec.GetRuntimeGolden() {
+		t.Error("goldenSpec.RuntimeGolden = false, want true")
+	}
+	if len(goldenSpec.GetVolumes()) != 1 || goldenSpec.GetVolumes()[0].GetEmptyDir() == nil {
+		t.Fatalf("goldenSpec.Volumes = %v, want single empty_dir volume", goldenSpec.GetVolumes())
+	}
+
+	vols := []actorVolume{{
+		name: "shared",
+		csi: &ateapi.CsiVolumeStatus{
+			VolumeId:   "csi-vol-1",
+			DriverName: "nfs.csi.k8s.io",
+		},
+	}}
+	actorSpec, err := workloadSpecFromActorTemplate(tmpl, vols, nil, false)
+	if err != nil {
+		t.Fatalf("actor workloadSpecFromActorTemplate: %v", err)
+	}
+	if actorSpec.GetRuntimeGolden() {
+		t.Error("actorSpec.RuntimeGolden = true, want false")
+	}
+	if len(actorSpec.GetVolumes()) != 1 || actorSpec.GetVolumes()[0].GetExternal().GetStorageVolumeId() != "csi-vol-1" {
+		t.Fatalf("actorSpec.Volumes = %v, want single external volume csi-vol-1", actorSpec.GetVolumes())
 	}
 }
