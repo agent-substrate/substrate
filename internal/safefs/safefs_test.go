@@ -81,13 +81,9 @@ func TestReadRegularFile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink("dir", filepath.Join(dir, "dir-link")); err != nil {
-		t.Fatal(err)
-	}
-	if b, err := ReadRegularFile(root, "dir/nested", 16); err != nil || string(b) != "hi" {
-		t.Errorf("ReadRegularFile(dir/nested) = (%q, %v), want (%q, nil)", b, err, "hi")
-	}
-	for _, name := range []string{"dir-link/nested", "dir-link/../ok", "dir/nested/", "dir/", "", "/ok"} {
+	// name must be one path element, so a file in a subdirectory is refused
+	// even when every directory on the way is real.
+	for _, name := range []string{"dir/nested", "dir/", "", ".", "..", "/ok"} {
 		if b, err := ReadRegularFile(root, name, 16); err == nil {
 			t.Errorf("ReadRegularFile(%q) = %q, want an error", name, b)
 		}
@@ -102,7 +98,7 @@ func TestOpenDir(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "a/file"), nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "file"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := unix.Mkfifo(filepath.Join(dir, "fifo"), 0o600); err != nil {
@@ -111,7 +107,6 @@ func TestOpenDir(t *testing.T) {
 	for link, target := range map[string]string{
 		"link-inside":  "other",
 		"link-outside": outside,
-		"a/link":       "../other",
 	} {
 		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
 			t.Fatal(err)
@@ -127,18 +122,18 @@ func TestOpenDir(t *testing.T) {
 		name    string
 		wantErr bool
 	}{
-		{name: "."},
 		{name: "a"},
-		{name: "a/b"},
 		{name: "link-inside", wantErr: true},
 		{name: "link-outside", wantErr: true},
-		{name: "a/link", wantErr: true},
-		{name: "a/file", wantErr: true},
+		{name: "file", wantErr: true},
 		{name: "fifo", wantErr: true},
-		{name: "../" + filepath.Base(outside), wantErr: true},
-		{name: "link-inside/../a", wantErr: true},
-		{name: "a/", wantErr: true},
 		{name: "missing", wantErr: true},
+		// name must be one path element.
+		{name: ".", wantErr: true},
+		{name: "..", wantErr: true},
+		{name: "", wantErr: true},
+		{name: "a/b", wantErr: true},
+		{name: "a/", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := OpenDir(root, tc.name)
@@ -178,45 +173,68 @@ func TestOpenDir(t *testing.T) {
 	}
 }
 
-// TestReplacedErr checks the error for an entry swapped after its Lstat.
-// os.Root reports a symlink that escapes the root or loops with errors of its
-// own, which must be refused, and a removed entry stays fs.ErrNotExist.
+// TestReplacedErr checks the error for opening an entry after its Lstat. An
+// entry swapped for a symlink that escapes the root or loops is refused, a
+// removed entry stays fs.ErrNotExist, and an error on the same entry, such as
+// EIO, is returned as is so callers do not remove a valid entry.
 func TestReplacedErr(t *testing.T) {
 	dir := t.TempDir()
-	for link, target := range map[string]string{
-		"escape": t.TempDir(),
-		"loop":   "loop",
-	} {
-		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	outside := t.TempDir()
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer root.Close()
+	swapForSymlink := func(target string) func(string) error {
+		return func(path string) error {
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			return os.Symlink(target, path)
+		}
+	}
 
 	for _, tc := range []struct {
-		name        string
+		name string
+		// replace changes the entry after its Lstat. When nil, the entry
+		// stays and openErr stands in for the open's error.
+		replace     func(path string) error
+		openErr     error
 		wantRefused bool
+		wantIs      error
 	}{
-		{name: "escape", wantRefused: true},
-		{name: "loop", wantRefused: true},
-		{name: "missing"},
+		{name: "escape", replace: swapForSymlink(outside), wantRefused: true},
+		{name: "loop", replace: swapForSymlink("loop"), wantRefused: true},
+		{name: "removed", replace: os.Remove, wantIs: fs.ErrNotExist},
+		{name: "same", openErr: &fs.PathError{Op: "openat", Path: "same/.", Err: unix.EIO}, wantIs: unix.EIO},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, openErr := root.OpenRoot(tc.name + "/.")
-			if openErr == nil {
-				got.Close()
-				t.Fatalf("OpenRoot(%s/.) succeeded, want an error", tc.name)
+			path := filepath.Join(dir, tc.name)
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
 			}
-			err := replacedErr(tc.name, openErr)
+			lfi, err := root.Lstat(tc.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			openErr := tc.openErr
+			if tc.replace != nil {
+				if err := tc.replace(path); err != nil {
+					t.Fatal(err)
+				}
+				got, err := root.OpenRoot(tc.name + "/.")
+				if err == nil {
+					got.Close()
+					t.Fatalf("OpenRoot(%s/.) succeeded, want an error", tc.name)
+				}
+				openErr = err
+			}
+			err = replacedErr(root, tc.name, lfi, openErr)
 			if errors.Is(err, ErrRefused) != tc.wantRefused {
 				t.Errorf("replacedErr(%s) = %v, want ErrRefused %t", tc.name, err, tc.wantRefused)
 			}
-			if !tc.wantRefused && !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("replacedErr(%s) = %v, want fs.ErrNotExist", tc.name, err)
+			if tc.wantIs != nil && !errors.Is(err, tc.wantIs) {
+				t.Errorf("replacedErr(%s) = %v, want %v", tc.name, err, tc.wantIs)
 			}
 		})
 	}
@@ -231,6 +249,9 @@ func TestOpenPath(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink("b", filepath.Join(dir, "a", "b-link")); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		dir     string
 		elems   []string
@@ -239,6 +260,7 @@ func TestOpenPath(t *testing.T) {
 		{dir: filepath.Join(dir, "a"), elems: []string{"b"}},
 		{dir: filepath.Join(dir, "a") + "/"},
 		{dir: filepath.Join(dir, "link"), wantErr: true},
+		{dir: filepath.Join(dir, "a"), elems: []string{"b-link"}, wantErr: true},
 		{dir: filepath.Join(dir, "a"), elems: []string{"..", "link"}, wantErr: true},
 		{dir: filepath.Join(dir, "a"), elems: []string{"."}, wantErr: true},
 		{dir: filepath.Join(dir, "a"), elems: []string{""}, wantErr: true},
@@ -282,5 +304,17 @@ func TestRemovePath(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(outside, "keep")); err != nil {
 		t.Errorf("file under the link's target: %v, want it kept", err)
+	}
+	// RemovePath is for entries that are not directories, so a directory
+	// with content stays.
+	full := filepath.Join(dir, "full")
+	if err := os.MkdirAll(filepath.Join(full, "keep"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemovePath(full); err == nil {
+		t.Error("RemovePath of a directory with content succeeded, want an error")
+	}
+	if _, err := os.Stat(filepath.Join(full, "keep")); err != nil {
+		t.Errorf("directory content after RemovePath: %v, want it kept", err)
 	}
 }

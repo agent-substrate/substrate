@@ -23,8 +23,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -33,11 +31,14 @@ import (
 // an entry replaced while it was opened, and a file over its size limit.
 var ErrRefused = errors.New("refused")
 
-// OpenDir opens the directory name under root as a Root. Every component of
+// OpenDir opens the directory name, one path element, under root as a Root.
 // name must be a directory and not a symlink, so the result is the directory
 // at that path and not one a symlink points to.
 func OpenDir(root *os.Root, name string) (*os.Root, error) {
-	return openDir(root, name, false, 0)
+	if !IsPathElement(name) {
+		return nil, fmt.Errorf("%q is not one local path element", name)
+	}
+	return openChildDir(root, name)
 }
 
 // OpenPath opens dir, or elems below it, as OpenDir does, through a Root at
@@ -53,8 +54,9 @@ func CreatePath(dir string, perm os.FileMode, elems ...string) (*os.Root, error)
 	return openPath(dir, elems, true, perm)
 }
 
-// RemovePath removes dir and everything under it through a Root at dir's
-// parent, so a symlink at dir is removed, not followed.
+// RemovePath removes the entry at dir through a Root at dir's parent, so a
+// symlink there is removed, not followed. It is for removing what is not a
+// directory: a directory is removed only if it is empty.
 func RemovePath(dir string) error {
 	dir = filepath.Clean(dir)
 	parent, err := os.OpenRoot(filepath.Dir(dir))
@@ -62,70 +64,48 @@ func RemovePath(dir string) error {
 		return err
 	}
 	defer parent.Close()
-	return parent.RemoveAll(filepath.Base(dir))
+	return parent.Remove(filepath.Base(dir))
 }
 
 func openPath(dir string, elems []string, create bool, perm os.FileMode) (*os.Root, error) {
-	dir = filepath.Clean(dir)
 	for _, elem := range elems {
 		if !IsPathElement(elem) {
 			return nil, fmt.Errorf("%q is not one local path element", elem)
 		}
 	}
+	dir = filepath.Clean(dir)
 	parent, err := os.OpenRoot(filepath.Dir(dir))
 	if err != nil {
 		return nil, err
 	}
 	defer parent.Close()
-	name := strings.Join(append([]string{filepath.Base(dir)}, elems...), string(filepath.Separator))
-	return openDir(parent, name, create, perm)
-}
-
-func openDir(root *os.Root, name string, create bool, perm os.FileMode) (*os.Root, error) {
-	if err := checkName(name); err != nil {
-		return nil, err
-	}
-	name = filepath.Clean(name)
-	if name == "." {
-		return root.OpenRoot(".")
-	}
-	dir := root
-	for _, elem := range strings.Split(name, string(filepath.Separator)) {
+	cur := parent
+	for _, elem := range append([]string{filepath.Base(dir)}, elems...) {
 		if create {
 			// Mkdir does not follow a symlink at elem; openChildDir refuses it.
-			if err := dir.Mkdir(elem, perm); err != nil && !errors.Is(err, fs.ErrExist) {
-				if dir != root {
-					dir.Close()
+			if err := cur.Mkdir(elem, perm); err != nil && !errors.Is(err, fs.ErrExist) {
+				if cur != parent {
+					cur.Close()
 				}
 				return nil, err
 			}
 		}
-		next, err := openChildDir(dir, elem)
-		if dir != root {
-			dir.Close()
+		next, err := openChildDir(cur, elem)
+		if cur != parent {
+			cur.Close()
 		}
 		if err != nil {
 			return nil, err
 		}
-		dir = next
+		cur = next
 	}
-	return dir, nil
+	return cur, nil
 }
 
 // IsPathElement reports whether name is one path element: not empty, ".",
 // or "..", and without a separator.
 func IsPathElement(name string) bool {
 	return name != "." && name == filepath.Base(name) && filepath.IsLocal(name)
-}
-
-// checkName fails unless name is a local path without a .. element or a
-// trailing separator, so splitting it into elements cannot skip one.
-func checkName(name string) error {
-	if !filepath.IsLocal(name) || strings.HasSuffix(name, string(filepath.Separator)) ||
-		slices.Contains(strings.Split(name, string(filepath.Separator)), "..") {
-		return fmt.Errorf("%q is not a local path without .. elements and a trailing separator", name)
-	}
-	return nil
 }
 
 func openChildDir(root *os.Root, name string) (*os.Root, error) {
@@ -142,7 +122,7 @@ func openChildDir(root *os.Root, name string) (*os.Root, error) {
 	// stays in root, so check that name was not replaced since the Lstat.
 	dir, err := root.OpenRoot(name + "/.")
 	if err != nil {
-		return nil, replacedErr(name, err)
+		return nil, replacedErr(root, name, lfi, err)
 	}
 	fi, err := dir.Stat(".")
 	if err != nil {
@@ -156,31 +136,34 @@ func openChildDir(root *os.Root, name string) (*os.Root, error) {
 	return dir, nil
 }
 
-// replacedErr returns the error for opening name after its Lstat showed the
-// expected type. ENOENT means name was removed since. Any other error means it
-// was replaced, for example with a symlink that escapes root or loops, which
-// os.Root reports with errors of its own.
-func replacedErr(name string, err error) error {
+// replacedErr returns the error for opening name after its Lstat returned
+// lfi. If name is gone or is no longer that entry, it was replaced, for
+// example with a symlink that escapes root or loops, which os.Root reports
+// with errors of its own; that is ErrRefused. An error on the same entry,
+// such as EIO or EMFILE, is returned as is, so a caller that removes refused
+// entries does not remove a valid one.
+func replacedErr(root *os.Root, name string, lfi fs.FileInfo, err error) error {
 	if errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	now, lerr := root.Lstat(name)
+	// A new entry can reuse the old one's inode number, so compare the type
+	// too.
+	if lerr == nil && now.Mode().Type() == lfi.Mode().Type() && os.SameFile(lfi, now) {
+		return err
+	}
+	if lerr != nil && !errors.Is(lerr, fs.ErrNotExist) {
 		return err
 	}
 	return fmt.Errorf("%w: %s was replaced while it was opened: %w", ErrRefused, name, err)
 }
 
-// ReadRegularFile reads name under root if it is a regular file of at most
-// maxBytes. The directories in name are opened as OpenDir does. A symlink,
-// FIFO, socket, device or directory there is an error, as is a larger file.
+// ReadRegularFile reads name, one path element, under root if it is a regular
+// file of at most maxBytes. A symlink, FIFO, socket, device or directory there
+// is an error, as is a larger file.
 func ReadRegularFile(root *os.Root, name string, maxBytes int64) ([]byte, error) {
-	if err := checkName(name); err != nil {
-		return nil, err
-	}
-	if dirName := filepath.Dir(name); dirName != "." {
-		dir, err := OpenDir(root, dirName)
-		if err != nil {
-			return nil, err
-		}
-		defer dir.Close()
-		root, name = dir, filepath.Base(name)
+	if !IsPathElement(name) {
+		return nil, fmt.Errorf("%q is not one local path element", name)
 	}
 	lfi, err := root.Lstat(name)
 	if err != nil {
@@ -195,7 +178,7 @@ func ReadRegularFile(root *os.Root, name string, maxBytes int64) ([]byte, error)
 	// reused inode.
 	f, err := root.OpenFile(name, os.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, replacedErr(name, err)
+		return nil, replacedErr(root, name, lfi, err)
 	}
 	defer f.Close()
 	fi, err := f.Stat()
