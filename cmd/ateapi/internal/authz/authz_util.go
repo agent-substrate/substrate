@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"unicode"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
@@ -29,6 +28,7 @@ import (
 	"github.com/openfga/openfga/pkg/storage/postgres"
 	"github.com/openfga/openfga/pkg/storage/sqlcommon"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
+	"go.ate.dev/substrate/cmd/ateapi/internal/authz/policy"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
@@ -40,14 +40,14 @@ const (
 	// GlobalRootObject is the singleton global scope object identifier in OpenFGA.
 	GlobalRootObject = "global:root"
 
-	RoleOwner  = "owner"
-	RoleEditor = "editor"
-	RoleViewer = "viewer"
+	RoleOwner  = policy.RoleOwner
+	RoleEditor = policy.RoleEditor
+	RoleViewer = policy.RoleViewer
 
-	RoleController       = "controller"
-	RoleEgressGateway    = "egress_gateway"
-	RoleIngressRouter    = "ingress_router"
-	RoleAPIServerSidecar = "api_server_sidecar"
+	RoleController       = policy.RoleController
+	RoleEgressGateway    = policy.RoleEgressGateway
+	RoleIngressRouter    = policy.RoleIngressRouter
+	RoleAPIServerSidecar = policy.RoleAPIServerSidecar
 
 	RelationCanCreateAtespace       = "can_create_atespace"
 	RelationCanListAtespaces        = "can_list_atespaces"
@@ -107,14 +107,6 @@ func IsBypassed(ctx context.Context) bool {
 	v, _ := ctx.Value(bypassKey{}).(bool)
 	return v
 }
-
-var tupleReplacer = strings.NewReplacer(
-	"%", "%25",
-	":", "%3A",
-	"#", "%23",
-	" ", "%20",
-	"*", "%2A",
-)
 
 // objectIDReplacer escapes resource names in OpenFGA object IDs. Unlike
 // tupleReplacer it also escapes '/', which separates the atespace from the
@@ -178,28 +170,14 @@ func atespacedID(atespace, name string) string {
 }
 
 // formatUser formats a principal ID as a valid OpenFGA user string.
-// OpenFGA disallows ':', '#', whitespace, and treats '*' as a public wildcard;
-// these characters (plus '%') are percent-encoded to prevent collisions and
-// wildcard injection while preserving '/', '@', '.', '-', and '_'.
 func formatUser(id string) string {
-	return "user:" + tupleReplacer.Replace(id)
+	return policy.FormatUser(id)
 }
 
 // FormatMember validates a policy member string (such as "user:alice@example.com")
-// and returns the percent-encoded OpenFGA user string. Control characters are
-// rejected because OpenFGA does not accept them in tuple user IDs.
+// and returns the percent-encoded OpenFGA user string.
 func FormatMember(member string) (string, error) {
-	id, ok := strings.CutPrefix(member, "user:")
-	if !ok || strings.TrimSpace(id) == "" {
-		return "", fmt.Errorf("member %q must have non-empty \"user:<id>\" format", member)
-	}
-	if id == "*" {
-		return "", fmt.Errorf("wildcard member %q is not allowed", member)
-	}
-	if strings.ContainsFunc(id, unicode.IsControl) {
-		return "", fmt.Errorf("member %q must not contain control characters", member)
-	}
-	return formatUser(id), nil
+	return policy.FormatMember(member)
 }
 
 //go:embed model.fga

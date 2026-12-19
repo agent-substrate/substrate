@@ -19,7 +19,7 @@ import (
 	"slices"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
-	"go.ate.dev/substrate/cmd/ateapi/internal/authz"
+	authzpolicy "go.ate.dev/substrate/cmd/ateapi/internal/authz/policy"
 	"go.ate.dev/substrate/internal/preview"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -28,8 +28,8 @@ import (
 const maxMembersPerPolicy = 1500
 
 var (
-	validGlobalRoles   = []string{authz.RoleOwner, authz.RoleViewer}
-	validAtespaceRoles = []string{authz.RoleOwner, authz.RoleEditor, authz.RoleViewer}
+	validGlobalRoles   = []string{authzpolicy.RoleOwner, authzpolicy.RoleViewer}
+	validAtespaceRoles = []string{authzpolicy.RoleOwner, authzpolicy.RoleEditor, authzpolicy.RoleViewer}
 
 	bindingsPath = field.NewPath("access_policy", "bindings")
 )
@@ -120,7 +120,7 @@ func validateBindings(fldPath *field.Path, policy *ateapi.AccessPolicy, allowedR
 		membersPath := bp.Child("members")
 		totalMembers += len(b.GetMembers())
 		for j, member := range b.GetMembers() {
-			if _, err := authz.FormatMember(member); err != nil {
+			if _, err := authzpolicy.FormatMember(member); err != nil {
 				errs = append(errs, field.Invalid(membersPath.Index(j), member, err.Error()))
 			}
 		}

@@ -52,6 +52,15 @@ pkg_actorauthz_banned=(
   k8s.io/client-go
 )
 
+# API validation, defaulting, controlapi, and store packages interact with
+# persistence through store.Interface and should not link PostgreSQL driver or
+# atepg packages directly.
+postgres_banned=(
+  go.ate.dev/substrate/cmd/ateapi/internal/store/atepg
+  github.com/jackc/pgx
+  github.com/openfga/openfga/pkg/storage/postgres
+)
+
 # ko builds every binary for each platform in .ko.yaml.
 platforms=()
 while IFS= read -r platform; do
@@ -82,6 +91,11 @@ check() {
 }
 
 check ./cmd/ateapi "${ateapi_banned[@]}"
+check ./cmd/ateapi/internal/controlapi "${postgres_banned[@]}"
+check ./cmd/ateapi/internal/apivalidation "${postgres_banned[@]}"
+check ./cmd/ateapi/internal/defaults "${postgres_banned[@]}"
+check ./cmd/ateapi/internal/store "${postgres_banned[@]}"
+check ./cmd/ateapi/internal/store/storecontract "${postgres_banned[@]}"
 check ./internal/objectstoreplugin/actorauthz "${actorauthz_banned[@]}"
 check ./pkg/objectstore/actorauthz "${actorauthz_banned[@]}" "${pkg_actorauthz_banned[@]}"
 check ./pkg/oidcjwt "${actorauthz_banned[@]}" "${pkg_actorauthz_banned[@]}"
