@@ -379,8 +379,9 @@ const (
 // in the sandbox, so the SIGTERM handler knows which containers to signal and
 // wait on during graceful shutdown. The sandbox runs one workload at a time.
 type workloadSession struct {
-	rcmd       containerRuntime
-	containers []string
+	rcmd          containerRuntime
+	containers    []string
+	runtimeGolden bool
 }
 
 // AteWorkerService is a service for shepherding single microvm.
@@ -779,6 +780,13 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		return nil, fmt.Errorf("while starting the sandbox: %w", err)
 	}
 
+	if req.GetSpec().GetRuntimeGolden() {
+		s.actorLogger.EmitLifecycleLog(ctx, "Actor started", attribution)
+		s.setSession(req.GetActorUid(), &workloadSession{rcmd: rcmd, runtimeGolden: true})
+		s.watchSandbox(ctx, hosted, req.GetRunscPath(), req.GetActorDirs(), nil)
+		return &ateworkerpb.RunWorkloadResponse{WorkerEpoch: epoch}, nil
+	}
+
 	// Create and start each application container, each with its own log pipe so
 	// every line is tagged with the originating container (ate.actor.container.name).
 	// The bundle rootfs is composed here, as an overlay of the node's cached
@@ -867,6 +875,10 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	s.actorLogger.EmitLifecycleLog(ctx, "Actor checkpointing", attribution)
 	// Read before the snapshot: a checkpoint stops the sandbox, and its
 	// cgroup with it. The final record waits for the teardown.
+	runtimeGolden := s.isRuntimeGolden(req.GetActorUid())
+	if runtimeGolden && fidelity != ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY {
+		return nil, apierror.FailedPrecondition("runtime golden requires MEMORY fidelity")
+	}
 	hosted := s.lookupActor(req.GetActorUid())
 	if hosted != nil {
 		s.readFinal(ctx, hosted)
@@ -896,9 +908,17 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	if err != nil {
 		return nil, fmt.Errorf("while creating checkpoint directory: %w", err)
 	}
+	if runtimeGolden {
+		if err := writeRuntimeGolden(checkpointPath); err != nil {
+			return nil, fmt.Errorf("while writing runtime golden marker: %w", err)
+		}
+	}
 
 	containers := req.GetSpec().GetContainers()
 	durablePaths := durableFSCheckpointPaths(containers)
+	if runtimeGolden {
+		durablePaths = nil
+	}
 
 	// Cleanup the containers after checkpointing. This also unhosts the actor,
 	// before the snapshot listing below can fail.
@@ -919,6 +939,9 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	}
 
 	fsPaths := slices.Concat(rootfsFSCheckpointPaths(containers), durablePaths)
+	if runtimeGolden {
+		fsPaths = nil
+	}
 	var sandbox *sandboxProcess
 	if hosted != nil {
 		sandbox = hosted.sandbox
@@ -1212,9 +1235,20 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 		return nil, err
 	}
 	checkpointDir := req.GetActorDirs().GetRestoreDir()
-	restoreArgs, err := fsRestoreArgs(checkpointDir, fidelity)
+	runtimeGolden, err := readRuntimeGolden(checkpointDir)
 	if err != nil {
 		return nil, err
+	}
+	restoreAppMemory, err := restoreApplicationMemory(fidelity, runtimeGolden)
+	if err != nil {
+		return nil, err
+	}
+	var restoreArgs []string
+	if !runtimeGolden {
+		restoreArgs, err = fsRestoreArgs(checkpointDir, fidelity)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// Attribute the sandbox's runsc CLI output to the actor.
@@ -1274,18 +1308,17 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 		if err != nil {
 			return nil, fmt.Errorf("while creating %q application container: %w", ac.GetName(), err)
 		}
-		switch fidelity {
-		case ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES, ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS:
-			err = rcmd.cmdStart(ctx, pw, ac.GetName())
-			timing.appRestore += lap(&tLast)
-			if err != nil {
-				return nil, fmt.Errorf("while starting %q application container: %w", ac.GetName(), err)
-			}
-		case ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY:
+		if restoreAppMemory {
 			err = rcmd.cmdRestore(ctx, pw, ac.GetName(), checkpointDir)
 			timing.appRestore += lap(&tLast)
 			if err != nil {
 				return nil, fmt.Errorf("while restoring %q application container: %w", ac.GetName(), err)
+			}
+		} else {
+			err = rcmd.cmdStart(ctx, pw, ac.GetName())
+			timing.appRestore += lap(&tLast)
+			if err != nil {
+				return nil, fmt.Errorf("while starting %q application container: %w", ac.GetName(), err)
 			}
 		}
 	}

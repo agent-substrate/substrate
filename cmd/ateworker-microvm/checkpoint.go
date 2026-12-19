@@ -149,6 +149,9 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	// The actor's CH was booted by RunWorkload or relaunched by RestoreWorkload;
 	// either way ateworker owns it and tracks its api-socket.
 	ra := s.runningVM(actorUID)
+	if ra != nil && ra.phase == guestBooted && scope != ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY {
+		return nil, apierror.FailedPrecondition("runtime golden requires MEMORY fidelity")
+	}
 	chSocket := kata.CLHSocketPath(actorUID)
 	if ra != nil && ra.apiSocket != "" {
 		chSocket = ra.apiSocket
@@ -185,6 +188,11 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	}
 	if err := os.MkdirAll(checkpointDir, 0o700); err != nil {
 		return nil, fmt.Errorf("while creating checkpoint dir %q: %w", checkpointDir, err)
+	}
+	if ra != nil && ra.phase == guestBooted {
+		if err := writeRuntimeGolden(checkpointDir); err != nil {
+			return nil, fmt.Errorf("while writing runtime golden marker: %w", err)
+		}
 	}
 
 	// Capture the snapshot's pieces CONCURRENTLY: the CH snapshot, the

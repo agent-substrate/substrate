@@ -235,6 +235,10 @@ func (s *AteWorkerService) restoreMemoryFidelity(ctx context.Context, p actorBoo
 	if kernel == "" || image == "" {
 		return fmt.Errorf("ateworker-microvm requires %q and %q asset paths", assetKernel, assetImage)
 	}
+	runtimeGolden, err := readRuntimeGolden(restoreDir)
+	if err != nil {
+		return err
+	}
 
 	rr := s.resolveRuntime(p.assetPaths)
 	egress, err := s.tunnel.PrepareEgress(ctx, p.attribution(), p.egressGateway)
@@ -460,10 +464,17 @@ func (s *AteWorkerService) restoreMemoryFidelity(ctx context.Context, p actorBoo
 
 	// Re-attach stdout/stderr forwarding and the exit watch after CRNG reseed
 	// (the last retryable step) and before the wakeup probe so pre-probe logs
-	// are captured.
+	// are captured. For a runtime-only golden snapshot, start the application
+	// containers fresh now against this actor's mounted volumes.
 	attribution := p.actorAttribution()
-	for _, c := range ctrs {
-		s.watchContainer(guestAC, attribution, c.id, c.name)
+	if runtimeGolden {
+		if err := s.startActorContainers(ctx, guestAC, attribution, kata.VsockSocketPath(actorUID), ctrs); err != nil {
+			return err
+		}
+	} else {
+		for _, c := range ctrs {
+			s.watchContainer(guestAC, attribution, c.id, c.name)
+		}
 	}
 
 	// Block until every wakeup-probe-enabled container reports 200.

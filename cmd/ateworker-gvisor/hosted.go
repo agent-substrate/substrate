@@ -226,6 +226,13 @@ func (s *AteWorkerService) setSession(actorUID string, session *workloadSession)
 	}
 }
 
+func (s *AteWorkerService) isRuntimeGolden(actorUID string) bool {
+	s.actorsMu.RLock()
+	defer s.actorsMu.RUnlock()
+	hosted, ok := s.actors[actorUID]
+	return ok && hosted.session != nil && hosted.session.runtimeGolden
+}
+
 // sandboxDialer looks up the actor on each dial.
 func (s *AteWorkerService) sandboxDialer(actorUID string) ingress.DialFunc {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
