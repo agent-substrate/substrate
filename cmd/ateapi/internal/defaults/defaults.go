@@ -129,7 +129,14 @@ func applyEgressRuleDefaults(rules []*ateapi.EgressRule) {
 	}
 }
 
-func applyExternalVolumeDefaults(*ateapi.ExternalVolume) {}
+func applyExternalVolumeDefaults(v *ateapi.ExternalVolume) {
+	if v == nil || v.Template == nil {
+		return
+	}
+	if v.AccessMode == ateapi.ExternalVolumeAccessMode_EXTERNAL_VOLUME_ACCESS_MODE_UNSPECIFIED {
+		v.AccessMode = ateapi.ExternalVolumeAccessMode_EXTERNAL_VOLUME_ACCESS_MODE_READ_WRITE_ONCE
+	}
+}
 
 func applyExternalVolumeClassDefaults(*ateapi.ExternalVolumeClass) {}
 

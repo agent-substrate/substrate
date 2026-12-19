@@ -54,7 +54,18 @@ import (
 // runningActor holds the live state for one actor's micro-VM. ateworker owns the
 // cloud-hypervisor process directly (booted by RunWorkload or relaunched by
 // RestoreWorkload), so it tracks that process and its api-socket for teardown.
+type guestPhase uint8
+
+const (
+	applicationRunning guestPhase = iota
+	guestBooted
+)
+
 type runningActor struct {
+	// phase distinguishes a runtime-only golden VM (guestBooted, before
+	// application containers start) from a normal running actor.
+	phase guestPhase
+
 	// activationUID identifies this run or restore. Immutable once published.
 	activationUID string
 
@@ -276,6 +287,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		assetPaths:       req.GetRuntimeAssetPaths(),
 		egressGateway:    req.GetEgressGateway(),
 		size:             sizing.FromLimits(req.GetResources().GetLimits()),
+		runtimeGolden:    req.GetSpec().GetRuntimeGolden(),
 	}
 
 	attribution := p.actorAttribution()
@@ -331,6 +343,9 @@ type actorBootParams struct {
 	// from it instead of starting from a pristine dir. A ROOTFS restore sets it
 	// to the restore dir.
 	rootfsUpperSnapshotDir string
+	// runtimeGolden stops coldBootActor after kata-agent answers, before
+	// creating the sandbox or starting application containers.
+	runtimeGolden bool
 }
 
 func (p actorBootParams) attribution() resources.ActorAttribution {
@@ -548,7 +563,7 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 	// host-side overlay upper through the shared mount). The console log is also read
 	// on a failed agent dial below, so keep it here.
 	consoleLog := kata.ConsoleLogPath(actorUID)
-	vmCfg := buildVMConfig(actorUID, kernel, image, kparams, consoleLog, memMiB, vcpus, s.guestDebug)
+	vmCfg := buildVMConfig(actorUID, kernel, image, kparams+runtimeBootMarker(), consoleLog, memMiB, vcpus, s.guestDebug)
 	if err := client.CreateVM(ctx, vmCfg); err != nil {
 		return fmt.Errorf("while creating VM: %w", err)
 	}
@@ -603,6 +618,23 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 			_ = ac.Close()
 		}
 	}()
+
+	if p.runtimeGolden {
+		ra := &runningActor{
+			phase:         guestBooted,
+			activationUID: p.activationUID,
+			chProc:        chProc,
+			vfsdProc:      vfsdProc,
+			apiSocket:     apiSocket,
+			memoryBytes:   p.size.MemoryBytes,
+			baseID:        actorUID,
+			guestAgent:    ac,
+		}
+		ra.memory.Resume(uint64(s.leafMemoryHigh(p.size.MemoryBytes)))
+		s.setRunningVM(actorUID, ra)
+		go s.watchVM(p.attribution(), p.actorDirs, ra)
+		return nil
+	}
 
 	attribution := p.actorAttribution()
 	// Post-boot kata-agent setup: sandbox, guest networking, start each container.

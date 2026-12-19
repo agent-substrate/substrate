@@ -660,6 +660,12 @@ message WorkloadSpec {
   // +k8s:listType=map
   // +k8s:listMapKey=name
   repeated Volume volumes = 2;
+
+  // runtime_golden instructs the worker to stop before starting application
+  // containers so a golden snapshot captures only the booted runtime.
+  //
+  // +k8s:optional
+  bool runtime_golden = 3;
 }
 
 message DurableDirVolumeSource {
@@ -809,13 +815,20 @@ message SystemInfoVolumeSource {
   repeated SystemInfoDataSource data_sources = 1;
 }
 
+// EmptyDirVolumeSource is an empty host directory staged at the same path an
+// external volume would be mounted to. Golden actors use it as a placeholder
+// for shared external volumes they must not attach.
+message EmptyDirVolumeSource {
+}
+
 // Volume names one volume and selects exactly one source for it.
 message Volume {
   // +k8s:required
   // +k8s:format=k8s-short-name
   string name = 1;
 
-  // Exactly one of durable_dir / external / system_info / image must be set.
+  // Exactly one of durable_dir / external / system_info / image / empty_dir
+  // must be set.
   //
   // +k8s:optional
   // +k8s:unionMember
@@ -832,6 +845,10 @@ message Volume {
   // +k8s:optional
   // +k8s:unionMember
   ImageVolumeSource image = 5;
+
+  // +k8s:optional
+  // +k8s:unionMember
+  EmptyDirVolumeSource empty_dir = 6;
 }
 
 message VolumeMount {

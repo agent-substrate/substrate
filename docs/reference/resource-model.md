@@ -61,7 +61,7 @@ Global
 | `ActorTemplate` | Atespace | 0..N | Clients |
 | `Actor` | Atespace | 0..N | Clients |
 | `Tag` | Atespace | 0..N | Clients |
-| `ExternalVolume` | Atespace | 0..N | Substrate |
+| `ExternalVolume` | Atespace | 0..N | Clients and Substrate |
 | `CsiDriver` | Global | 0..N | Clients |
 | `ExternalVolumeClass` | Global | 0..N | Clients |
 | `Worker` | Global | 0..N | Substrate |

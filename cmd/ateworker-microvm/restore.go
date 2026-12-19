@@ -174,6 +174,14 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 		}
 	}
 
+	runtimeGolden, err := readRuntimeGolden(restoreDir)
+	if err != nil {
+		return nil, err
+	}
+	if runtimeGolden && req.GetFidelity() != ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY {
+		return nil, apierror.FailedPrecondition("runtime golden snapshot requires MEMORY fidelity")
+	}
+
 	switch scope := req.GetFidelity(); scope {
 	case ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY:
 		if err := s.restoreMemoryFidelity(ctx, p, scope, restoreDir, req.GetPreserveRestoreDir(), tStart); err != nil {
@@ -234,6 +242,10 @@ func (s *AteWorkerService) restoreMemoryFidelity(ctx context.Context, p actorBoo
 	kernel, image := p.assetPaths[assetKernel], p.assetPaths[assetImage]
 	if kernel == "" || image == "" {
 		return fmt.Errorf("ateworker-microvm requires %q and %q asset paths", assetKernel, assetImage)
+	}
+	runtimeGolden, err := readRuntimeGolden(restoreDir)
+	if err != nil {
+		return err
 	}
 
 	rr := s.resolveRuntime(p.assetPaths)
@@ -460,10 +472,17 @@ func (s *AteWorkerService) restoreMemoryFidelity(ctx context.Context, p actorBoo
 
 	// Re-attach stdout/stderr forwarding and the exit watch after CRNG reseed
 	// (the last retryable step) and before the wakeup probe so pre-probe logs
-	// are captured.
+	// are captured. For a runtime-only golden snapshot, start the application
+	// containers fresh now against this actor's mounted volumes.
 	attribution := p.actorAttribution()
-	for _, c := range ctrs {
-		s.watchContainer(guestAC, attribution, c.id, c.name)
+	if runtimeGolden {
+		if err := s.startActorContainers(ctx, guestAC, attribution, kata.VsockSocketPath(actorUID), ctrs); err != nil {
+			return err
+		}
+	} else {
+		for _, c := range ctrs {
+			s.watchContainer(guestAC, attribution, c.id, c.name)
+		}
 	}
 
 	// Block until every wakeup-probe-enabled container reports 200.

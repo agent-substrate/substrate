@@ -70,7 +70,7 @@ Enables HTTPS upstream client certificates and certificate-bound actor JWTs (`tl
 
 ### `ExternalVolumes`
 
-Integrates Agent Substrate with Container Storage Interface (CSI) drivers to dynamically provision per-actor external volumes whose state persists across suspends and resumes.
+Integrates Agent Substrate with Container Storage Interface (CSI) drivers to provision per-actor and standalone shared external volumes whose state persists across suspends and resumes.
 
 - Enable: `--preview=ExternalVolumes` on the server and client opt-in (`kubectl ate --preview` or `Ate-Preview-Allowed: true`).
 - Version: introduced in v1.0 (off by default).
@@ -99,5 +99,13 @@ Lets each `ActorTemplate` store actor snapshots under its own object-storage URI
 - Enable: `--preview=PerTemplateSnapshotLocation` on the server and client opt-in (`kubectl ate --preview` or `Ate-Preview-Allowed: true`).
 - Version: introduced in v1.0 (off by default).
 - Docs: [Snapshot Storage Layout](api-guide.md#snapshot-storage-layout), [Snapshot storage](../guides/operator-install.md#snapshot-storage)
+
+### `RuntimeGoldenSnapshots`
+
+Enables `GOLDEN_SNAPSHOT_MODE_RUNTIME` on `ActorTemplate`, capturing a golden snapshot of the booted runtime before application containers start.
+
+- Enable: `--preview=RuntimeGoldenSnapshots` on the server and client opt-in (`kubectl ate --preview` or `Ate-Preview-Allowed: true`).
+- Version: introduced in v1.1 (off by default).
+- Docs: [CSI Volumes](../guides/csi-volumes.md)
 
 <!-- END GENERATED: preview-gates -->

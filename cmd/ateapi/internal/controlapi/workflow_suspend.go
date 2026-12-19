@@ -238,7 +238,7 @@ func (w *ActorWorkflow) ensureAteletSuspended(ctx context.Context, actorRef reso
 	if err != nil {
 		return "", nil, err
 	}
-	workloadSpec, err := workloadSpecFromActorTemplate(actorTemplate, volumes, nil)
+	workloadSpec, err := workloadSpecFromActorTemplate(actorTemplate, volumes, nil, isGoldenActor(actor, actorTemplate))
 	if err != nil {
 		return "", nil, err
 	}
@@ -314,7 +314,10 @@ func (w *ActorWorkflow) ensureVolumesDetached(ctx context.Context, actor *ateapi
 	if err != nil {
 		return err
 	}
-	return detachActorVolumes(ctx, w.pluginRegistry, actor, volumes, actorTemplate, op)
+	if err := detachActorVolumes(ctx, w.pluginRegistry, actor, volumes, actorTemplate, op); err != nil {
+		return err
+	}
+	return deactivateSharedExternalVolumes(ctx, w.store, actor)
 }
 
 // ensureSuspendedFinalized releases the actor's worker (only when it is still

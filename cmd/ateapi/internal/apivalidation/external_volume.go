@@ -33,6 +33,22 @@ import (
 // csiVolumeContextMaxBytes bounds a volume context, counting keys and values.
 const csiVolumeContextMaxBytes = 1024
 
+func ValidateCreateExternalVolumeRequest(ctx context.Context, gates *preview.Gates, req *ateapi.CreateExternalVolumeRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
+	errs := Validate_CreateExternalVolumeRequest(ctx, op, nil, req, nil)
+	if ev := req.GetExternalVolume(); ev != nil {
+		if ev.GetAccessMode() == ateapi.ExternalVolumeAccessMode_EXTERNAL_VOLUME_ACCESS_MODE_READ_WRITE_MANY {
+			errs = append(errs, field.Invalid(field.NewPath("external_volume", "access_mode"), ev.GetAccessMode().String(), "READ_WRITE_MANY is not yet supported"))
+		}
+	}
+	return errs
+}
+
+func ValidateDeleteExternalVolumeRequest(ctx context.Context, gates *preview.Gates, req *ateapi.DeleteExternalVolumeRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
+	return Validate_DeleteExternalVolumeRequest(ctx, op, nil, req, nil)
+}
+
 func ValidateGetExternalVolumeRequest(ctx context.Context, gates *preview.Gates, req *ateapi.GetExternalVolumeRequest) field.ErrorList {
 	op := MakeCreateOp(ctx, gates)
 	return Validate_GetExternalVolumeRequest(ctx, op, nil, req, nil)
@@ -114,6 +130,18 @@ func ValidateCSIVolume(ctx context.Context, fldPath *field.Path, csi *ateapi.Csi
 		}
 	}
 	return append(errs, resources.ValidateMountOptions(mountPath, mountOptions)...)
+}
+
+func ValidateCustom_CsiVolumeStatus_VolumeId(ctx context.Context, op operation.Operation, fldPath *field.Path, value, oldValue *string) field.ErrorList {
+	return ValidateCSIVolumeID(ctx, op, fldPath, value, oldValue)
+}
+
+func ValidateCustom_CsiVolumeStatus_VolumeContext(ctx context.Context, op operation.Operation, fldPath *field.Path, value, oldValue map[string]string) field.ErrorList {
+	return ValidateCSIVolumeContext(ctx, op, fldPath, value, oldValue)
+}
+
+func ValidateCustom_CsiVolumeStatus_MountOptions(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ []string) field.ErrorList {
+	return resources.ValidateMountOptions(fldPath, value)
 }
 
 // ValidateCSIVolumeID is the custom validation of CsiVolumeStatus.volume_id. It
