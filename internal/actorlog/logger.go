@@ -127,6 +127,16 @@ const maxLineBytes = 32 << 10
 // structured format. containerName is added as the ate.actor.container.name label.
 // stream is stdout or stderr, or empty when the two share a pipe.
 func (al *ActorLogger) WrapContainerLogs(r io.Reader, a resources.ActorAttribution, containerName, stream string) {
+	al.WrapContainerLogsWithTail(r, a, containerName, stream, nil)
+}
+
+// WrapContainerLogsWithTail forwards r like WrapContainerLogs and records each
+// emitted line or chunk into tail while tail is active. When r reaches EOF it
+// signals tail so callers waiting for final output can drain it.
+func (al *ActorLogger) WrapContainerLogsWithTail(r io.Reader, a resources.ActorAttribution, containerName, stream string, tail *LogTail) {
+	if tail != nil {
+		defer tail.markDone()
+	}
 	rdr := bufio.NewReader(r)
 	var line []byte
 	// split is set once a chunk of the current line has been logged.
@@ -150,6 +160,9 @@ func (al *ActorLogger) WrapContainerLogs(r io.Reader, a resources.ActorAttributi
 					break
 				}
 			}
+			if tail != nil {
+				tail.recordBytes(line[:n])
+			}
 			al.logLine(line[:n], a, containerName, stream, false, true)
 			line = line[:copy(line, line[n:])]
 			split = true
@@ -158,6 +171,9 @@ func (al *ActorLogger) WrapContainerLogs(r io.Reader, a resources.ActorAttributi
 		end := err != nil && !errors.Is(err, bufio.ErrBufferFull)
 		if eol || end {
 			if len(line) > 0 {
+				if tail != nil {
+					tail.recordBytes(line)
+				}
 				al.logLine(line, a, containerName, stream, !split, false)
 			}
 			line, split = line[:0], false
