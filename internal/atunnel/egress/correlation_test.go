@@ -60,8 +60,8 @@ func collectCorrelations(t *testing.T, reader *sdkmetric.ManualReader) map[strin
 // fakeAddress returns the fake IPv4 address table gives name.
 func fakeAddress(t *testing.T, table *fakeip.Map, name string) netip.Addr {
 	t.Helper()
-	addr, ok := table.Address(name)
-	if !ok {
+	addr, _ := table.Address(name)
+	if !addr.IsValid() {
 		t.Fatalf("no fake address left for %q", name)
 	}
 	return addr
@@ -70,8 +70,8 @@ func fakeAddress(t *testing.T, table *fakeip.Map, name string) netip.Addr {
 // fakeAddress6 returns the fake IPv6 address table gives name.
 func fakeAddress6(t *testing.T, table *fakeip.Map, name string) netip.Addr {
 	t.Helper()
-	addr, ok := table.Address6(name)
-	if !ok {
+	addr, _ := table.Address6(name)
+	if !addr.IsValid() {
 		t.Fatalf("no fake IPv6 address left for %q", name)
 	}
 	return addr

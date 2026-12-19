@@ -120,3 +120,44 @@ func TestNewRelayCountsQueries(t *testing.T) {
 		t.Errorf("ate.dns.queries mismatch (-want +got):\n%s", diff)
 	}
 }
+
+func lookupMetrics(t *testing.T) (*metrics, *sdkmetric.ManualReader) {
+	t.Helper()
+	reader := sdkmetric.NewManualReader()
+	m, err := newMetrics(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("ateworker-gvisor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m, reader
+}
+
+func checkLookups(t *testing.T, reader *sdkmetric.ManualReader, want map[string]int64) {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]int64)
+	for _, scope := range rm.ScopeMetrics {
+		for _, m := range scope.Metrics {
+			if m.Name != "ate.dns.correlation.lookups" {
+				continue
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if !ok || !sum.IsMonotonic || m.Unit != "{lookup}" {
+				t.Fatalf("got %T with unit %q, want a monotonic lookup counter", m.Data, m.Unit)
+			}
+			for _, dp := range sum.DataPoints {
+				family, hasFamily := dp.Attributes.Value("ate.dns.address_family")
+				outcome, hasOutcome := dp.Attributes.Value("ate.dns.lookup.outcome")
+				if !hasFamily || !hasOutcome || dp.Attributes.Len() != 2 {
+					t.Fatalf("unexpected lookup labels: %v", dp.Attributes.ToSlice())
+				}
+				got[family.AsString()+"/"+outcome.AsString()] += dp.Value
+			}
+		}
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("correlation lookups (-want +got):\n%s", diff)
+	}
+}

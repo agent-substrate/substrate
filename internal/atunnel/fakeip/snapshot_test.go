@@ -145,7 +145,7 @@ func TestLoadKeepsUsedUpPool(t *testing.T) {
 	)
 	mustAddress(t, saved, "a.example.com")
 	mustAddress(t, saved, "b.example.com")
-	if addr, ok := saved.Address("c.example.com"); ok {
+	if addr, outcome := saved.Address("c.example.com"); outcome != Exhausted {
 		t.Fatalf("Address() = %s, want none left", addr)
 	}
 
@@ -157,7 +157,7 @@ func TestLoadKeepsUsedUpPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if addr, ok := loaded.Address("c.example.com"); ok {
+	if addr, outcome := loaded.Address("c.example.com"); outcome != Exhausted {
 		t.Fatalf("Address() after Load = %s, want none left", addr)
 	}
 	// IPv6 is independent and still allocates.

@@ -173,6 +173,8 @@ const (
 	StatsSourceKey         = attribute.Key("ate.stats.source")
 	DNSDecisionKey         = attribute.Key("ate.dns.decision")
 	DNSCorrelationKey      = attribute.Key("ate.dns.correlation")
+	DNSLookupOutcomeKey    = attribute.Key("ate.dns.lookup.outcome")
+	DNSAddressFamilyKey    = attribute.Key("ate.dns.address_family")
 )
 
 // Worker identity, on the ate.worker.* resource instruments only. It breaks the
@@ -285,6 +287,20 @@ const (
 const (
 	DNSDecisionAllowed = "allowed"
 	DNSDecisionDenied  = "denied"
+)
+
+// Values for DNSLookupOutcomeKey.
+const (
+	DNSLookupExisting  = "existing"
+	DNSLookupAllocated = "allocated"
+	DNSLookupEvicted   = "evicted"
+	DNSLookupExhausted = "exhausted"
+)
+
+// Values for DNSAddressFamilyKey.
+const (
+	DNSAddressFamilyIPv4 = "ipv4"
+	DNSAddressFamilyIPv6 = "ipv6"
 )
 
 // Values for DNSCorrelationKey: whether atunnel found a name for the fake

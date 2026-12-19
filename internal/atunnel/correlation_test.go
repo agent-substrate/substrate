@@ -45,8 +45,8 @@ func TestWorkerWithoutDNSCorrelationCarriesTheMap(t *testing.T) {
 	if sb.served == nil {
 		t.Fatal("BindSandbox with the gate did not allocate a fake address map")
 	}
-	addr, ok := sb.served.Address("db.example.com")
-	if !ok {
+	addr, _ := sb.served.Address("db.example.com")
+	if !addr.IsValid() {
 		t.Fatal("no fake address left")
 	}
 	fromCorrelating := t.TempDir()
@@ -91,8 +91,8 @@ func TestCheckpointAndRestoreLifecycle(t *testing.T) {
 	tunnel := &Tunnel{dnsCorrelation: true}
 
 	sb := tunnel.BindSandbox(testActor)
-	addr, ok := sb.served.Address("db.example.com")
-	if !ok {
+	addr, _ := sb.served.Address("db.example.com")
+	if !addr.IsValid() {
 		t.Fatal("no fake address left")
 	}
 
@@ -123,8 +123,8 @@ func TestCheckpointAndRestoreLifecycle(t *testing.T) {
 func TestStaleCloseDoesNotDropReplacement(t *testing.T) {
 	tunnel := &Tunnel{dnsCorrelation: true}
 	first := tunnel.BindSandbox(testActor)
-	addr, ok := first.served.Address("old.example.com")
-	if !ok {
+	addr, _ := first.served.Address("old.example.com")
+	if !addr.IsValid() {
 		t.Fatal("no fake address left")
 	}
 	dir := t.TempDir()
@@ -166,7 +166,7 @@ func TestCorrelationFailures(t *testing.T) {
 	correlating := &Tunnel{dnsCorrelation: true}
 	sb := correlating.BindSandbox(testActor)
 	defer sb.Close()
-	if _, ok := sb.served.Address("db.example.com"); !ok {
+	if addr, _ := sb.served.Address("db.example.com"); !addr.IsValid() {
 		t.Fatal("no fake address left")
 	}
 	if files := correlating.Checkpoint(ctx, testActor, filepath.Join(t.TempDir(), "missing")); len(files) != 0 {

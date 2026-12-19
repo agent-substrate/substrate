@@ -700,6 +700,40 @@ groups:
                 policy and holds no earlier copy. The relay answers NXDOMAIN.
                 Thus the actor sees the same error as for a name that does not
                 exist.
+      - id: ate.dns.address_family
+        stability: development
+        brief: The address family requested by the DNS query, not the transport used to send it.
+        type:
+          members:
+            - id: ipv4
+              stability: development
+              value: ipv4
+              brief: An A query.
+            - id: ipv6
+              stability: development
+              value: ipv6
+              brief: An AAAA query.
+      - id: ate.dns.lookup.outcome
+        stability: development
+        brief: The result of looking up a fake address for a hostname.
+        type:
+          members:
+            - id: existing
+              stability: development
+              value: existing
+              brief: The map already held an address for this name and family.
+            - id: allocated
+              stability: development
+              value: allocated
+              brief: The map assigned a new address without evicting a name.
+            - id: evicted
+              stability: development
+              value: evicted
+              brief: The map evicted another name to make room for this one.
+            - id: exhausted
+              stability: development
+              value: exhausted
+              brief: The pool had no unused addresses left. The relay returned the upstream answer.
       - id: ate.dns.correlation
         stability: development
         brief: Whether atunnel found a name for the fake address that the actor connected to.
@@ -2016,6 +2050,29 @@ groups:
         cuj: Actors cannot resolve external names. Does an egress policy deny them?
     attributes:
       - ref: ate.dns.decision
+        requirement_level: required
+
+  - id: metric.ate.dns.correlation.lookups
+    type: metric
+    metric_name: ate.dns.correlation.lookups
+    instrument: counter
+    unit: "{lookup}"
+    stability: development
+    brief: Number of fake address lookups by address family and outcome.
+    note: >
+      The relay counts one lookup per upstream answer eligible for DNS correlation.
+      An eviction still returns a fake address. Exhaustion counts each fallback to
+      a real answer, not the number of actors or pools that ran out.
+    annotations:
+      substrate:
+        emitted_by: [ateworker-gvisor, ateworker-microvm]
+        golden_signals: [traffic, errors]
+        code_anchor: internal/atunnel/dns/metrics.go
+        cuj: Did the actor lose DNS correlation because the map evicted a name or the address pool ran out?
+    attributes:
+      - ref: ate.dns.address_family
+        requirement_level: required
+      - ref: ate.dns.lookup.outcome
         requirement_level: required
 
   - id: metric.ate.dns.correlation.connections

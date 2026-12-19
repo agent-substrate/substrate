@@ -37,13 +37,21 @@ not reach the gateway by name.
 
   | Level | Message | Meaning |
   |---|---|---|
-  | WARN | `The actor has used up its fake DNS addresses; ...` | New names now get their real addresses. |
-    | ERROR | `Could not save the actor's fake addresses` | The snapshot has no table. The next activation starts a new one. |
+  | WARN | `The actor has used up its fake DNS addresses; ...` | Lookups that need a new address in this family now get the real answer. |
+  | ERROR | `Could not save the actor's fake addresses` | The snapshot has no table. The next activation starts a new one. |
   | WARN | `atunnel failed to open egress tunnel` | The CONNECT failed. `destination` shows what was sent. |
   | INFO | `atunnel has no name for a fake address the actor connected to; ...` | The actor kept an address whose name the table no longer has. `destination` shows the address. |
 
 * **Which names the policy refused.** `ate.dns.queries` counts lookups by
   `ate.dns.decision`, `allowed` or `denied`.
+* **How the relay assigned fake addresses.** `ate.dns.correlation.lookups`
+  counts each eligible DNS answer by `ate.dns.address_family` (`ipv4` for `A`,
+  `ipv6` for `AAAA`) and `ate.dns.lookup.outcome`:
+  * `existing`: the name already had an address in this family.
+  * `allocated`: the relay assigned a new address without evicting a name.
+  * `evicted`: the relay assigned a new address and dropped another name.
+  * `exhausted`: the relay returned the real answer because the pool ran out.
+    A connection to that real address won't count as a `miss`.
 * **Which connections lost their name.** `ate.dns.correlation.connections`
   counts connections to fake addresses by `ate.dns.correlation`, `hit` or
   `miss`.
@@ -54,7 +62,7 @@ not reach the gateway by name.
 |---|---|---|
 | A name resolves to its real address | No `tcp` rule in the actor's egress policy matches the name. | Check the actor's policy (`kubectl ate get egress-policy <actor> -a <atespace> -o yaml`); only names matched by a `tcp` rule get fake addresses. |
 | | The gate is off on this worker. | The worker pod's `--preview` flag does not list `EgressTCPHostnameRules`. |
-| | The actor used up its addresses. | The "used up" warning. |
+| | The actor used up its addresses. | Check `ate.dns.correlation.lookups` for `exhausted` and the worker's "used up" warning for the actor. |
 | | The name resolves to a loopback, link-local, or unspecified address. | This is by design: those connections never leave the sandbox. |
 | | The address came from an `HTTPS` record hint, DoH/DoT, or `/etc/hosts`. | The relay rewrites only `A` and `AAAA` answers it sees. |
 | A restore fails with `loading the actor's fake addresses: ...` | The table in the snapshot is corrupt, has an unknown format version, or a bug in `Save` wrote it. | The restore error. Turning the gate off doesn't help, because every worker loads the table. The fix is to recreate the actor, which loses its memory and rootfs, or to repair the snapshot in object storage by hand. |
@@ -101,10 +109,9 @@ then goes out as `CONNECT that-name:port`.
 
 ## Running out of addresses
 
-Each actor can be given 131,070 fake IPv4 addresses in its life (the IPv6
-`2001:2::/48` pool does not run out in practice), which lasts until the actor
-is deleted. The count carries across every suspend and resume. Only names
-matched by a `tcp` rule take slots, and a name that was evicted takes a new
-slot on its next lookup. After the IPv4 pool runs out, names the actor has not
-looked up before get their real IPv4 addresses. Deleting and recreating the
-actor starts a new map.
+Each actor has 131,070 fake IPv4 addresses across suspends and resumes.
+Both `allocated` and `evicted` consume an address. Looking up an evicted name
+again consumes another one. Once the pool runs out, existing mappings still
+work, but every `A` lookup that needs a new address gets the real answer and
+counts as `exhausted`. The IPv6 pool is independent. Deleting and recreating
+the actor starts a new map.

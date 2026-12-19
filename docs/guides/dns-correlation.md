@@ -110,8 +110,9 @@ For symptoms and how to tell them apart, see
   decides those on the request.
 * An actor can be given 131,070 fake IPv4 addresses in its life (the IPv6
   `2001:2::/48` pool does not run out in practice). After the IPv4 pool runs
-  out, names it has not looked up before resolve to their real IPv4 addresses,
-  and the worker logs a warning.
+  out, any lookup that needs a new IPv4 address gets the real answer, even
+  for an evicted name. The worker logs a warning and counts each fallback as
+  `exhausted` on `ate.dns.correlation.lookups`.
 * For names matched by a `tcp` rule (on any port), clients that refuse
   non-public addresses (such as SSRF guards), validate DNSSEC themselves, or
   rely on `CNAME` chains (such as Kerberos canonicalization) will reject or

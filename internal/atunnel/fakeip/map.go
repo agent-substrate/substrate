@@ -87,19 +87,29 @@ func (f addressFamily) String() string {
 	return "IPv4"
 }
 
+// LookupOutcome describes a lookup for one hostname and address family.
+type LookupOutcome uint8
+
+const (
+	Existing  LookupOutcome = iota // The name already had an address in this family.
+	Allocated                      // A new address fit without evicting a name.
+	Evicted                        // Allocating the address displaced another name.
+	Exhausted                      // This family has no unused addresses left.
+)
+
 // Address returns the fake IPv4 address of name, allocating one if it has none.
-// It reports false once the IPv4 pool is exhausted.
-func (m *Map) Address(name string) (netip.Addr, bool) {
+// It returns a zero address on Exhausted.
+func (m *Map) Address(name string) (netip.Addr, LookupOutcome) {
 	return m.addressFor(name, familyIPv4)
 }
 
 // Address6 returns the fake IPv6 address of name, allocating one if it has
-// none. It reports false once the IPv6 pool is exhausted.
-func (m *Map) Address6(name string) (netip.Addr, bool) {
+// none. It returns a zero address on Exhausted.
+func (m *Map) Address6(name string) (netip.Addr, LookupOutcome) {
 	return m.addressFor(name, familyIPv6)
 }
 
-func (m *Map) addressFor(name string, family addressFamily) (netip.Addr, bool) {
+func (m *Map) addressFor(name string, family addressFamily) (netip.Addr, LookupOutcome) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -116,11 +126,11 @@ func (m *Map) addressFor(name string, family addressFamily) (netip.Addr, bool) {
 		}
 		if existing.IsValid() {
 			m.recent.MoveToFront(element)
-			return existing, true
+			return existing, Existing
 		}
 		addr, ok := m.allocate(p, family)
 		if !ok {
-			return netip.Addr{}, false
+			return netip.Addr{}, Exhausted
 		}
 		if family == familyIPv6 {
 			e.addr6 = addr
@@ -129,14 +139,16 @@ func (m *Map) addressFor(name string, family addressFamily) (netip.Addr, bool) {
 		}
 		m.byAddr[addr] = element
 		m.recent.MoveToFront(element)
-		return addr, true
+		return addr, Allocated
 	}
 
 	addr, ok := m.allocate(p, family)
 	if !ok {
-		return netip.Addr{}, false
+		return netip.Addr{}, Exhausted
 	}
+	outcome := Allocated
 	if m.recent.Len() >= m.capacity {
+		outcome = Evicted
 		oldest := m.recent.Remove(m.recent.Back()).(*entry)
 		delete(m.byName, oldest.name)
 		if oldest.addr4.IsValid() {
@@ -153,7 +165,7 @@ func (m *Map) addressFor(name string, family addressFamily) (netip.Addr, bool) {
 		e.addr4 = addr
 	}
 	m.add(e)
-	return addr, true
+	return addr, outcome
 }
 
 func (m *Map) allocate(p *pool, family addressFamily) (netip.Addr, bool) {

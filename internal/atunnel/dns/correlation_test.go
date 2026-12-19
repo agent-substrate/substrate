@@ -315,8 +315,10 @@ func TestUpstreamAnswerKeepsRealAddressWithoutFakeIPs(t *testing.T) {
 		{name: "non-tcp hostname", useFake: func(string) bool { return false }, fakeIPs: fakeip.New(slog.Default())},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newDNSHandler(nil, newLimiter(), nil, tc.useFake, nil, tc.fakeIPs)
+			metrics, reader := lookupMetrics(t)
+			h := newDNSHandler(nil, newLimiter(), nil, tc.useFake, metrics, tc.fakeIPs)
 			act := h.onTCPResponse(bytes.Clone(raw))
+			checkLookups(t, reader, map[string]int64{})
 			if act.kind != actionDeliver || !bytes.Equal(act.payload, raw) {
 				t.Fatalf("action = %v with a changed payload, want the upstream response delivered as it is", act.kind)
 			}
@@ -336,35 +338,43 @@ func TestUpstreamAnswerWithoutFakeAddressIsKept(t *testing.T) {
 
 	usedUp := fakeip.New(slog.Default())
 	for i := 0; ; i++ {
-		if _, ok := usedUp.Address(fmt.Sprintf("host-%d.example.com", i)); !ok {
+		if _, outcome := usedUp.Address(fmt.Sprintf("host-%d.example.com", i)); outcome == fakeip.Exhausted {
 			break
 		}
 	}
 
 	tests := []struct {
-		name    string
-		fakeIPs *fakeip.Map
-		raw     []byte
+		name        string
+		fakeIPs     *fakeip.Map
+		raw         []byte
+		wantLookups map[string]int64
 	}{
-		{name: "answers that do not parse", fakeIPs: fakeip.New(slog.Default()), raw: brokenAnswers},
+		{name: "answers that do not parse", fakeIPs: fakeip.New(slog.Default()), raw: brokenAnswers, wantLookups: map[string]int64{}},
 		{
-			name:    "name that is not a hostname",
-			fakeIPs: fakeip.New(slog.Default()),
-			raw:     upstreamResponse(t, dnsmessage.Header{ID: 0x4242}, notHostname, aRecord("_db._tcp.example.com.", realAddress)),
+			name:        "name that is not a hostname",
+			fakeIPs:     fakeip.New(slog.Default()),
+			raw:         upstreamResponse(t, dnsmessage.Header{ID: 0x4242}, notHostname, aRecord("_db._tcp.example.com.", realAddress)),
+			wantLookups: map[string]int64{},
 		},
 		{
-			name:    "no fake address left",
-			fakeIPs: usedUp,
-			raw:     upstreamResponse(t, dnsmessage.Header{ID: 0x4242}, q, aRecord("db.example.com.", realAddress)),
+			name:        "no fake address left",
+			fakeIPs:     usedUp,
+			wantLookups: map[string]int64{"ipv4/exhausted": 2},
+			raw:         upstreamResponse(t, dnsmessage.Header{ID: 0x4242}, q, aRecord("db.example.com.", realAddress)),
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newDNSHandler(nil, newLimiter(), nil, fakeAll, nil, tc.fakeIPs)
-			act := h.onTCPResponse(bytes.Clone(tc.raw))
-			if act.kind != actionDeliver || !bytes.Equal(act.payload, tc.raw) {
-				t.Fatalf("action = %v with a changed payload, want the upstream response delivered as it is", act.kind)
+			metrics, reader := lookupMetrics(t)
+			h := newDNSHandler(nil, newLimiter(), nil, fakeAll, metrics, tc.fakeIPs)
+			// The warning fires once per pool, but every fallback must count.
+			for range 2 {
+				act := h.onTCPResponse(bytes.Clone(tc.raw))
+				if act.kind != actionDeliver || !bytes.Equal(act.payload, tc.raw) {
+					t.Fatalf("action = %v with a changed payload, want the upstream response delivered as it is", act.kind)
+				}
 			}
+			checkLookups(t, reader, tc.wantLookups)
 		})
 	}
 }
@@ -396,7 +406,8 @@ func TestUDPResponseGetsFakeAddress(t *testing.T) {
 	lim := newLimiter()
 	pending := newPendingRequests(lim, newFakeUDPConnPool())
 	fakeIPs := fakeip.New(slog.Default())
-	h := newDNSHandler(pending, lim, nil, fakeAll, nil, fakeIPs)
+	metrics, reader := lookupMetrics(t)
+	h := newDNSHandler(pending, lim, nil, fakeAll, metrics, fakeIPs)
 	upstream := "10.96.0.10:53"
 	clientAddr := &net.UDPAddr{IP: net.IPv4(169, 254, 17, 2), Port: 40000}
 
@@ -412,6 +423,7 @@ func TestUDPResponseGetsFakeAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	act = h.onUDPResponse(response, from, act.conn)
+	checkLookups(t, reader, map[string]int64{"ipv4/allocated": 1})
 	if act.kind != actionDeliver {
 		t.Fatalf("response action = %v, want %v", act.kind, actionDeliver)
 	}
@@ -691,4 +703,40 @@ func TestRelayOptionCPolicyChanges(t *testing.T) {
 			checkAnswerForQuestion(t, tc.ask(t, udpAddr, tcpAddr, q5), 5, q, dnsmessage.RCodeNameError)
 		})
 	}
+}
+
+func TestCorrelationLookupOutcomes(t *testing.T) {
+	metrics, reader := lookupMetrics(t)
+	names := fakeip.New(slog.Default())
+	h := newDNSHandler(nil, newLimiter(), nil, fakeAll, metrics, names)
+	lookup := func(name string, typ dnsmessage.Type) {
+		t.Helper()
+		answer := aRecord(name, realAddress)
+		if typ == dnsmessage.TypeAAAA {
+			answer = aaaaRecord(name, realAddress6)
+		}
+		q := question(name, typ)
+		act := h.onTCPResponse(upstreamResponse(t, dnsmessage.Header{ID: 1}, q, answer))
+		fakeAnswer(t, act.payload, 1, q)
+	}
+	// The second family needs an address but shares the first family's slot.
+	for range 2 {
+		lookup("db.example.com.", dnsmessage.TypeA)
+		lookup("db.example.com.", dnsmessage.TypeAAAA)
+	}
+	// Fill the other slots without going through the relay.
+	for i := range 4096 - 1 {
+		names.Address(fmt.Sprintf("host-%d.example.com", i))
+	}
+	lookup("new.example.com.", dnsmessage.TypeAAAA)
+	lookup("new.example.com.", dnsmessage.TypeA)
+	lookup("another.example.com.", dnsmessage.TypeA)
+
+	// Exercise both exhaustion labels without draining the IPv6 /48.
+	metrics.recordLookup(dnsmessage.TypeA, fakeip.Exhausted)
+	metrics.recordLookup(dnsmessage.TypeAAAA, fakeip.Exhausted)
+	checkLookups(t, reader, map[string]int64{
+		"ipv4/allocated": 2, "ipv4/existing": 1, "ipv4/evicted": 1, "ipv4/exhausted": 1,
+		"ipv6/allocated": 1, "ipv6/existing": 1, "ipv6/evicted": 1, "ipv6/exhausted": 1,
+	})
 }

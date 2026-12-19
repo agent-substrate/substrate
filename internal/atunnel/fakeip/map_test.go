@@ -39,8 +39,8 @@ func mustPoolAt(t *testing.T, prefix netip.Prefix, start, next netip.Addr, exhau
 // IPv4 pool has none left.
 func mustAddress(t *testing.T, m *Map, name string) netip.Addr {
 	t.Helper()
-	addr, ok := m.Address(name)
-	if !ok {
+	addr, outcome := m.Address(name)
+	if outcome == Exhausted {
 		t.Fatalf("Address(%q) found no address left", name)
 	}
 	return addr
@@ -50,8 +50,8 @@ func mustAddress(t *testing.T, m *Map, name string) netip.Addr {
 // IPv6 pool has none left.
 func mustAddress6(t *testing.T, m *Map, name string) netip.Addr {
 	t.Helper()
-	addr, ok := m.Address6(name)
-	if !ok {
+	addr, outcome := m.Address6(name)
+	if outcome == Exhausted {
 		t.Fatalf("Address6(%q) found no address left", name)
 	}
 	return addr
@@ -218,13 +218,13 @@ func TestAddressIsGivenOutOnce(t *testing.T) {
 	}
 
 	// Every usable IPv4 address has been given out, so a new name gets none.
-	if addr, ok := m.Address("one-more.example.com"); ok {
+	if addr, outcome := m.Address("one-more.example.com"); outcome != Exhausted {
 		t.Fatalf("Address() = %s, want none left", addr)
 	}
 	// The names the map still holds keep theirs, and IPv6 still allocates.
 	last := fmt.Sprintf("host-%d.example.com", usableIPv4-1)
-	addr, ok := m.Address(last)
-	if !ok {
+	addr, outcome := m.Address(last)
+	if outcome == Exhausted {
 		t.Fatalf("Address(%q) found none, want the address it already had", last)
 	}
 	if name, ok := m.Name(addr); !ok || name != last {
@@ -245,7 +245,7 @@ func TestIPv4ExhaustionDoesNotAffectIPv6OrEvict(t *testing.T) {
 	b6 := mustAddress6(t, m, "b.example.com")
 
 	// A failed IPv4 lookup for a brand-new name must not evict a.example.com or insert c.
-	if addr, ok := m.Address("c.example.com"); ok {
+	if addr, outcome := m.Address("c.example.com"); outcome != Exhausted {
 		t.Fatalf("Address(c) = %s, want exhausted", addr)
 	}
 	if got, ok := m.Name(a4); !ok || got != "a.example.com" {
@@ -258,7 +258,7 @@ func TestIPv4ExhaustionDoesNotAffectIPv6OrEvict(t *testing.T) {
 	// IPv6 still allocates for c (evicting the oldest entry, b, since Name(a4) touched a),
 	// and a failed IPv4 lookup on c keeps c's IPv6 address intact.
 	c6 := mustAddress6(t, m, "c.example.com")
-	if addr, ok := m.Address("c.example.com"); ok {
+	if addr, outcome := m.Address("c.example.com"); outcome != Exhausted {
 		t.Fatalf("Address(c) = %s, want exhausted", addr)
 	}
 	if got, ok := m.Name(c6); !ok || got != "c.example.com" {
@@ -287,7 +287,7 @@ func TestRunningOutWarnsOnce(t *testing.T) {
 	}
 
 	for i := range 3 {
-		if addr, ok := m.Address(fmt.Sprintf("new-%d.example.com", i)); ok {
+		if addr, outcome := m.Address(fmt.Sprintf("new-%d.example.com", i)); outcome != Exhausted {
 			t.Fatalf("Address() = %s, want none left", addr)
 		}
 	}
@@ -298,7 +298,7 @@ func TestRunningOutWarnsOnce(t *testing.T) {
 	mustAddress6(t, m, "a.example.com")
 	mustAddress6(t, m, "b.example.com")
 	for i := range 3 {
-		if addr, ok := m.Address6(fmt.Sprintf("new6-%d.example.com", i)); ok {
+		if addr, outcome := m.Address6(fmt.Sprintf("new6-%d.example.com", i)); outcome != Exhausted {
 			t.Fatalf("Address6() = %s, want none left", addr)
 		}
 	}
@@ -400,8 +400,8 @@ func TestMapConcurrentUse(t *testing.T) {
 			defer wg.Done()
 			for i := range 2000 {
 				name := fmt.Sprintf("host-%d.example.com", (worker+i)%32)
-				addr, ok := m.Address(name)
-				if !ok {
+				addr, outcome := m.Address(name)
+				if outcome == Exhausted {
 					t.Errorf("Address(%q) found no address left", name)
 					return
 				}
@@ -409,8 +409,8 @@ func TestMapConcurrentUse(t *testing.T) {
 					t.Errorf("Name(%s) = %q, want %q", addr, got, name)
 					return
 				}
-				addr6, ok := m.Address6(name)
-				if !ok {
+				addr6, outcome := m.Address6(name)
+				if outcome == Exhausted {
 					t.Errorf("Address6(%q) found no address left", name)
 					return
 				}

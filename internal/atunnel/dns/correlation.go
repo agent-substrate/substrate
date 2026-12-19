@@ -21,6 +21,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"go.ate.dev/substrate/internal/atunnel/dns/protocol"
+	"go.ate.dev/substrate/internal/atunnel/fakeip"
 	"go.ate.dev/substrate/internal/egresspolicy"
 )
 
@@ -47,15 +48,16 @@ func (h *dnsHandler) withFakeAddress(raw []byte, hdr dnsmessage.Header, q dnsmes
 		return raw
 	}
 	var (
-		addr netip.Addr
-		ok   bool
+		addr    netip.Addr
+		outcome fakeip.LookupOutcome
 	)
 	if q.Type == dnsmessage.TypeAAAA {
-		addr, ok = h.fakeIPs.Address6(name)
+		addr, outcome = h.fakeIPs.Address6(name)
 	} else {
-		addr, ok = h.fakeIPs.Address(name)
+		addr, outcome = h.fakeIPs.Address(name)
 	}
-	if !ok {
+	h.metrics.recordLookup(q.Type, outcome)
+	if outcome == fakeip.Exhausted {
 		// Connections to the real addresses are tunneled by address instead.
 		return raw
 	}
