@@ -25,7 +25,12 @@ import (
 func TestGetScopeBeforeConnecting(t *testing.T) {
 	previousKubeconfig := kubeconfig
 	kubeconfig = filepath.Join(t.TempDir(), "missing-kubeconfig")
-	t.Cleanup(func() { kubeconfig = previousKubeconfig })
+	previousUsableBy := getExternalVolumeUsableByFlag
+	getExternalVolumeUsableByFlag = ""
+	t.Cleanup(func() {
+		kubeconfig = previousKubeconfig
+		getExternalVolumeUsableByFlag = previousUsableBy
+	})
 
 	for _, resource := range []struct {
 		name     string
