@@ -421,7 +421,11 @@ func TestXdsServer_ActorTunnelClusters(t *testing.T) {
 	}
 	checkCircuitBreakers := func(t *testing.T, c *clusterv3.Cluster, want uint32) {
 		t.Helper()
-		limits := c.GetCircuitBreakers().GetThresholds()[0]
+		thresholds := c.GetCircuitBreakers().GetThresholds()
+		if len(thresholds) != 1 {
+			t.Fatalf("cluster %s has %d circuit breaker thresholds, want 1", c.GetName(), len(thresholds))
+		}
+		limits := thresholds[0]
 		for name, got := range map[string]uint32{
 			"max_connections":      limits.GetMaxConnections().GetValue(),
 			"max_pending_requests": limits.GetMaxPendingRequests().GetValue(),
@@ -474,4 +478,5 @@ func TestXdsServer_ActorTunnelClusters(t *testing.T) {
 		t.Error("actor_connect is not HTTP/2; tunnels to one worker would each need a connection")
 	}
 	checkCircuitBreakers(t, c, actorConnectCircuitBreakerLimit)
+	checkCircuitBreakers(t, x.buildMainInternalCluster(), 1<<20)
 }
