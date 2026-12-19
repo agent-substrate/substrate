@@ -16,13 +16,8 @@ name: pr-workflow
 on:
   pull_request:
   merge_group:
-  push:
-    branches: [main, 'release-[0-9]+.[0-9]+']
-  schedule:
-    # Weekly run on the default branch keeps the micro-VM asset cache warm (GitHub
-    # evicts caches idle for 7 days). The push-to-main run populates the cache that
-    # PRs inherit; this refreshes it so PRs keep hitting it (no asset re-download).
-    - cron: '37 4 * * 1'
+  # Called by ci.yaml for post-merge and scheduled runs.
+  workflow_call:
 # Nothing here writes to the repository: the jobs check the tree out, build it,
 # and run it in a throwaway cluster.
 permissions:

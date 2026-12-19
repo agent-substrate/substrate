@@ -32,9 +32,11 @@ A test is flagged only when **all three** conditions hold in the 7-day window:
 
 ```bash
 SINCE=$(date -u -v-7d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
-gh api --paginate \
-  "repos/agent-substrate/substrate/actions/workflows/pr-workflow.yaml/runs?status=completed&per_page=100&created=>=$SINCE" \
-  --jq '.workflow_runs[] | {id: .id, conclusion: .conclusion, head_sha: .head_sha, created_at: .created_at}'
+for wf in pr-workflow.yaml ci.yaml; do
+  gh api --paginate \
+    "repos/agent-substrate/substrate/actions/workflows/${wf}/runs?status=completed&per_page=100&created=>=$SINCE" \
+    --jq '.workflow_runs[] | {id: .id, conclusion: .conclusion, head_sha: .head_sha, created_at: .created_at}'
+done
 ```
 
 `--paginate` is required: a typical week has several hundred completed runs (600+ as of
@@ -46,7 +48,7 @@ Collect all run IDs. Process both successful and failed runs — both contain te
 
 ## Step 2 — Download and parse logs: two jobs, three lanes per run
 
-For each run, you need logs from **two jobs**:
+For each run, you need logs from **two jobs** (jobs from `ci.yaml` carry a `ci / ` prefix on their names):
 
 | Job name | Coverage |
 |---|---|
