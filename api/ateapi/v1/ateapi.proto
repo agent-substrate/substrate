@@ -2293,7 +2293,8 @@ enum ActorMetadataField {
   // of the actor. It changes on every run and restore, so the actor must
   // re-read it at time of use. Requires the ActorActivationUIDMetadata preview
   // gate.
-  ACTOR_METADATA_FIELD_ACTIVATION_UID = 4;
+  ACTOR_METADATA_FIELD_ACTIVATION_UID = 4
+      [ (enum_value).preview_gate.name = "ActorActivationUIDMetadata" ];
   // Keep this in sync with ActorMetadataItem.field's maximum.
 }
 
@@ -4339,6 +4340,10 @@ message FieldAnnotation {
   // The preview feature the field is part of. Unset if the field is
   // generally available.
   FieldPreviewGate preview_gate = 1;
+
+  // TODO: add an option to accept preview-gated enum values while their gates
+  // are disabled, when a field the server writes needs one that its own
+  // preview_gate doesn't cover.
 }
 
 // FieldPreviewGate names the preview feature a field is part of.
@@ -4348,6 +4353,19 @@ message FieldPreviewGate {
 
   // allow_when_disabled allows setting the field while the gate is disabled.
   bool allow_when_disabled = 2;
+}
+
+// EnumValueAnnotation describes a value of an API enum.
+message EnumValueAnnotation {
+  // The preview feature the value is part of. Unset if the value is generally
+  // available.
+  EnumValuePreviewGate preview_gate = 1;
+}
+
+// EnumValuePreviewGate names the preview feature an enum value is part of.
+message EnumValuePreviewGate {
+  // The gate name.
+  string name = 1;
 }
 
 extend google.protobuf.MessageOptions {
@@ -4360,4 +4378,8 @@ extend google.protobuf.MethodOptions {
 
 extend google.protobuf.FieldOptions {
   FieldAnnotation field = 50000;
+}
+
+extend google.protobuf.EnumValueOptions {
+  EnumValueAnnotation enum_value = 50000;
 }

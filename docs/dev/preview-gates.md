@@ -82,6 +82,28 @@ Mark these fields with `allow_when_disabled` and no `ifDisabled` tag:
   } ];
 ```
 
+## Gating enum values
+
+Name the gate in the value's annotation:
+
+```proto
+  MY_ENUM_NEW_VALUE = 4 [ (enum_value).preview_gate.name = "MyFeature" ];
+```
+
+Like `(field).preview_gate`, the annotation marks the value for readers and
+tools but enforces nothing. Add `+k8s:customValidation` (see
+[Custom validation](../api-validation.md#custom-validation)) to each user-set
+field that uses the enum, and reject the value when the gate is off for the
+request. Use `validate.IfOption`, or check both `enabled` and `defined` from
+`op.HasOption(string(preview.GateMyFeature))`.
+
+Do not reject the value on fields the server writes, such as `status`.
+
+`apitool validate` checks that the gate exists, that zero (`*_UNSPECIFIED`)
+values are not gated, and that every field using an enum with preview-gated
+values has `+k8s:customValidation` or a field `preview_gate` covering its
+gate (when all gated values of the enum share one gate).
+
 ## Gating RPC methods
 
 Name the gate in the method's annotation:
@@ -216,8 +238,10 @@ When the feature goes GA, or is removed, keep the gate name in
 `realGates` for a while so existing `--preview` values still parse, set
 `GraduatedIn` to the graduating minor release (`vX.Y`) when going GA, and make
 the feature always on (GA) or always off (removed). Then delete the
-`preview_gate` options, `ifDisabled` tags, `IsEnabled`/`IsEnabledFor` checks,
-and `RequirePreview` calls, and run `hack/update/codegen.sh` to update
+`preview_gate` options, `ifDisabled` tags, any `+k8s:customValidation` tags
+and functions added only for the gate,
+`IsEnabled`/`IsEnabledFor`/`HasOption`/`validate.IfOption` checks, and
+`RequirePreview` calls, and run `hack/update/codegen.sh` to update
 [`docs/reference/preview-gates.md`](../reference/preview-gates.md).
 
 <!-- TODO: how do we gate a new feature in the CLI? -->

@@ -26,10 +26,12 @@ import (
 
 var PreviewGates = Rule{
 	Name:        "preview-gates",
-	Description: "Every preview_gate names a gate in internal/preview, and a field has preview_gate set to <Gate> without allow_when_disabled exactly when it has +k8s:ifDisabled(<Gate>)=+k8s:forbidden.",
+	Description: "Every preview_gate on a method, field, or enum value names a gate in internal/preview, zero enum values are not gated, a field has preview_gate set to <Gate> without allow_when_disabled exactly when it has +k8s:ifDisabled(<Gate>)=+k8s:forbidden, and fields using an enum with preview-gated values have +k8s:customValidation or a covering field preview_gate.",
 	Check: allOf(
 		forEachMethod(checkMethodPreviewGate),
 		forEachField(checkFieldPreviewGate),
+		forEachEnum(checkEnumValuePreviewGates),
+		checkEnumFieldPreviewGates,
 	),
 }
 
@@ -38,6 +40,83 @@ func checkMethodPreviewGate(rpc model.Method) []Finding {
 		return nil
 	}
 	return checkGateName(subjectOf(rpc), rpc.PreviewGate)
+}
+
+func checkEnumValuePreviewGates(e model.Enum) []Finding {
+	var findings []Finding
+	for _, v := range e.Values {
+		if v.PreviewGate == nil {
+			continue
+		}
+		subject := e.FullName.Append(v.Name)
+		if v.Number == 0 {
+			findings = append(findings, findingf(subject, "zero value cannot have a preview_gate"))
+		}
+		findings = append(findings, checkGateName(subject, v.PreviewGate.Name)...)
+	}
+	return findings
+}
+
+func checkEnumFieldPreviewGates(api *model.API) ([]Finding, error) {
+	enumGates := map[protoreflect.FullName][]string{}
+	for _, e := range api.Enums {
+		for _, v := range e.Values {
+			if v.PreviewGate == nil {
+				continue
+			}
+			if !slices.Contains(enumGates[e.FullName], v.PreviewGate.Name) {
+				enumGates[e.FullName] = append(enumGates[e.FullName], v.PreviewGate.Name)
+			}
+		}
+	}
+
+	var findings []Finding
+	for _, m := range api.Messages {
+		for _, f := range m.Fields {
+			subject := m.FullName.Append(f.Name)
+			enumName, ok := fieldEnumType(f)
+			gates := enumGates[enumName]
+			if !ok || len(gates) == 0 {
+				continue
+			}
+			if !fieldCoversEnumGates(f, gates) {
+				findings = append(findings, findingf(subject,
+					"uses enum %s, which has preview-gated values, so it needs +k8s:customValidation", enumName))
+			}
+		}
+	}
+	return findings, nil
+}
+
+func fieldEnumType(f model.Field) (protoreflect.FullName, bool) {
+	if f.Kind == protoreflect.EnumKind {
+		return f.TypeFullName, true
+	}
+	if f.MapValueKind == protoreflect.EnumKind {
+		return f.MapValueFullName, true
+	}
+	return "", false
+}
+
+func fieldCoversEnumGates(f model.Field, gates []string) bool {
+	if hasTag(f.Tags, "k8s:customValidation") {
+		return true
+	}
+	for _, gate := range gates {
+		if gate == "" || f.PreviewGate == nil || f.PreviewGate.Name != gate {
+			return false
+		}
+	}
+	return true
+}
+
+func hasTag(tags []codetags.Tag, name string) bool {
+	for _, tag := range tags {
+		if tag.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func checkFieldPreviewGate(m model.Message, f model.Field) []Finding {
