@@ -19,7 +19,7 @@ Releases should always be made from a release branch, named `release-X.Y`. Befor
 ```mermaid
 flowchart TD
     merge["PR merged to release-X.Y"]
-    ci["pr-workflow + upgrade-e2e"]
+    ci["CI + upgrade-e2e"]
     cut["cut-release.sh"]
     images["release.yaml: images"]
     draft["release.yaml: draft + binaries"]
@@ -39,7 +39,7 @@ flowchart TD
    hack/release/cut-release.sh v1.1.0-rc.1 release-1.1             # vet, confirm, and push tag
    ```
 
-   The script checks that the version is `vX.Y.Z` or `vX.Y.Z-rc.N`, matches `release-X.Y`, is not an ancestor of `main`, and follows existing tag ordering without duplicating a tag or release. It refuses to reuse a tagged commit for a new release candidate or a newer patch, while allowing a final `vX.Y.Z` to tag the same commit as its `vX.Y.Z-rc.N`. It also requires completed, passing `pr-workflow` (`run-tests`, `verify`, `e2e-test`) and `upgrade-e2e` (`Plan upgrade lanes` and every `Upgrade e2e (<lane>, <sandbox>)` job that ran) check suites on the branch head. After confirmation, it fetches the branch head, checks it has not moved, creates an annotated tag, and pushes it using your `git` credentials.
+   The script checks that the version is `vX.Y.Z` or `vX.Y.Z-rc.N`, matches `release-X.Y`, is not an ancestor of `main`, and follows existing tag ordering without duplicating a tag or release. It refuses to reuse a tagged commit for a new release candidate or a newer patch, while allowing a final `vX.Y.Z` to tag the same commit as its `vX.Y.Z-rc.N`. It also requires completed, passing `CI` (`ci / run-tests`, `ci / verify`, `ci / e2e-test`, or the unprefixed names from `pr-workflow` on earlier release branches) and `upgrade-e2e` (`Plan upgrade lanes` and every `Upgrade e2e (<lane>, <sandbox>)` job that ran) check suites on the branch head. After confirmation, it fetches the branch head, checks it has not moved, creates an annotated tag, and pushes it using your `git` credentials.
 
    Pushing the tag starts the [`release`](../../.github/workflows/release.yaml) workflow, which does two things in order:
    1. The `images` job runs `ate-setup publish release-images`, which builds every release image for `linux/amd64` and `linux/arm64`, pushes it to `ghcr.io/agent-substrate/substrate/<image>:<tag>`, and then checks that every tag names the image just pushed, for both platforms. The ko images and `envoy-dataplane`, built from its Dockerfile with `docker buildx`, all cross-compile for arm64 without emulation. After the images, the job runs [`publish-charts.sh`](../../.github/scripts/release/publish-charts.sh), which packages `charts/substrate` with the chart version `X.Y.Z-preview` and the appVersion `vX.Y.Z`, and pushes it to `oci://ghcr.io/agent-substrate/substrate/charts`. A chart version that the registry already holds is not pushed again, unless the run sets overwrite.

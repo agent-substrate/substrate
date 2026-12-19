@@ -155,9 +155,9 @@ EOF
 {
   "total_count": 6,
   "check_runs": [
-    {"id": 10, "name": "run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
-    {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
-    {"id": 12, "name": "e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 10, "name": "ci / run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 11, "name": "ci / verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 12, "name": "ci / e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
     {"id": 13, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
     {"id": 14, "name": "Upgrade e2e (previous-minor, gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
     {"id": 15, "name": "Upgrade e2e (previous-minor, microvm)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
@@ -316,7 +316,7 @@ cat >"${FIXTURE_DIR}/check-suites.json" <<'EOF'
   ]
 }
 EOF
-expect_fail "pr-workflow on main does not satisfy release-1.1" "- pr-workflow: missing" --dry-run v1.1.0-rc.1 release-1.1
+expect_fail "CI on main does not satisfy release-1.1" "- CI: missing" --dry-run v1.1.0-rc.1 release-1.1
 expect_fail "queued upgrade-e2e reported" "- upgrade-e2e: queued" --dry-run v1.1.0-rc.1 release-1.1
 
 # Newer in-progress suite blocks even when an older suite passed on the same SHA.
@@ -335,17 +335,17 @@ cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
 {
   "total_count": 7,
   "check_runs": [
-    {"id": 10, "name": "run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
-    {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
-    {"id": 12, "name": "e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
-    {"id": 20, "name": "run-tests", "status": "in_progress", "conclusion": null, "check_suite": {"id": 101}},
+    {"id": 10, "name": "ci / run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 11, "name": "ci / verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 12, "name": "ci / e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 20, "name": "ci / run-tests", "status": "in_progress", "conclusion": null, "check_suite": {"id": 101}},
     {"id": 13, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
     {"id": 14, "name": "Upgrade e2e (previous-minor, gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
     {"id": 15, "name": "Upgrade e2e (previous-minor, microvm)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
   ]
 }
 EOF
-expect_fail "newer in_progress suite blocks despite older passing suite" "- pr-workflow: in_progress" --dry-run v1.1.0-rc.1 release-1.1
+expect_fail "newer in_progress suite blocks despite older passing suite" "- CI: in_progress" --dry-run v1.1.0-rc.1 release-1.1
 
 # Pending suite without jobs yet also blocks.
 reset_fixtures
@@ -390,9 +390,9 @@ cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
 {
   "total_count": 7,
   "check_runs": [
-    {"id": 10, "name": "run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
-    {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
-    {"id": 12, "name": "e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 10, "name": "ci / run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 11, "name": "ci / verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 12, "name": "ci / e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
     {"id": 13, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
     {"id": 14, "name": "Upgrade e2e (previous-minor, gvisor)", "status": "completed", "conclusion": "failure", "check_suite": {"id": 200}},
     {"id": 15, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 300}},
@@ -408,15 +408,32 @@ cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
 {
   "total_count": 5,
   "check_runs": [
-    {"id": 10, "name": "run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
-    {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 10, "name": "ci / run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 11, "name": "ci / verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
     {"id": 13, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
     {"id": 14, "name": "Upgrade e2e (previous-minor, gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
     {"id": 15, "name": "Upgrade e2e (previous-minor, microvm)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
   ]
 }
 EOF
-expect_fail "missing e2e-test check inside suite fails" "- pr-workflow: e2e-test: missing" --dry-run v1.1.0-rc.1 release-1.1
+expect_fail "missing e2e-test check inside suite fails" "- CI: e2e-test: missing" --dry-run v1.1.0-rc.1 release-1.1
+
+# Earlier release branches run pr-workflow directly without the "ci / " prefix.
+reset_fixtures
+cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
+{
+  "total_count": 6,
+  "check_runs": [
+    {"id": 10, "name": "run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 12, "name": "e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 13, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+    {"id": 14, "name": "Upgrade e2e (previous-minor, gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+    {"id": 15, "name": "Upgrade e2e (previous-minor, microvm)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
+  ]
+}
+EOF
+expect_pass "unprefixed pr-workflow checks still satisfy earlier release branches" "Dry run: no tag created or pushed." --dry-run v1.1.0-rc.1 release-1.1
 
 # upgrade-e2e lanes: at least one "Upgrade e2e (" run must exist, each lane
 # passes on its latest run, and a skipped lane fails.
@@ -425,9 +442,9 @@ cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
 {
   "total_count": 4,
   "check_runs": [
-    {"id": 10, "name": "run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
-    {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
-    {"id": 12, "name": "e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 10, "name": "ci / run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 11, "name": "ci / verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 12, "name": "ci / e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
     {"id": 13, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
   ]
 }
@@ -439,9 +456,9 @@ cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
 {
   "total_count": 8,
   "check_runs": [
-    {"id": 10, "name": "run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
-    {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
-    {"id": 12, "name": "e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 10, "name": "ci / run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 11, "name": "ci / verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 12, "name": "ci / e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
     {"id": 13, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
     {"id": 14, "name": "Upgrade e2e (previous-minor, gvisor)", "status": "completed", "conclusion": "failure", "check_suite": {"id": 200}},
     {"id": 15, "name": "Upgrade e2e (previous-minor, microvm)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
@@ -481,7 +498,7 @@ queued_out=""
 queued_rc=0
 queued_out="$(run_cut --dry-run v1.1.0-rc.1 release-1.1 2>&1)" || queued_rc=$?
 if [[ ${queued_rc} -eq 0 ]] \
-  || ! grep -Fq -- "- pr-workflow: missing" <<<"${queued_out}" \
+  || ! grep -Fq -- "- CI: missing" <<<"${queued_out}" \
   || ! grep -Fq -- "- pending GitHub Actions suite(s) on release-1.1: 300 (queued)" <<<"${queued_out}"; then
   fail "queued suite with no check runs should report pending suite (rc=${queued_rc}): ${queued_out}"
 fi
@@ -501,7 +518,7 @@ inprog_out=""
 inprog_rc=0
 inprog_out="$(run_cut --dry-run v1.1.0-rc.1 release-1.1 2>&1)" || inprog_rc=$?
 if [[ ${inprog_rc} -eq 0 ]] \
-  || ! grep -Fq -- "- pr-workflow: in_progress" <<<"${inprog_out}" \
+  || ! grep -Fq -- "- CI: in_progress" <<<"${inprog_out}" \
   || grep -Fq -- "pending GitHub Actions suite(s)" <<<"${inprog_out}"; then
   fail "in_progress suite should not be duplicated under pending suites (rc=${inprog_rc}): ${inprog_out}"
 fi
