@@ -19,6 +19,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -225,15 +226,27 @@ func TestBundledPostgresCertificateAuthentication(t *testing.T) {
 	t.Run("rotate credentials and trust roots", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
-		// Keep a connection open across rotation, and retain configurations whose
-		// TLS material was loaded at startup, before pgx's per-connection reload.
+		// Keep a connection open across rotation. staleRuntime and staleOwner
+		// retain only the startup server trust roots because ConnConfig.Copy
+		// preserves pgx's file-backed client-certificate loader, so pin the
+		// pre-rotation client certificates explicitly.
 		existing, err := persistence.pool.Acquire(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer existing.Release()
+		staleRuntimeCert, err := tls.LoadX509KeyPair(runtimeBundle, runtimeBundle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		staleOwnerCert, err := tls.LoadX509KeyPair(ownerBundle, ownerBundle)
+		if err != nil {
+			t.Fatal(err)
+		}
 		staleRuntime := persistence.pool.Config().ConnConfig.Copy()
+		staleRuntime.TLSConfig.Certificates = []tls.Certificate{staleRuntimeCert}
 		staleOwner := persistence.ownerPool.Config().ConnConfig.Copy()
+		staleOwner.TLSConfig.Certificates = []tls.Certificate{staleOwnerCert}
 
 		rotatedServerCA, err := localca.GenerateCA("rotated-service-dns", localca.KeyTypeED25519, 24*time.Hour)
 		if err != nil {

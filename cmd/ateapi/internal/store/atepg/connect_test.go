@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -30,133 +31,307 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// TestPoolConfigRereadsRotatedCredentials covers the pod certificate rotation
-// that a long-lived pool would otherwise miss: pgx re-reads sslcert, sslkey,
-// and sslrootcert from disk for each TLS certificate request, so a connection
-// opened after the kubelet swaps in a fresh bundle presents the certificate
-// that is on disk now, not the one from process startup.
-//
-// The parsed pgconn.Config intentionally shows no certificate: pgx v5.13.0
-// keeps file-backed client certificates in a loader it installs during
-// ConnectConfig, so the only way to observe the reload from outside pgx is to
-// complete a TLS handshake. The test therefore runs a TLS server that requests
-// a client certificate and dials it through pgx.ConnectConfig, once before and
-// once after the bundle on disk rotates.
+// TestPoolConfigRereadsRotatedCredentials verifies that a new connection
+// opened from a long-lived pool config picks up both rotated server trust
+// roots (sslrootcert) and rotated client certificates (sslcert/sslkey).
+// pgx v5.13.0 reloads sslcert and sslkey per TLS certificate request when the
+// TLSConfig pointer stays intact, while BeforeConnect refreshes sslrootcert in
+// place. The test dials a local TLS server through pgx.ConnectConfig after
+// running BeforeConnect, once before and once after rotating both bundles.
 func TestPoolConfigRereadsRotatedCredentials(t *testing.T) {
-	dir := t.TempDir()
-	bundlePath := filepath.Join(dir, "credential-bundle.pem")
-	rootPath := filepath.Join(dir, "trust-bundle.pem")
-	serverCertPath := filepath.Join(dir, "server.pem")
-	serverKeyPath := filepath.Join(dir, "server-key.pem")
+	for _, sslmode := range []string{"verify-full", "verify-ca"} {
+		t.Run(sslmode, func(t *testing.T) {
+			dir := t.TempDir()
+			bundlePath := filepath.Join(dir, "credential-bundle.pem")
+			rootPath := filepath.Join(dir, "trust-bundle.pem")
+			serverCertPath := filepath.Join(dir, "server.pem")
+			serverKeyPath := filepath.Join(dir, "server-key.pem")
 
-	// One CA signs the server certificate and every client bundle, like the
-	// pod certificate signers do. The server certificate carries a DNS SAN so
-	// sslmode=verify-full accepts it for the DSN host name.
-	writeServerCA(t, rootPath, serverCertPath, serverKeyPath)
-	writeCredentialBundle(t, bundlePath, 1)
+			// writeServerCA creates a root CA and a server certificate with a
+			// DNS SAN for postgres.ate-system.svc. writeCredentialBundle
+			// creates a self-signed client certificate; the test server sets
+			// tls.RequestClientCert and records it without verifying its chain
+			// (production uses servicedns.podcert.ate.dev/identity for the
+			// server and postgres.podcert.ate.dev/identity for clients).
+			writeServerCA(t, rootPath, serverCertPath, serverKeyPath, 100)
+			writeCredentialBundle(t, bundlePath, 1)
 
-	presented := make(chan []tls.Certificate, 2)
-	listener := serveOneTLSHandshake(t, serverCertPath, serverKeyPath, presented)
-	defer listener.Close()
-	port := listener.Addr().(*net.TCPAddr).Port
+			results := make(chan handshakeResult, 1)
+			addr := serveTLSHandshakes(t, serverCertPath, serverKeyPath, results)
+			_, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				t.Fatalf("SplitHostPort(%q): %v", addr, err)
+			}
 
-	dsn := fmt.Sprintf(
-		"postgres://postgres@postgres.ate-system.svc:%d/atepg?sslmode=verify-full&sslrootcert=%s&sslcert=%s&sslkey=%s",
-		port, rootPath, bundlePath, bundlePath)
+			dsn := fmt.Sprintf(
+				"postgres://postgres@postgres.ate-system.svc:%s/atepg?sslmode=%s&sslrootcert=%s&sslcert=%s&sslkey=%s",
+				port, sslmode, rootPath, bundlePath, bundlePath)
 
-	cfg, err := poolConfig(dsn, "test_role")
-	if err != nil {
-		t.Fatalf("poolConfig: %v", err)
-	}
-	// Parse time still validates the files, but the certificate is no longer
-	// pinned into the parsed TLSConfig; it is loaded per connection instead.
-	if len(cfg.ConnConfig.TLSConfig.Certificates) != 0 {
-		t.Fatal("client certificate is pinned at parse time, rotation would never be picked up")
-	}
-	cfg.ConnConfig.LookupFunc = func(ctx context.Context, host string) ([]string, error) {
-		return []string{"127.0.0.1"}, nil
-	}
+			cfg, err := poolConfig(dsn, "test_role")
+			if err != nil {
+				t.Fatalf("poolConfig: %v", err)
+			}
+			if cfg.BeforeConnect == nil {
+				t.Fatal("BeforeConnect is nil, rotated root CAs would not be reloaded")
+			}
+			cfg.ConnConfig.LookupFunc = func(context.Context, string) ([]string, error) {
+				return []string{"127.0.0.1"}, nil
+			}
 
-	dial := func() []tls.Certificate {
-		t.Helper()
-		// The server hangs up after the handshake, so ConnectConfig always
-		// errors; only the presented client certificate matters.
-		conn, err := pgx.ConnectConfig(t.Context(), cfg.ConnConfig.Copy())
-		if err == nil {
-			conn.Close(t.Context())
-		}
-		select {
-		case certs := <-presented:
-			return certs
-		case <-time.After(10 * time.Second):
-			t.Fatal("TLS server saw no client certificate")
-			return nil
-		}
-	}
-	if got := clientCertSerial(t, dial()); got != 1 {
-		t.Fatalf("client certificate serial at startup = %d, want 1", got)
-	}
+			dial := func(connCfg *pgx.ConnConfig) (handshakeResult, error) {
+				t.Helper()
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				baseDial := connCfg.DialFunc
+				dialed := false
+				connCfg.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+					conn, err := baseDial(ctx, network, address)
+					if err == nil {
+						dialed = true
+					}
+					return conn, err
+				}
+				// The server closes the connection after the handshake, before
+				// PostgreSQL startup, so ConnectConfig always returns an error.
+				conn, connectErr := pgx.ConnectConfig(ctx, connCfg)
+				if connectErr == nil {
+					_ = conn.Close(ctx)
+					t.Fatal("ConnectConfig succeeded without PostgreSQL startup")
+				}
+				if !dialed {
+					t.Fatalf("ConnectConfig failed before reaching TLS server: %v", connectErr)
+				}
+				select {
+				case res := <-results:
+					return res, connectErr
+				case <-ctx.Done():
+					t.Fatalf("waiting for TLS handshake result after connect error %v: %v", connectErr, ctx.Err())
+					return handshakeResult{}, nil
+				}
+			}
 
-	// The kubelet swaps in a fresh certificate under the same path.
-	writeCredentialBundle(t, bundlePath, 2)
-	if got := clientCertSerial(t, dial()); got != 2 {
-		t.Errorf("client certificate serial for a new connection = %d, want 2", got)
+			dialWithRefresh := func() []tls.Certificate {
+				t.Helper()
+				connCfg := cfg.ConnConfig.Copy()
+				if err := cfg.BeforeConnect(t.Context(), connCfg); err != nil {
+					t.Fatalf("BeforeConnect: %v", err)
+				}
+				res, connectErr := dial(connCfg)
+				if res.err != nil {
+					t.Fatalf("TLS handshake failed: server=%v, client=%v", res.err, connectErr)
+				}
+				return res.certs
+			}
+
+			if got := clientCertSerial(t, dialWithRefresh()); got != 1 {
+				t.Fatalf("client certificate serial at startup = %d, want 1", got)
+			}
+
+			// Rotate both the server CA/certificate and the client bundle under
+			// the same paths.
+			writeServerCA(t, rootPath, serverCertPath, serverKeyPath, 200)
+			writeCredentialBundle(t, bundlePath, 2)
+
+			// Without BeforeConnect, a startup copy still trusts the first CA.
+			var unknownAuth x509.UnknownAuthorityError
+			if res, connectErr := dial(cfg.ConnConfig.Copy()); res.err == nil || !errors.As(connectErr, &unknownAuth) {
+				t.Fatalf("startup config without BeforeConnect: server=%v, client=%v; want UnknownAuthorityError", res.err, connectErr)
+			}
+
+			if got := clientCertSerial(t, dialWithRefresh()); got != 2 {
+				t.Errorf("client certificate serial for a new connection = %d, want 2", got)
+			}
+		})
 	}
 }
 
-// serveOneTLSHandshake answers pgconn's SSLRequest with 'S', completes a TLS
-// handshake that requests a client certificate, records the presented peer
-// certificate, and hangs up before the PostgreSQL startup phase, which is
-// enough for the handshake this test observes.
-func serveOneTLSHandshake(t *testing.T, certPath, keyPath string, presented chan<- []tls.Certificate) net.Listener {
+func TestPoolConfigBeforeConnectGuards(t *testing.T) {
+	dir := t.TempDir()
+	// Isolate from ~/.postgresql/root.crt and these five TLS/service PG*
+	// settings so the no-sslrootcert check does not depend on host defaults.
+	t.Setenv("HOME", dir)
+	for _, key := range []string{"PGSSLROOTCERT", "PGSERVICE", "PGSERVICEFILE", "PGSSLCERT", "PGSSLKEY"} {
+		t.Setenv(key, "")
+	}
+	rootPath := filepath.Join(dir, "trust-bundle.pem")
+	writeServerCA(t, rootPath, filepath.Join(dir, "server.pem"), filepath.Join(dir, "server-key.pem"), 100)
+
+	noRoots, err := poolConfig("postgres://postgres@postgres.ate-system.svc:5432/atepg?sslmode=require", "test_role")
+	if err != nil {
+		t.Fatalf("poolConfig(require): %v", err)
+	}
+	if noRoots.BeforeConnect != nil {
+		t.Fatal("BeforeConnect is set without sslrootcert")
+	}
+
+	allowCfg, err := poolConfig(
+		fmt.Sprintf("postgres://postgres@postgres.ate-system.svc:5432/atepg?sslmode=allow&sslrootcert=%s", rootPath),
+		"test_role")
+	if err != nil {
+		t.Fatalf("poolConfig(allow): %v", err)
+	}
+	if allowCfg.BeforeConnect == nil {
+		t.Fatal("BeforeConnect is nil when a fallback sets sslrootcert")
+	}
+	writeServerCA(t, rootPath, filepath.Join(dir, "server.pem"), filepath.Join(dir, "server-key.pem"), 200)
+	allowCopy := allowCfg.ConnConfig.Copy()
+	origFallbackTLS := allowCopy.Fallbacks[0].TLSConfig
+	if err := allowCfg.BeforeConnect(t.Context(), allowCopy); err != nil {
+		t.Fatalf("BeforeConnect(allow): %v", err)
+	}
+	if allowCopy.Fallbacks[0].TLSConfig != origFallbackTLS || !allowCopy.Fallbacks[0].TLSConfig.RootCAs.Equal(rootPool(t, rootPath)) {
+		t.Fatal("BeforeConnect(allow) did not refresh fallback RootCAs in place")
+	}
+
+	verifyCfg, err := poolConfig(
+		fmt.Sprintf("postgres://postgres@postgres.ate-system.svc:5432/atepg?sslmode=verify-full&sslrootcert=%s", rootPath),
+		"test_role")
+	if err != nil {
+		t.Fatalf("poolConfig(verify-full): %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*pgx.ConnConfig)
+		want   string
+	}{
+		{
+			name: "fallback count changed",
+			mutate: func(cc *pgx.ConnConfig) {
+				cc.Fallbacks = append(cc.Fallbacks, &pgconn.FallbackConfig{})
+			},
+			want: "fallback count changed",
+		},
+		{
+			name: "TLSConfig presence changed",
+			mutate: func(cc *pgx.ConnConfig) {
+				cc.TLSConfig = nil
+			},
+			want: "TLS configuration changed",
+		},
+		{
+			name: "InsecureSkipVerify changed",
+			mutate: func(cc *pgx.ConnConfig) {
+				cc.TLSConfig.InsecureSkipVerify = true
+			},
+			want: "TLS configuration changed",
+		},
+		{
+			name: "ServerName changed",
+			mutate: func(cc *pgx.ConnConfig) {
+				cc.TLSConfig.ServerName = "other.ate-system.svc"
+			},
+			want: "TLS configuration changed",
+		},
+		{
+			name: "RootCAs presence changed",
+			mutate: func(cc *pgx.ConnConfig) {
+				cc.TLSConfig.RootCAs = nil
+			},
+			want: "TLS configuration changed",
+		},
+		{
+			name: "VerifyPeerCertificate presence changed",
+			mutate: func(cc *pgx.ConnConfig) {
+				cc.TLSConfig.VerifyPeerCertificate = func([][]byte, [][]*x509.Certificate) error { return nil }
+			},
+			want: "TLS configuration changed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cc := verifyCfg.ConnConfig.Copy()
+			tc.mutate(cc)
+			err := verifyCfg.BeforeConnect(t.Context(), cc)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("BeforeConnect error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+type handshakeResult struct {
+	certs []tls.Certificate
+	err   error
+}
+
+// serveTLSHandshakes listens on loopback, answers pgconn's SSLRequest with 'S',
+// completes a TLS handshake using the certificate currently at certPath/keyPath
+// while requesting a client certificate, sends one result per accepted
+// connection, and closes the connection before PostgreSQL startup.
+func serveTLSHandshakes(t *testing.T, certPath, keyPath string, results chan<- handshakeResult) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	serverCert, err := tls.LoadX509KeyPair(certPath, keyPath)
-	if err != nil {
-		t.Fatalf("loading server certificate: %v", err)
-	}
+	ctx, cancel := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	t.Cleanup(func() {
+		cancel()
+		_ = listener.Close()
+		wg.Wait()
+	})
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
+			wg.Add(1)
 			go func() {
+				defer wg.Done()
 				defer conn.Close()
-				sslRequest := make([]byte, 8)
-				if _, err := io.ReadFull(conn, sslRequest); err != nil {
-					return
+				stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+				defer stop()
+				res := handleTLSHandshake(ctx, conn, certPath, keyPath)
+				select {
+				case results <- res:
+				case <-ctx.Done():
 				}
-				if _, err := conn.Write([]byte{'S'}); err != nil {
-					return
-				}
-				tlsConn := tls.Server(conn, &tls.Config{
-					Certificates: []tls.Certificate{serverCert},
-					ClientAuth:   tls.RequestClientCert,
-				})
-				if err := tlsConn.Handshake(); err != nil {
-					return
-				}
-				certs := tlsConn.ConnectionState().PeerCertificates
-				if len(certs) == 0 {
-					return
-				}
-				raw := make([]tls.Certificate, 1)
-				raw[0].Certificate = [][]byte{certs[0].Raw}
-				presented <- raw
 			}()
 		}
 	}()
-	return listener
+	return listener.Addr().String()
+}
+
+func handleTLSHandshake(ctx context.Context, conn net.Conn, certPath, keyPath string) handshakeResult {
+	sslRequest := make([]byte, 8)
+	if _, err := io.ReadFull(conn, sslRequest); err != nil {
+		return handshakeResult{err: fmt.Errorf("reading SSLRequest: %w", err)}
+	}
+	if _, err := conn.Write([]byte{'S'}); err != nil {
+		return handshakeResult{err: fmt.Errorf("writing SSL response: %w", err)}
+	}
+	tlsConn := tls.Server(conn, &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		ClientAuth: tls.RequestClientCert,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+			if err != nil {
+				return nil, err
+			}
+			return &cert, nil
+		},
+	})
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		return handshakeResult{err: err}
+	}
+	certs := tlsConn.ConnectionState().PeerCertificates
+	if len(certs) == 0 {
+		return handshakeResult{err: errors.New("client presented no certificate")}
+	}
+	return handshakeResult{
+		certs: []tls.Certificate{{Certificate: [][]byte{certs[0].Raw}}},
+	}
 }
 
 func TestPoolConfigRequiresRole(t *testing.T) {
@@ -237,10 +412,10 @@ func writeCredentialBundle(t *testing.T, bundlePath string, serial int64) {
 	}
 }
 
-// writeServerCA writes a self-signed CA certificate to rootPath and a server
-// certificate for postgres.ate-system.svc signed by it to certPath/keyPath.
-// The DNS SAN is what sslmode=verify-full verifies against the DSN host.
-func writeServerCA(t *testing.T, rootPath, certPath, keyPath string) {
+// writeServerCA writes a self-signed CA certificate (serial serialBase) to
+// rootPath and a server certificate (serial serialBase+1) for
+// postgres.ate-system.svc signed by it to certPath and keyPath.
+func writeServerCA(t *testing.T, rootPath, certPath, keyPath string, serialBase int64) {
 	t.Helper()
 
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -248,7 +423,7 @@ func writeServerCA(t *testing.T, rootPath, certPath, keyPath string) {
 		t.Fatalf("generating CA key: %v", err)
 	}
 	caTemplate := &x509.Certificate{
-		SerialNumber:          big.NewInt(100),
+		SerialNumber:          big.NewInt(serialBase),
 		Subject:               pkix.Name{CommonName: "test root CA"},
 		NotBefore:             time.Now().Add(-time.Minute),
 		NotAfter:              time.Now().Add(time.Hour),
@@ -273,7 +448,7 @@ func writeServerCA(t *testing.T, rootPath, certPath, keyPath string) {
 		t.Fatalf("generating server key: %v", err)
 	}
 	serverTemplate := &x509.Certificate{
-		SerialNumber: big.NewInt(101),
+		SerialNumber: big.NewInt(serialBase + 1),
 		Subject:      pkix.Name{CommonName: "postgres.ate-system.svc"},
 		DNSNames:     []string{"postgres.ate-system.svc"},
 		NotBefore:    time.Now().Add(-time.Minute),
