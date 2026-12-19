@@ -336,6 +336,42 @@ func TestReferencePolicyCLIValidation(t *testing.T) {
 			wantUsage: true,
 		},
 		{
+			name:      "create missing filename",
+			args:      []string{"create", "reference-policy", "-a", "team-a", "--external-volume", "shared"},
+			wantErr:   "missing required flag -f/--filename",
+			wantUsage: true,
+		},
+		{
+			name:      "get external-volume usable-by empty",
+			args:      []string{"get", "external-volume", "--usable-by", ""},
+			wantErr:   "--usable-by must not be empty",
+			wantUsage: true,
+		},
+		{
+			name:      "get external-volume usable-by empty with atespace",
+			args:      []string{"get", "external-volume", "--usable-by", "", "-a", "team-a"},
+			wantErr:   "--usable-by must not be empty",
+			wantUsage: true,
+		},
+		{
+			name:      "get external-volume usable-by with atespace",
+			args:      []string{"get", "external-volume", "--usable-by", "team-b", "-a", "team-a"},
+			wantErr:   "mutually exclusive",
+			wantUsage: true,
+		},
+		{
+			name:      "get external-volume usable-by with all-atespaces",
+			args:      []string{"get", "external-volume", "--usable-by", "team-b", "-A"},
+			wantErr:   "mutually exclusive",
+			wantUsage: true,
+		},
+		{
+			name:      "get external-volume usable-by with volume name",
+			args:      []string{"get", "external-volume", "vol-1", "--usable-by", "team-b"},
+			wantErr:   "cannot be used when getting external volumes by name",
+			wantUsage: true,
+		},
+		{
 			name:      "delete invalid version",
 			args:      []string{"delete", "reference-policy", "-a", "team-a", "--external-volume", "shared", "--version", "0"},
 			wantErr:   "--version must be at least 1",
@@ -380,22 +416,25 @@ func TestValidateGetExternalVolumeFlags(t *testing.T) {
 		args         []string
 		atespace     string
 		allAtespaces bool
+		usableBySet  bool
 		usableBy     string
 		wantErr      string
 	}{
-		{name: "usable-by only", usableBy: "team-b"},
+		{name: "usable-by only", usableBySet: true, usableBy: "team-b"},
 		{name: "atespace only", atespace: "team-a"},
 		{name: "all-atespaces", allAtespaces: true},
-		{name: "usable-by with atespace", atespace: "team-a", usableBy: "team-b", wantErr: "mutually exclusive"},
-		{name: "usable-by with all-atespaces", allAtespaces: true, usableBy: "team-b", wantErr: "mutually exclusive"},
-		{name: "usable-by with positional name", args: []string{"vol-1"}, usableBy: "team-b", wantErr: "cannot be used when getting external volumes by name"},
+		{name: "usable-by empty", usableBySet: true, wantErr: "--usable-by must not be empty"},
+		{name: "usable-by empty with atespace", atespace: "team-a", usableBySet: true, wantErr: "--usable-by must not be empty"},
+		{name: "usable-by with atespace", atespace: "team-a", usableBySet: true, usableBy: "team-b", wantErr: "mutually exclusive"},
+		{name: "usable-by with all-atespaces", allAtespaces: true, usableBySet: true, usableBy: "team-b", wantErr: "mutually exclusive"},
+		{name: "usable-by with positional name", args: []string{"vol-1"}, usableBySet: true, usableBy: "team-b", wantErr: "cannot be used when getting external volumes by name"},
 		{name: "none set", wantErr: "is required"},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			err := validateGetExternalVolumeFlags(tc.args, tc.atespace, tc.allAtespaces, tc.usableBy)
+			err := validateGetExternalVolumeFlags(tc.args, tc.atespace, tc.allAtespaces, tc.usableBySet, tc.usableBy)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("validateGetExternalVolumeFlags() error = %v, want %q", err, tc.wantErr)

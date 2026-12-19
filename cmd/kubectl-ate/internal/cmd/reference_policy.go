@@ -234,17 +234,11 @@ func (r *referencePolicyRunner) delete(ctx context.Context, options *ateapi.Dele
 	return err
 }
 
-func referenceVolumeRefFromFlags() (resources.ExternalVolumeRef, error) {
-	if referencePolicyFlags.atespace == "" {
-		return resources.ExternalVolumeRef{}, usageErrorf("-a/--atespace is required")
-	}
-	if referencePolicyFlags.externalVolume == "" {
-		return resources.ExternalVolumeRef{}, usageErrorf("--external-volume is required")
-	}
+func referenceVolumeRefFromFlags() resources.ExternalVolumeRef {
 	return resources.ExternalVolumeRef{
 		Atespace: referencePolicyFlags.atespace,
 		Name:     referencePolicyFlags.externalVolume,
-	}, nil
+	}
 }
 
 func newReferencePolicyRunner(cmd *cobra.Command, volumeRef resources.ExternalVolumeRef) (*referencePolicyRunner, func(), error) {
@@ -262,11 +256,7 @@ func newReferencePolicyRunner(cmd *cobra.Command, volumeRef resources.ExternalVo
 }
 
 func runGetReferencePolicy(cmd *cobra.Command, _ []string) error {
-	volumeRef, err := referenceVolumeRefFromFlags()
-	if err != nil {
-		return err
-	}
-	runner, closeFn, err := newReferencePolicyRunner(cmd, volumeRef)
+	runner, closeFn, err := newReferencePolicyRunner(cmd, referenceVolumeRefFromFlags())
 	if err != nil {
 		return err
 	}
@@ -275,10 +265,7 @@ func runGetReferencePolicy(cmd *cobra.Command, _ []string) error {
 }
 
 func runCreateReferencePolicy(cmd *cobra.Command, _ []string) error {
-	volumeRef, err := referenceVolumeRefFromFlags()
-	if err != nil {
-		return err
-	}
+	volumeRef := referenceVolumeRefFromFlags()
 	policy, err := loadReferencePolicyManifest(cmd.InOrStdin(), referencePolicyFlags.filename, volumeRef.Atespace)
 	if err != nil {
 		return err
@@ -292,10 +279,7 @@ func runCreateReferencePolicy(cmd *cobra.Command, _ []string) error {
 }
 
 func runUpdateReferencePolicy(cmd *cobra.Command, _ []string) error {
-	volumeRef, err := referenceVolumeRefFromFlags()
-	if err != nil {
-		return err
-	}
+	volumeRef := referenceVolumeRefFromFlags()
 	policy, err := loadReferencePolicyManifest(cmd.InOrStdin(), referencePolicyFlags.filename, volumeRef.Atespace)
 	if err != nil {
 		return err
@@ -313,10 +297,6 @@ func runUpdateReferencePolicy(cmd *cobra.Command, _ []string) error {
 }
 
 func runDeleteReferencePolicy(cmd *cobra.Command, _ []string) error {
-	volumeRef, err := referenceVolumeRefFromFlags()
-	if err != nil {
-		return err
-	}
 	options, err := deleteOptionsFromFlags(deleteGuardFlags{
 		uidSet:     cmd.Flags().Changed("uid"),
 		uid:        referencePolicyFlags.uid,
@@ -326,7 +306,7 @@ func runDeleteReferencePolicy(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return wrapUsageError(err)
 	}
-	runner, closeFn, err := newReferencePolicyRunner(cmd, volumeRef)
+	runner, closeFn, err := newReferencePolicyRunner(cmd, referenceVolumeRefFromFlags())
 	if err != nil {
 		return err
 	}

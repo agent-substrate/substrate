@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
@@ -38,8 +39,11 @@ type externalVolumeClient interface {
 	ListUsableExternalVolumes(ctx context.Context, in *ateapi.ListUsableExternalVolumesRequest, opts ...grpc.CallOption) (*ateapi.ListUsableExternalVolumesResponse, error)
 }
 
-func validateGetExternalVolumeFlags(args []string, atespace string, allAtespaces bool, usableBy string) error {
-	if usableBy != "" {
+func validateGetExternalVolumeFlags(args []string, atespace string, allAtespaces, usableBySet bool, usableBy string) error {
+	if usableBySet || usableBy != "" {
+		if strings.TrimSpace(usableBy) == "" {
+			return usageErrorf("--usable-by must not be empty")
+		}
 		if len(args) > 0 {
 			return usageErrorf("--usable-by cannot be used when getting external volumes by name")
 		}
@@ -114,7 +118,7 @@ var getExternalVolumesCmd = &cobra.Command{
 	Short:   "List or get external volumes",
 	Args:    cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if err := validateGetExternalVolumeFlags(args, getExternalVolumeAtespaceFlag, getExternalVolumeAllAtespacesFlag, getExternalVolumeUsableByFlag); err != nil {
+		if err := validateGetExternalVolumeFlags(args, getExternalVolumeAtespaceFlag, getExternalVolumeAllAtespacesFlag, cmd.Flags().Changed("usable-by"), getExternalVolumeUsableByFlag); err != nil {
 			return err
 		}
 
