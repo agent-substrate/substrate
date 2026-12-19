@@ -18,21 +18,27 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
 )
 
 func TestNewFromEnv(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		backend       string
-		pathStyle     string
-		wantS3        bool
-		wantPathStyle bool
+		name                string
+		backend             string
+		pathStyle           string
+		requestChecksum     string
+		wantS3              bool
+		wantPathStyle       bool
+		wantRequestChecksum aws.RequestChecksumCalculation
 	}{
 		{name: "unset selects GCS", backend: ""},
 		{name: "unknown value selects GCS", backend: "gcs"},
-		{name: "s3", backend: "s3", wantS3: true},
-		{name: "s3 with path style", backend: "s3", pathStyle: "true", wantS3: true, wantPathStyle: true},
-		{name: "s3 path style needs exactly true", backend: "s3", pathStyle: "1", wantS3: true},
+		{name: "s3", backend: "s3", wantS3: true, wantRequestChecksum: aws.RequestChecksumCalculationWhenRequired},
+		{name: "s3 with path style", backend: "s3", pathStyle: "true", wantS3: true, wantPathStyle: true, wantRequestChecksum: aws.RequestChecksumCalculationWhenRequired},
+		{name: "s3 path style needs exactly true", backend: "s3", pathStyle: "1", wantS3: true, wantRequestChecksum: aws.RequestChecksumCalculationWhenRequired},
+		{name: "s3 keeps request checksum when required", backend: "s3", requestChecksum: "when_required", wantS3: true, wantRequestChecksum: aws.RequestChecksumCalculationWhenRequired},
+		{name: "s3 honors request checksum when supported", backend: "s3", requestChecksum: "when_supported", wantS3: true, wantRequestChecksum: aws.RequestChecksumCalculationWhenSupported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// GCS: the emulator host makes storage.NewClient skip credential lookup.
@@ -46,6 +52,7 @@ func TestNewFromEnv(t *testing.T) {
 			t.Setenv("AWS_REGION", "us-east-1")
 			t.Setenv("ATE_STORAGE_BACKEND", tc.backend)
 			t.Setenv("AWS_S3_USE_PATH_STYLE", tc.pathStyle)
+			t.Setenv("AWS_REQUEST_CHECKSUM_CALCULATION", tc.requestChecksum)
 
 			got, err := NewFromEnv(context.Background())
 			if err != nil {
@@ -58,6 +65,12 @@ func TestNewFromEnv(t *testing.T) {
 				}
 				if got := c.client.Options().UsePathStyle; got != tc.wantPathStyle {
 					t.Errorf("UsePathStyle = %v, want %v", got, tc.wantPathStyle)
+				}
+				if got := c.client.Options().RequestChecksumCalculation; got != tc.wantRequestChecksum {
+					t.Errorf("RequestChecksumCalculation = %v, want %v", got, tc.wantRequestChecksum)
+				}
+				if got := c.uploader.RequestChecksumCalculation; got != tc.wantRequestChecksum {
+					t.Errorf("uploader RequestChecksumCalculation = %v, want %v", got, tc.wantRequestChecksum)
 				}
 			case *gcsClient:
 				if tc.wantS3 {
