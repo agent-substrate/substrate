@@ -2477,6 +2477,81 @@ func TestSuspendActor_AlreadySuspended(t *testing.T) {
 	}
 }
 
+// Retrying a suspend after the same actor resumes on the same worker returns
+// ABORTED, names both activations and leaves the new run untouched. A suspend
+// with the new activation UID succeeds even after a worker selector update.
+func TestSuspendActor_StaleActivation(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	node := h.Node("a")
+	h.AddWorker(pool, node)
+	actor := h.RunningActor(as, h.NewTemplate(as, pool))
+	ref := harness.ActorRef(actor)
+	first := actor.GetStatus().GetWorkerAssignment().GetActorActivationUid()
+	req := &ateapi.SuspendActorRequest{
+		Actor: ref,
+		Options: &ateapi.SuspendOptions{
+			Uid:                actor.GetMetadata().GetUid(),
+			ActorActivationUid: first,
+			Mode:               ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS,
+		},
+	}
+	if _, err := h.Control.SuspendActor(t.Context(), req); err != nil {
+		t.Fatalf("SuspendActor: %v", err)
+	}
+	if _, err := h.ResumeActorWithRetries(t.Context(), &ateapi.ResumeActorRequest{Actor: ref}); err != nil {
+		t.Fatalf("ResumeActor: %v", err)
+	}
+	before := h.GetActor(ref)
+	second := before.GetStatus().GetWorkerAssignment().GetActorActivationUid()
+	if first == "" || second == "" || first == second {
+		t.Fatalf("want distinct activation UIDs, got %q and %q", first, second)
+	}
+
+	rec := node.Atelet.RecordCalls()
+	_, err := h.Control.SuspendActor(t.Context(), req)
+	if status.Code(err) != codes.Aborted {
+		t.Fatalf("SuspendActor with stale activation = %v, want Aborted", err)
+	}
+	if msg := status.Convert(err).Message(); !strings.Contains(msg, first) || !strings.Contains(msg, second) {
+		t.Errorf("error %q does not name both activations %q and %q", msg, first, second)
+	}
+	if diff := cmp.Diff(before, h.GetActor(ref), protocmp.Transform()); diff != "" {
+		t.Errorf("actor after refused suspend (-before +after):\n%s", diff)
+	}
+	assertCalls(t, rec)
+
+	toUpdate := mutated(before, func(a *ateapi.Actor) {
+		a.WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{"tier": "1"}}
+	})
+	updated, err := h.Control.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: toUpdate})
+	if err != nil {
+		t.Fatalf("UpdateActor: %v", err)
+	}
+	req.Options.ActorActivationUid = second
+	resp, err := h.Control.SuspendActor(t.Context(), req)
+	if err != nil {
+		t.Fatalf("SuspendActor with current activation: %v", err)
+	}
+	got := h.GetActor(ref)
+	if diff := cmp.Diff(got, resp.GetActor(), protocmp.Transform()); diff != "" {
+		t.Errorf("SuspendActor response (-get +response):\n%s", diff)
+	}
+	uuid := latestSnapshot(t, got).GetUuid()
+	want := mutated(updated, func(a *ateapi.Actor) {
+		a.Status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDED
+		a.Status.WorkerAssignment = nil
+		a.Status.LastAssignedGeneration++
+		a.Status.Snapshots = []*ateapi.Snapshot{actorSnapshot(updated, uuid, a.Status.LastAssignedGeneration, node.Name, ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED)}
+	})
+	if diff := cmp.Diff(want, got, protocmp.Transform(), ignoreVersion, ignoreUpdateTime); diff != "" {
+		t.Errorf("suspended actor (-want +got):\n%s", diff)
+	}
+	assertCalls(t, rec, harness.AteletCheckpoint)
+}
+
 // Suspends a running actor while the atelet fails the Checkpoint. The request
 // fails with INTERNAL, and the actor becomes CRASHED with no worker
 // assignment, still assigned to its node. It keeps the pending snapshot the

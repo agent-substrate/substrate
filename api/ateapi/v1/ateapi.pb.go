@@ -7159,9 +7159,19 @@ type SuspendOptions struct {
 	//
 	// +k8s:optional
 	// +k8s:format=k8s-uuid
-	Uid           string `protobuf:"bytes,3,opt,name=uid,proto3" json:"uid,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Uid string `protobuf:"bytes,3,opt,name=uid,proto3" json:"uid,omitempty"`
+	// Suspend only the activation identified by
+	// `status.worker_assignment.actor_activation_uid`. The server checks this
+	// guard in `RUNNING` and `SUSPENDING`. Empty skips the check.
+	//
+	// An older API server rejects this field with `INVALID_ARGUMENT`.
+	// Do not retry without the guard.
+	//
+	// +k8s:optional
+	// +k8s:format=k8s-uuid
+	ActorActivationUid string `protobuf:"bytes,4,opt,name=actor_activation_uid,json=actorActivationUid,proto3" json:"actor_activation_uid,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *SuspendOptions) Reset() {
@@ -7211,6 +7221,13 @@ func (x *SuspendOptions) GetVersion() int64 {
 func (x *SuspendOptions) GetUid() string {
 	if x != nil {
 		return x.Uid
+	}
+	return ""
+}
+
+func (x *SuspendOptions) GetActorActivationUid() string {
+	if x != nil {
+		return x.ActorActivationUid
 	}
 	return ""
 }
@@ -13479,11 +13496,12 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x05actor\x18\x01 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\x05actor\x12=\n" +
 	"\aoptions\x18\x02 \x01(\v2#.substrate.ateapi.v1.SuspendOptionsR\aoptions\"H\n" +
 	"\x14SuspendActorResponse\x120\n" +
-	"\x05actor\x18\x01 \x01(\v2\x1a.substrate.ateapi.v1.ActorR\x05actor\"u\n" +
+	"\x05actor\x18\x01 \x01(\v2\x1a.substrate.ateapi.v1.ActorR\x05actor\"\xa7\x01\n" +
 	"\x0eSuspendOptions\x127\n" +
 	"\x04mode\x18\x01 \x01(\x0e2#.substrate.ateapi.v1.DurabilityModeR\x04mode\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x03R\aversion\x12\x10\n" +
-	"\x03uid\x18\x03 \x01(\tR\x03uid\"\xcc\x01\n" +
+	"\x03uid\x18\x03 \x01(\tR\x03uid\x120\n" +
+	"\x14actor_activation_uid\x18\x04 \x01(\tR\x12actorActivationUid\"\xcc\x01\n" +
 	"\x12ResumeActorRequest\x124\n" +
 	"\x05actor\x18\x01 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\x05actor\x12I\n" +
 	"\aoptions\x18\x02 \x01(\v2/.substrate.ateapi.v1.ResumeActorRequest.OptionsR\aoptions\x1a5\n" +
