@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -238,10 +239,9 @@ func TestRequestActorSuspend_PassesThroughTheWorkflowsRefusal(t *testing.T) {
 			if tc.recreate {
 				control.onSuspend = func() {
 					// The store deletes only an Actor with no assignment.
-					if _, err := st.UpdateActor(ctx, resources.ActorRefFromActor(actor), store.PreconditionFrom(actor), func(a *ateapi.Actor) error {
-						a.Status = &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED}
-						return nil
-					}); err != nil {
+					replacement := proto.CloneOf(actor)
+					replacement.Status = &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED}
+					if _, err := st.UpdateActor(ctx, actor, replacement); err != nil {
 						t.Fatalf("UpdateActor() failed: %v", err)
 					}
 					if _, err := st.DeleteActor(ctx, resources.ActorRefFromActor(actor), store.Precondition{}); err != nil {
