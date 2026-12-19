@@ -57,6 +57,21 @@ func TestGVisorCgroupLeafMatchesTheShapedPath(t *testing.T) {
 	}
 }
 
+// ShapeGVisor sets the quota again from the sandbox size, so it must keep the
+// kernel's 1ms floor that Build applies.
+func TestShapeGVisor_ClampsQuotaToKernelMinimum(t *testing.T) {
+	for _, millis := range []int64{1, 5, 9} {
+		limits := &ateworkerpb.Resources{CpuMillicores: millis}
+		spec := Build(Options{Container: &ateworkerpb.Container{
+			ContainerSpec: &ateworkerpb.ContainerSpec{Resources: &ateworkerpb.ResourceRequirements{Limits: limits}},
+		}})
+		ShapeGVisor(spec, GVisorOptions{ActorUID: "uid-a", ContainerName: "app", Size: sizing.FromLimits(limits)})
+		if got := *spec.Linux.Resources.CPU.Quota; got != cpuQuotaMinUS {
+			t.Errorf("cpu=%dm: quota = %d, want the kernel minimum %d", millis, got, cpuQuotaMinUS)
+		}
+	}
+}
+
 // runsc replaces /dev and /dev/pts with its own mounts and ignores mqueue
 // mounts and the strictatime option, so ShapeGVisor drops them. nodev stays.
 // /tmp is capped at half the memory limit when tmpfs.
