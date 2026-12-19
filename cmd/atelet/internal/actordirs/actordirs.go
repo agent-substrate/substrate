@@ -27,7 +27,21 @@ import (
 	"go.ate.dev/substrate/cmd/atelet/internal/sparsefile"
 	"go.ate.dev/substrate/cmd/atelet/internal/trash"
 	"go.ate.dev/substrate/internal/imagecache"
+	"go.ate.dev/substrate/internal/nodepath"
+	"go.ate.dev/substrate/internal/safefs"
 )
+
+// OpenActorDir opens the actor's directory under nodepath.ActorsDir. Workers
+// can write there, so it fails if that directory or the actor's is a symlink.
+func OpenActorDir(actorUID string) (*os.Root, error) {
+	return safefs.OpenPath(nodepath.ActorsDir, actorUID)
+}
+
+// CreateActorDir is OpenActorDir, creating the actor's directory as 0o700
+// first if it is missing.
+func CreateActorDir(actorUID string) (*os.Root, error) {
+	return safefs.CreatePath(nodepath.ActorsDir, 0o700, actorUID)
+}
 
 // Manager resets and removes per-actor directories, retiring them through
 // trash when configured or removing them synchronously when nil. A nil Manager

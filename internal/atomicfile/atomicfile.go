@@ -16,33 +16,42 @@
 package atomicfile
 
 import (
+	"crypto/rand"
+	"fmt"
 	"os"
-	"path/filepath"
+
+	"go.ate.dev/substrate/internal/safefs"
 )
 
-// Write writes data to path by writing a temp file in the same directory and
-// renaming it over the target so readers never observe a truncated or
-// partially written value.
+// Write writes data to name, one path element, under root by writing a temp
+// file beside it and renaming it over the target so readers never observe a
+// truncated or partially written value. A symlink at name is replaced, not
+// followed. Open the file's directory with safefs first.
 //
-// Write does not fsync, so after a node crash path can be empty or still
+// Write does not fsync, so after a node crash name can be empty or still
 // hold its old contents; WriteSync is for a file that must survive one.
-func Write(path string, data []byte, perm os.FileMode) error {
-	return write(path, data, perm, false)
+func Write(root *os.Root, name string, data []byte, perm os.FileMode) error {
+	return write(root, name, data, perm, false)
 }
 
 // WriteSync is Write for a file that must survive a node crash: the data is
 // synced to disk before the rename, and the directory after it, so once
 // WriteSync returns the file is durable with exactly this content.
-func WriteSync(path string, data []byte, perm os.FileMode) error {
-	return write(path, data, perm, true)
+func WriteSync(root *os.Root, name string, data []byte, perm os.FileMode) error {
+	return write(root, name, data, perm, true)
 }
 
-func write(path string, data []byte, perm os.FileMode, sync bool) error {
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+func write(root *os.Root, name string, data []byte, perm os.FileMode, sync bool) error {
+	if !safefs.IsPathElement(name) {
+		return fmt.Errorf("%q is not one path element", name)
+	}
+	tmp := "." + name + ".tmp-" + rand.Text()
+	// O_EXCL also refuses a symlink someone placed at tmp.
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name()) // no-op once the rename succeeds
+	defer func() { _ = root.Remove(tmp) }() // no-op once the rename succeeds
 
 	if _, err := f.Write(data); err != nil {
 		f.Close()
@@ -61,16 +70,16 @@ func write(path string, data []byte, perm os.FileMode, sync bool) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(f.Name(), path); err != nil {
+	if err := root.Rename(tmp, name); err != nil {
 		return err
 	}
 	if !sync {
 		return nil
 	}
-	dir, err := os.Open(filepath.Dir(path))
+	d, err := root.Open(".")
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
-	return dir.Sync()
+	defer d.Close()
+	return d.Sync()
 }

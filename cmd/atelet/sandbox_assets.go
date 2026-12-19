@@ -38,11 +38,13 @@ import (
 	"time"
 
 	"go.ate.dev/substrate/api/objectstore/v1"
+	"go.ate.dev/substrate/cmd/atelet/internal/actordirs"
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
-	"go.ate.dev/substrate/cmd/atelet/internal/atomicfile"
 	"go.ate.dev/substrate/cmd/atelet/internal/filecache"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/atomicfile"
 	"go.ate.dev/substrate/internal/resources"
+	"go.ate.dev/substrate/internal/safefs"
 	"go.ate.dev/substrate/pkg/objectstorage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -626,6 +628,13 @@ func writeTarFile(dest string, r io.Reader, mode fs.FileMode) error {
 	return nil
 }
 
+// sandboxRecordFileName is the sandbox record's name in the actor's directory.
+var sandboxRecordFileName = filepath.Base(ateletpath.ActorSandboxAssetsFile(""))
+
+// maxSandboxRecordBytes caps what atelet reads of a sandbox record, which sits
+// where workers can write it.
+const maxSandboxRecordBytes = 1 << 20
+
 // writeSandboxRecord persists the actor's running sandbox assets on-node so a
 // later Checkpoint (whose request no longer carries the sandbox config) can
 // re-fetch the same binaries and pin them into the snapshot manifest.
@@ -634,19 +643,20 @@ func writeSandboxRecord(actorUID string, rec *sandboxAssetsRecord) error {
 	if err != nil {
 		return wrapFileSystemErr("while marshaling sandbox record", err)
 	}
-	path := ateletpath.ActorSandboxAssetsFile(actorUID)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	actorDir, err := actordirs.CreateActorDir(actorUID)
+	if err != nil {
 		return wrapFileSystemErr("while creating actor dir", err)
 	}
+	defer actorDir.Close()
 	// Replacing a file by rename makes ext4 write the new one out first, which
 	// waits behind whatever the disk is busy writing. Restoring from a local
 	// snapshot writes the same record unless the runtime changed, so leave an
 	// unchanged one alone.
 	// https://github.com/torvalds/linux/blob/v6.12/fs/ext4/namei.c#L3869-L3870
-	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) {
+	if old, err := safefs.ReadRegularFile(actorDir, sandboxRecordFileName, maxSandboxRecordBytes); err == nil && bytes.Equal(old, data) {
 		return nil
 	}
-	if err := atomicfile.Write(path, data, 0o600); err != nil {
+	if err := atomicfile.Write(actorDir, sandboxRecordFileName, data, 0o600); err != nil {
 		return wrapFileSystemErr("while writing sandbox record", err)
 	}
 	return nil
@@ -655,8 +665,12 @@ func writeSandboxRecord(actorUID string, rec *sandboxAssetsRecord) error {
 // readSandboxRecord loads the actor's on-node sandbox record written at
 // Run/Restore.
 func readSandboxRecord(actorUID string) (*sandboxAssetsRecord, error) {
-	path := ateletpath.ActorSandboxAssetsFile(actorUID)
-	data, err := os.ReadFile(path)
+	actorDir, err := actordirs.OpenActorDir(actorUID)
+	if err != nil {
+		return nil, wrapFileSystemErr("while opening actor dir", err)
+	}
+	defer actorDir.Close()
+	data, err := safefs.ReadRegularFile(actorDir, sandboxRecordFileName, maxSandboxRecordBytes)
 	if err != nil {
 		return nil, wrapFileSystemErr("while reading sandbox record", err)
 	}

@@ -18,15 +18,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"syscall"
 
+	"go.ate.dev/substrate/cmd/atelet/internal/actordirs"
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
-	"go.ate.dev/substrate/cmd/atelet/internal/atomicfile"
+	"go.ate.dev/substrate/internal/atomicfile"
 	"go.ate.dev/substrate/internal/nodepath"
+	"go.ate.dev/substrate/internal/safefs"
 )
+
+// maxStateFileBytes caps what atelet reads of a snapshot state file. The file
+// sits where workers can write it, and holds a few snapshot references.
+const maxStateFileBytes = 1 << 20
+
+// stateFileName is the snapshot state file's name in the actor's directory,
+// and in its snapshot directory where a future release keeps it.
+var stateFileName = filepath.Base(ateletpath.ActorSnapshotStateFile(""))
 
 // saveLocked writes what atelet tracks of the actor to its snapshot state
 // file. An actor whose directory is gone was terminated on this node, so it is
@@ -42,7 +53,8 @@ func (t *Tracker) saveLocked(a *actorSnapshots) {
 // writeStateLocked writes the actor's snapshot state file as saveLocked does,
 // and returns the error if writing fails.
 func (t *Tracker) writeStateLocked(a *actorSnapshots) error {
-	if _, err := os.Stat(ateletpath.ActorPath(a.actorUID)); errors.Is(err, os.ErrNotExist) {
+	actorDir, err := actordirs.OpenActorDir(a.actorUID)
+	if errors.Is(err, os.ErrNotExist) {
 		slog.Warn("Dropping the snapshot state of an actor whose directory is gone", slog.String("actorUID", a.actorUID))
 		a.unsaved = false
 		t.undurableActorsTally.forget(a.actorUID)
@@ -51,9 +63,13 @@ func (t *Tracker) writeStateLocked(a *actorSnapshots) error {
 	// The tally follows the entry, which atelet carries on from even if the
 	// write fails.
 	t.undurableActorsTally.observe(a)
-	data, err := json.Marshal(a.actorSnapshotsRecord)
 	if err == nil {
-		err = atomicfile.Write(ateletpath.ActorSnapshotStateFile(a.actorUID), data, 0o600)
+		defer actorDir.Close()
+		var data []byte
+		data, err = json.Marshal(a.actorSnapshotsRecord)
+		if err == nil {
+			err = atomicfile.Write(actorDir, stateFileName, data, 0o600)
+		}
 	}
 	a.unsaved = err != nil
 	return err
@@ -62,7 +78,12 @@ func (t *Tracker) writeStateLocked(a *actorSnapshots) error {
 // readSnapshotState reads what atelet tracked of the actor from its snapshot
 // state file, or returns nil when the file does not exist or cannot be read.
 func readSnapshotState(actorUID string) *actorSnapshots {
-	data, err := os.ReadFile(ateletpath.ActorSnapshotStateFile(actorUID))
+	actorDir, err := actordirs.OpenActorDir(actorUID)
+	var data []byte
+	if err == nil {
+		data, err = safefs.ReadRegularFile(actorDir, stateFileName, maxStateFileBytes)
+		actorDir.Close()
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -80,7 +101,12 @@ func readSnapshotState(actorUID string) *actorSnapshots {
 // removeSnapshotState deletes the actor's snapshot state file. A missing file
 // is not an error.
 func removeSnapshotState(actorUID string) error {
-	if err := os.Remove(ateletpath.ActorSnapshotStateFile(actorUID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	actorDir, err := actordirs.OpenActorDir(actorUID)
+	if err == nil {
+		err = actorDir.Remove(stateFileName)
+		actorDir.Close()
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("while deleting the actor's snapshot state: %w", err)
 	}
 	return nil
@@ -93,7 +119,12 @@ func removeDetachedActorState(actorUID string) {
 		slog.Warn("Failed to remove the detached actor's snapshot state", slog.String("actorUID", actorUID), slog.Any("err", err))
 		return
 	}
-	if err := os.Remove(ateletpath.ActorPath(actorUID)); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
+	actors, err := safefs.OpenPath(nodepath.ActorsDir)
+	if err == nil {
+		err = actors.Remove(actorUID)
+		actors.Close()
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
 		slog.Warn("Failed to remove the detached actor's directory", slog.String("actorUID", actorUID), slog.Any("err", err))
 	}
 }
@@ -102,10 +133,15 @@ func removeDetachedActorState(actorUID string) {
 // this node. A node with no actor directories yet has none. An actor whose
 // file cannot be checked is included, so reading the file reports why.
 func savedActorUIDs() ([]string, error) {
-	entries, err := os.ReadDir(nodepath.ActorsDir)
+	actors, err := safefs.OpenPath(nodepath.ActorsDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, fmt.Errorf("while opening actor directories: %w", err)
+	}
+	defer actors.Close()
+	entries, err := fs.ReadDir(actors.FS(), ".")
 	if err != nil {
 		return nil, fmt.Errorf("while listing actor directories: %w", err)
 	}
@@ -114,7 +150,7 @@ func savedActorUIDs() ([]string, error) {
 		if !entry.IsDir() || ateletpath.IsInternalDir(entry.Name()) {
 			continue
 		}
-		if _, err := os.Stat(ateletpath.ActorSnapshotStateFile(entry.Name())); errors.Is(err, os.ErrNotExist) {
+		if _, err := actors.Lstat(filepath.Join(entry.Name(), stateFileName)); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		actorUIDs = append(actorUIDs, entry.Name())
@@ -133,11 +169,25 @@ func savedActorUIDs() ([]string, error) {
 // saveLocked keeps no state for such an actor. The actor's snapshot directory
 // is then removed too if that left it empty, since nothing else removes it once
 // the actor has detached or is gone.
+//
+// Workers can write both directories. A symlink or other wrong file type
+// where a directory or state file belongs is removed with a warning, and an
+// actor whose directory is one is skipped, so a planted entry cannot stop
+// atelet from starting.
 func MigrateSnapshotStateFiles() error {
-	entries, err := os.ReadDir(nodepath.SnapshotsDir)
+	snapshots, err := safefs.OpenPath(nodepath.SnapshotsDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
+	if errors.Is(err, safefs.ErrRefused) {
+		slog.Warn("Removing a snapshots directory that is not a directory", slog.String("path", nodepath.SnapshotsDir), slog.Any("err", err))
+		return safefs.RemovePath(nodepath.SnapshotsDir)
+	}
+	if err != nil {
+		return fmt.Errorf("while opening %s: %w", nodepath.SnapshotsDir, err)
+	}
+	defer snapshots.Close()
+	entries, err := fs.ReadDir(snapshots.FS(), ".")
 	if err != nil {
 		return fmt.Errorf("while listing %s: %w", nodepath.SnapshotsDir, err)
 	}
@@ -145,40 +195,70 @@ func MigrateSnapshotStateFiles() error {
 		if !entry.IsDir() || ateletpath.IsInternalDir(entry.Name()) {
 			continue
 		}
-		if err := migrateSnapshotStateFile(entry.Name()); err != nil {
+		if err := migrateSnapshotStateFile(snapshots, entry.Name()); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func migrateSnapshotStateFile(actorUID string) error {
+func migrateSnapshotStateFile(snapshots *os.Root, actorUID string) error {
 	from := ateletpath.NextSnapshotStateFile(actorUID)
-	data, err := os.ReadFile(from)
+	snapshotDir, err := safefs.OpenDir(snapshots, actorUID)
 	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if errors.Is(err, safefs.ErrRefused) {
+		slog.Warn("Skipping a snapshot directory that is not a directory", slog.String("actorUID", actorUID), slog.Any("err", err))
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("while opening %s: %w", filepath.Dir(from), err)
+	}
+	defer snapshotDir.Close()
+	data, err := safefs.ReadRegularFile(snapshotDir, stateFileName, maxStateFileBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if errors.Is(err, safefs.ErrRefused) {
+		slog.Warn("Removing a snapshot state file that is not a regular file", slog.String("actorUID", actorUID), slog.String("path", from), slog.Any("err", err))
+		if err := snapshotDir.RemoveAll(stateFileName); err != nil {
+			return fmt.Errorf("while removing %s: %w", from, err)
+		}
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("while reading %s: %w", from, err)
 	}
-	if _, err := os.Stat(ateletpath.ActorPath(actorUID)); errors.Is(err, os.ErrNotExist) {
+	if actorDir, err := actordirs.OpenActorDir(actorUID); errors.Is(err, os.ErrNotExist) {
 		slog.Warn("Removing the snapshot state file of an actor whose directory is gone", slog.String("actorUID", actorUID), slog.String("path", from))
+	} else if errors.Is(err, safefs.ErrRefused) {
+		slog.Warn("Skipping the snapshot state file of an actor whose directory is not a directory", slog.String("actorUID", actorUID), slog.Any("err", err))
+		return nil
 	} else if err != nil {
-		return fmt.Errorf("while checking the actor directory: %w", err)
+		return fmt.Errorf("while opening the actor directory: %w", err)
 	} else {
 		to := ateletpath.ActorSnapshotStateFile(actorUID)
-		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
-			return fmt.Errorf("while creating %s: %w", filepath.Dir(to), err)
+		// The rename cannot replace a directory, which only a worker puts
+		// there.
+		if fi, err := actorDir.Lstat(stateFileName); err == nil && fi.IsDir() {
+			slog.Warn("Removing a directory where the actor's snapshot state file belongs", slog.String("actorUID", actorUID), slog.String("path", to))
+			if err := actorDir.RemoveAll(stateFileName); err != nil {
+				actorDir.Close()
+				return fmt.Errorf("while removing %s: %w", to, err)
+			}
 		}
-		if err := atomicfile.WriteSync(to, data, 0o600); err != nil {
+		err := atomicfile.WriteSync(actorDir, stateFileName, data, 0o600)
+		actorDir.Close()
+		if err != nil {
 			return fmt.Errorf("while writing %s: %w", to, err)
 		}
 		slog.Info("Moved the actor's snapshot state file", slog.String("actorUID", actorUID), slog.String("from", from), slog.String("to", to))
 	}
-	if err := os.Remove(from); err != nil {
+	if err := snapshotDir.Remove(stateFileName); err != nil {
 		return fmt.Errorf("while removing %s: %w", from, err)
 	}
-	if err := os.Remove(ateletpath.ActorSnapshotPath(actorUID)); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
+	if err := snapshots.Remove(actorUID); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
 		slog.Warn("Failed to remove the actor's empty snapshot directory", slog.String("actorUID", actorUID), slog.Any("err", err))
 	}
 	return nil
