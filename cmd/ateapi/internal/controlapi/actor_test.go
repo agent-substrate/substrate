@@ -1004,6 +1004,7 @@ func TestCreateActor_GoldenTagDefault(t *testing.T) {
 				},
 			}
 			wantCode := codes.OK
+			var wantMsg string
 			switch scenario {
 			case "missing":
 				wantCode = codes.FailedPrecondition
@@ -1013,6 +1014,7 @@ func TestCreateActor_GoldenTagDefault(t *testing.T) {
 			case "wrong template":
 				tag.Status.ActorTemplateUid = "other"
 				wantCode = codes.FailedPrecondition
+				wantMsg = fmt.Sprintf("ActorTemplate uid %q (tag has %q)", tmpl.GetMetadata().GetUid(), tag.GetStatus().GetActorTemplateUid())
 			case "data scope":
 				tag.Status.Snapshot.Fidelity = ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES
 			}
@@ -1039,8 +1041,12 @@ func TestCreateActor_GoldenTagDefault(t *testing.T) {
 			}
 			svc := &ServiceImpl{gates: testGates, store: persistence}
 			created, err := svc.CreateActor(ctx, actor)
-			if apierror.Code(err) != wantCode {
+			st, _ := apierror.FromError(err)
+			if st.Code() != wantCode {
 				t.Fatalf("CreateActor = %v, want %v", err, wantCode)
+			}
+			if wantMsg != "" && !strings.Contains(st.Message(), wantMsg) {
+				t.Errorf("CreateActor error = %q, want it to contain %q", st.Message(), wantMsg)
 			}
 			if err != nil {
 				return
