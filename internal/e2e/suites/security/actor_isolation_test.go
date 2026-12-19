@@ -955,20 +955,13 @@ func supportsEgressActorJWTInjection() bool {
 // probe's resolver search path tries the fully qualified
 // echo.<ns>.svc.cluster.local first, and the actor's DNS only answers for
 // hostnames the policy allows, so both forms are listed.
-//
-// TODO(https://github.com/agent-substrate/substrate/issues/3286): atenet-egress
-// caches minted JWTs by (atespace, actorName, audiences, expiration) without
-// the actor UID, so use a per-run audience to keep local reruns from hitting
-// a cached token from the previous run's attacker UID. Once that is fixed,
-// use a fixed audience again and add a case for an actor recreated under the
-// same name.
 func actorJWTEchoRule(echoHost string) *ateapi.EgressRule {
 	rule := e2e.EgressAllowHTTP(echoHost, echoHost+".cluster.local")
 	rule.Http.Effects = &ateapi.HttpRuleEffects{
 		ReplaceHeaders: []*ateapi.CredentialHeader{{
 			Header: actorTokenHeader,
 			ActorJwt: &ateapi.ActorJwtSource{
-				Audiences:         []string{fmt.Sprintf("%s-%d", cp2aAudience, time.Now().UnixNano())},
+				Audiences:         []string{cp2aAudience},
 				ExpirationSeconds: 900,
 			},
 		}},

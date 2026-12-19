@@ -39,6 +39,11 @@ import (
 
 var testActor = resources.ActorRef{Atespace: "default", Name: "my-actor"}
 
+const (
+	testActorUID      = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+	otherTestActorUID = "4c73e15c-e122-455f-8138-397f83668bd6"
+)
+
 func testSource() *ateapi.TokenExchangeSource {
 	return &ateapi.TokenExchangeSource{
 		TokenUrl: "https://sts.example.com/token",
@@ -60,15 +65,17 @@ func testSource() *ateapi.TokenExchangeSource {
 // set, it instead blocks until its ctx ends and returns the bare ctx error,
 // as actorjwt.Minter does.
 type fakeMinter struct {
-	calls atomic.Int32
-	last  atomic.Pointer[ateapi.ActorJwtSource]
-	err   error
-	hang  bool
+	calls   atomic.Int32
+	last    atomic.Pointer[ateapi.ActorJwtSource]
+	lastUID atomic.Pointer[string]
+	err     error
+	hang    bool
 }
 
-func (m *fakeMinter) Token(ctx context.Context, _ resources.ActorRef, src *ateapi.ActorJwtSource, _ []byte) (string, error) {
+func (m *fakeMinter) Token(ctx context.Context, _ resources.ActorRef, actorUID string, src *ateapi.ActorJwtSource, _ []byte) (string, error) {
 	n := m.calls.Add(1)
 	m.last.Store(src)
+	m.lastUID.Store(&actorUID)
 	if m.hang {
 		<-ctx.Done()
 		return "", ctx.Err()
@@ -135,7 +142,7 @@ func newTestBroker(m *fakeMinter, e *fakeEndpoint) *Broker {
 
 func mustToken(t *testing.T, b *Broker, src *ateapi.TokenExchangeSource) string {
 	t.Helper()
-	token, err := b.Token(t.Context(), testActor, src)
+	token, err := b.Token(t.Context(), testActor, testActorUID, src)
 	if err != nil {
 		t.Fatalf("Token: %v", err)
 	}
@@ -234,7 +241,7 @@ func TestMissingPreconditions(t *testing.T) {
 			} else {
 				b = newTestBroker(minter, endpoint)
 			}
-			if _, err := b.Token(t.Context(), testActor, tt.src); status.Code(err) != codes.FailedPrecondition {
+			if _, err := b.Token(t.Context(), testActor, testActorUID, tt.src); status.Code(err) != codes.FailedPrecondition {
 				t.Errorf("Token error = %v, want FailedPrecondition", err)
 			}
 			if minter.calls.Load() != 0 || endpoint.calls.Load() != 0 {
@@ -275,7 +282,7 @@ func TestExchangeOutlivesCaller(t *testing.T) {
 		b := newTestBroker(&fakeMinter{}, endpoint)
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 		defer cancel()
-		if _, err := b.Token(ctx, testActor, testSource()); status.Code(err) != codes.DeadlineExceeded {
+		if _, err := b.Token(ctx, testActor, testActorUID, testSource()); status.Code(err) != codes.DeadlineExceeded {
 			t.Fatalf("Token error = %v, want code DeadlineExceeded", err)
 		}
 		close(endpoint.gate)
@@ -297,7 +304,7 @@ func TestHungExchangeTimesOut(t *testing.T) {
 		b := newTestBroker(&fakeMinter{}, endpoint)
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 		defer cancel()
-		if _, err := b.Token(ctx, testActor, testSource()); err == nil {
+		if _, err := b.Token(ctx, testActor, testActorUID, testSource()); err == nil {
 			t.Fatal("Token succeeded, want an error")
 		}
 		// Just before the deadline, a new caller joins the stuck exchange
@@ -305,7 +312,7 @@ func TestHungExchangeTimesOut(t *testing.T) {
 		time.Sleep(exchangeTimeout - 4*time.Second - time.Second)
 		ctx2, cancel2 := context.WithTimeout(t.Context(), 500*time.Millisecond)
 		defer cancel2()
-		if _, err := b.Token(ctx2, testActor, testSource()); status.Code(err) != codes.DeadlineExceeded {
+		if _, err := b.Token(ctx2, testActor, testActorUID, testSource()); status.Code(err) != codes.DeadlineExceeded {
 			t.Fatalf("Token before the deadline: error = %v, want code DeadlineExceeded", err)
 		}
 		if n := endpoint.calls.Load(); n != 1 {
@@ -323,11 +330,13 @@ func TestKeyOnActorAndEverythingSent(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		actor    resources.ActorRef
+		actorUID string
 		mutate   func(*ateapi.TokenExchangeSource)
 		wantSame bool
 	}{
 		{name: "another actor", actor: resources.ActorRef{Atespace: "default", Name: "other"}},
 		{name: "another atespace", actor: resources.ActorRef{Atespace: "other", Name: "my-actor"}},
+		{name: "another actor UID", actorUID: otherTestActorUID},
 		{name: "atespace and name boundary", actor: resources.ActorRef{Atespace: "default/my", Name: "actor"}},
 		{name: "another token URL", mutate: func(s *ateapi.TokenExchangeSource) { s.TokenUrl = "https://sts.example.com/v2/token" }},
 		{name: "another subject JWT audience", mutate: func(s *ateapi.TokenExchangeSource) {
@@ -351,14 +360,17 @@ func TestKeyOnActorAndEverythingSent(t *testing.T) {
 			endpoint := &fakeEndpoint{expiresIn: `,"expires_in":900`}
 			b := newTestBroker(&fakeMinter{}, endpoint)
 			first := mustToken(t, b, testSource())
-			actor, src := testActor, testSource()
+			actor, actorUID, src := testActor, testActorUID, testSource()
 			if tt.actor != (resources.ActorRef{}) {
 				actor = tt.actor
+			}
+			if tt.actorUID != "" {
+				actorUID = tt.actorUID
 			}
 			if tt.mutate != nil {
 				tt.mutate(src)
 			}
-			second, err := b.Token(t.Context(), actor, src)
+			second, err := b.Token(t.Context(), actor, actorUID, src)
 			if err != nil {
 				t.Fatalf("Token: %v", err)
 			}
@@ -381,7 +393,7 @@ func TestKeyOnActorAndEverythingSent(t *testing.T) {
 func TestMintErrorWrapsErrMint(t *testing.T) {
 	endpoint := &fakeEndpoint{}
 	b := newTestBroker(&fakeMinter{err: status.Error(codes.NotFound, "actor not found")}, endpoint)
-	_, err := b.Token(t.Context(), testActor, testSource())
+	_, err := b.Token(t.Context(), testActor, testActorUID, testSource())
 	if !errors.Is(err, ErrMint) || status.Code(err) != codes.NotFound {
 		t.Errorf("Token error = %v, want ErrMint with code NotFound", err)
 	}
@@ -393,7 +405,7 @@ func TestMintErrorWrapsErrMint(t *testing.T) {
 func TestDoNotCacheErrors(t *testing.T) {
 	endpoint := &fakeEndpoint{status: http.StatusServiceUnavailable}
 	b := newTestBroker(&fakeMinter{}, endpoint)
-	_, err := b.Token(t.Context(), testActor, testSource())
+	_, err := b.Token(t.Context(), testActor, testActorUID, testSource())
 	if status.Code(err) != codes.Unavailable || errors.Is(err, ErrMint) {
 		t.Fatalf("Token error = %v, want code Unavailable without ErrMint", err)
 	}
@@ -411,7 +423,7 @@ func TestMintTimeoutIsDeadlineExceeded(t *testing.T) {
 		b := newTestBroker(&fakeMinter{hang: true}, endpoint)
 		ctx, cancel := context.WithTimeout(t.Context(), 2*exchangeTimeout)
 		defer cancel()
-		_, err := b.Token(ctx, testActor, testSource())
+		_, err := b.Token(ctx, testActor, testActorUID, testSource())
 		if !errors.Is(err, ErrMint) || status.Code(err) != codes.DeadlineExceeded {
 			t.Errorf("Token error = %v (code %v), want ErrMint with code DeadlineExceeded", err, status.Code(err))
 		}
@@ -425,7 +437,7 @@ func TestDoNotCacheMintErrors(t *testing.T) {
 	minter := &fakeMinter{err: status.Error(codes.Unavailable, "ateapi unavailable")}
 	endpoint := &fakeEndpoint{expiresIn: `,"expires_in":900`}
 	b := newTestBroker(minter, endpoint)
-	if _, err := b.Token(t.Context(), testActor, testSource()); !errors.Is(err, ErrMint) {
+	if _, err := b.Token(t.Context(), testActor, testActorUID, testSource()); !errors.Is(err, ErrMint) {
 		t.Fatalf("Token error = %v, want ErrMint", err)
 	}
 	minter.err = nil
@@ -446,7 +458,7 @@ func TestCallerCancelIsCanceled(t *testing.T) {
 			synctest.Wait()
 			cancel()
 		}()
-		if _, err := b.Token(ctx, testActor, testSource()); status.Code(err) != codes.Canceled {
+		if _, err := b.Token(ctx, testActor, testActorUID, testSource()); status.Code(err) != codes.Canceled {
 			t.Errorf("Token error = %v, want code Canceled", err)
 		}
 		close(endpoint.gate)
@@ -458,7 +470,7 @@ func TestAlreadyCanceledCallerDoesNotExchange(t *testing.T) {
 	b := newTestBroker(minter, endpoint)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := b.Token(ctx, testActor, testSource()); status.Code(err) != codes.Canceled {
+	if _, err := b.Token(ctx, testActor, testActorUID, testSource()); status.Code(err) != codes.Canceled {
 		t.Errorf("Token error = %v, want code Canceled", err)
 	}
 	if minter.calls.Load() != 0 || endpoint.calls.Load() != 0 {
@@ -472,7 +484,7 @@ func TestLiveCallerSeesExchangeTimeout(t *testing.T) {
 		b := newTestBroker(&fakeMinter{}, endpoint)
 		ctx, cancel := context.WithTimeout(t.Context(), 2*exchangeTimeout)
 		defer cancel()
-		if _, err := b.Token(ctx, testActor, testSource()); status.Code(err) != codes.DeadlineExceeded || errors.Is(err, ErrMint) {
+		if _, err := b.Token(ctx, testActor, testActorUID, testSource()); status.Code(err) != codes.DeadlineExceeded || errors.Is(err, ErrMint) {
 			t.Errorf("Token error = %v, want code DeadlineExceeded without ErrMint", err)
 		}
 		close(endpoint.gate)
@@ -481,11 +493,11 @@ func TestLiveCallerSeesExchangeTimeout(t *testing.T) {
 
 func TestNilBrokerAndNilMinterReturnFailedPrecondition(t *testing.T) {
 	var nilBroker *Broker
-	if _, err := nilBroker.Token(t.Context(), testActor, testSource()); status.Code(err) != codes.FailedPrecondition {
+	if _, err := nilBroker.Token(t.Context(), testActor, testActorUID, testSource()); status.Code(err) != codes.FailedPrecondition {
 		t.Errorf("nil Broker: error = %v, want FailedPrecondition", err)
 	}
 	b := NewBroker(nil, &Client{})
-	if _, err := b.Token(t.Context(), testActor, testSource()); status.Code(err) != codes.FailedPrecondition {
+	if _, err := b.Token(t.Context(), testActor, testActorUID, testSource()); status.Code(err) != codes.FailedPrecondition {
 		t.Errorf("nil minter: error = %v, want FailedPrecondition", err)
 	}
 }
@@ -500,7 +512,7 @@ func TestDetachedMintCanceledMapsToUnavailable(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			b := newTestBroker(&fakeMinter{err: tt.err}, &fakeEndpoint{})
-			_, err := b.Token(t.Context(), testActor, testSource())
+			_, err := b.Token(t.Context(), testActor, testActorUID, testSource())
 			if !errors.Is(err, ErrMint) || status.Code(err) != codes.Unavailable {
 				t.Errorf("Token error = %v (code %v), want ErrMint with code Unavailable", err, status.Code(err))
 			}
@@ -514,7 +526,7 @@ func TestRejectsOversizedTokens(t *testing.T) {
 		token:     strings.Repeat("a", maxAccessTokenBytes+1),
 	}
 	b := newTestBroker(&fakeMinter{}, endpoint)
-	if _, err := b.Token(t.Context(), testActor, testSource()); status.Code(err) != codes.FailedPrecondition {
+	if _, err := b.Token(t.Context(), testActor, testActorUID, testSource()); status.Code(err) != codes.FailedPrecondition {
 		t.Errorf("Token error = %v, want code FailedPrecondition", err)
 	}
 }
@@ -529,7 +541,7 @@ func TestExchangeSnapshotsCallerSource(t *testing.T) {
 			synctest.Wait()
 			cancel()
 		}()
-		if _, err := b.Token(ctx, testActor, src); status.Code(err) != codes.Canceled {
+		if _, err := b.Token(ctx, testActor, testActorUID, src); status.Code(err) != codes.Canceled {
 			t.Fatalf("Token error = %v, want Canceled", err)
 		}
 		// Mutate caller's proto while the detached exchange is still in flight.
@@ -543,6 +555,9 @@ func TestExchangeSnapshotsCallerSource(t *testing.T) {
 		wantMint := &ateapi.ActorJwtSource{Audiences: []string{"https://sts.example.com"}, ExpirationSeconds: 3600}
 		if got := minter.last.Load(); !proto.Equal(got, wantMint) {
 			t.Errorf("detached mint saw %v, want original %v", got, wantMint)
+		}
+		if got := minter.lastUID.Load(); got == nil || *got != testActorUID {
+			t.Errorf("detached mint saw actor UID %v, want %q", got, testActorUID)
 		}
 		if got := endpoint.lastForm.Load().Get("requested_token_type"); got != tokenTypeAccessToken {
 			t.Errorf("detached exchange saw requested_token_type %q, want %q", got, tokenTypeAccessToken)
@@ -632,7 +647,7 @@ func TestFollowerSurvivesLeaderCancel(t *testing.T) {
 		leaderCtx, cancelLeader := context.WithCancel(t.Context())
 		leaderErr := make(chan error, 1)
 		go func() {
-			_, err := b.Token(leaderCtx, testActor, testSource())
+			_, err := b.Token(leaderCtx, testActor, testActorUID, testSource())
 			leaderErr <- err
 		}()
 		synctest.Wait()

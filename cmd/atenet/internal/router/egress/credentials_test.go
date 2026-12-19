@@ -427,11 +427,28 @@ func TestActorJWTInjection(t *testing.T) {
 			}
 			want := &ateapi.MintActorJwtRequest{
 				Actor:             &ateapi.ObjectRef{Atespace: testEgressAtespace, Name: testEgressActor},
+				ActorUid:          testEgressActorUID,
 				Audiences:         []string{"https://api.example.com"},
 				ExpirationSeconds: 900,
 			}
 			if got := client.lastMint.Load(); !proto.Equal(got, want) {
 				t.Errorf("MintActorJwt request = %v, want %v", got, want)
+			}
+
+			const recreatedUID = "4c73e15c-e122-455f-8138-397f83668bd6"
+			res2, err := h.HandleRequestHeaders(context.Background(),
+				withAuthorization(innerMetadata(leg, "GET", "api.example.com", map[string]string{
+					extproc.ActorUIDFilterStateAttribute: recreatedUID,
+				})))
+			if err != nil {
+				t.Fatalf("HandleRequestHeaders for recreated actor: %v", err)
+			}
+			got2 := string(res2.Response.GetResponse().GetHeaderMutation().GetSetHeaders()[0].GetHeader().GetRawValue())
+			if got2 != "Bearer jwt-2" {
+				t.Errorf("recreated actor header value = %q, want %q", got2, "Bearer jwt-2")
+			}
+			if got := client.lastMint.Load().GetActorUid(); got != recreatedUID {
+				t.Errorf("recreated actor MintActorJwt actor_uid = %q, want %q", got, recreatedUID)
 			}
 		})
 	}
@@ -457,10 +474,13 @@ func TestActorJWTInjectionDenials(t *testing.T) {
 	tests := []struct {
 		name    string
 		header  string // authorization unless set
+		attrs   map[string]string
 		mintErr error
 		want    envoy_type.StatusCode
 	}{
 		{name: "actor deleted", mintErr: status.Error(codes.NotFound, "actor not found"), want: envoy_type.StatusCode_Forbidden},
+		{name: "actor recreated", mintErr: status.Error(codes.Aborted, "actor replaced"), want: envoy_type.StatusCode_Forbidden},
+		{name: "missing actor uid", attrs: map[string]string{extproc.ActorUIDFilterStateAttribute: ""}, want: envoy_type.StatusCode_InternalServerError},
 		{name: "ateapi unavailable", mintErr: status.Error(codes.Unavailable, "ateapi is down"), want: envoy_type.StatusCode_ServiceUnavailable},
 		{name: "mint timed out", mintErr: status.Error(codes.DeadlineExceeded, "deadline exceeded"), want: envoy_type.StatusCode_ServiceUnavailable},
 		{name: "gateway may not mint", mintErr: status.Error(codes.PermissionDenied, "denied"), want: envoy_type.StatusCode_InternalServerError},
@@ -478,10 +498,13 @@ func TestActorJWTInjectionDenials(t *testing.T) {
 						mintErr: tc.mintErr,
 					}
 					h := New(mock, nil, 0, nil, actorjwt.New(mock), nil, nil)
-					md := innerMetadata(leg, "GET", "api.example.com", nil)
+					md := innerMetadata(leg, "GET", "api.example.com", tc.attrs)
 					md.Headers[header] = "placeholder"
 					_, err := h.HandleRequestHeaders(context.Background(), md)
 					wantStatus(t, err, tc.want)
+					if tc.attrs != nil && mock.mintCalls.Load() != 0 {
+						t.Errorf("MintActorJwt calls = %d, want 0 without an actor UID", mock.mintCalls.Load())
+					}
 				})
 			}
 		})
@@ -569,7 +592,7 @@ func newTokenExchangeHandler(client ateapi.ControlClient, tokenClient *tokenexch
 func TestTokenExchangeInjection(t *testing.T) {
 	for _, leg := range requestLegs {
 		t.Run(leg, func(t *testing.T) {
-			tokenURL, tokenClient, _ := tokenEndpoint(t, http.StatusOK, `{"access_token":"exchanged","expires_in":900}`)
+			tokenURL, tokenClient, exchanges := tokenEndpoint(t, http.StatusOK, `{"access_token":"exchanged","expires_in":900}`)
 			client := &egressMockClient{actor: runningActor(), policy: replaceHeadersPolicy(leg, tokenExchangeHeader("authorization", tokenURL))}
 			h := newTokenExchangeHandler(client, tokenClient)
 
@@ -590,11 +613,26 @@ func TestTokenExchangeInjection(t *testing.T) {
 			}
 			want := &ateapi.MintActorJwtRequest{
 				Actor:             &ateapi.ObjectRef{Atespace: testEgressAtespace, Name: testEgressActor},
+				ActorUid:          testEgressActorUID,
 				Audiences:         []string{"https://sts.example.com"},
 				ExpirationSeconds: 900,
 			}
 			if got := client.lastMint.Load(); !proto.Equal(got, want) {
 				t.Errorf("MintActorJwt request = %v, want %v", got, want)
+			}
+
+			const recreatedUID = "4c73e15c-e122-455f-8138-397f83668bd6"
+			if _, err := h.HandleRequestHeaders(context.Background(),
+				withAuthorization(innerMetadata(leg, "GET", "api.example.com", map[string]string{
+					extproc.ActorUIDFilterStateAttribute: recreatedUID,
+				}))); err != nil {
+				t.Fatalf("HandleRequestHeaders for recreated actor: %v", err)
+			}
+			if got := exchanges.Load(); got != 2 {
+				t.Errorf("token exchanges = %d, want 2 after actor UID change", got)
+			}
+			if got := client.lastMint.Load().GetActorUid(); got != recreatedUID {
+				t.Errorf("recreated actor MintActorJwt actor_uid = %q, want %q", got, recreatedUID)
 			}
 		})
 	}
@@ -623,6 +661,7 @@ func TestTokenExchangeDenials(t *testing.T) {
 		name    string
 		status  int
 		body    string
+		attrs   map[string]string
 		mintErr error
 		want    envoy_type.StatusCode
 	}{
@@ -630,6 +669,8 @@ func TestTokenExchangeDenials(t *testing.T) {
 		{name: "endpoint unavailable", status: http.StatusServiceUnavailable, want: envoy_type.StatusCode_ServiceUnavailable},
 		{name: "endpoint rejects the request", status: http.StatusBadRequest, body: `{"error":"invalid_request"}`, want: envoy_type.StatusCode_InternalServerError},
 		{name: "actor deleted", status: http.StatusOK, body: issued, mintErr: status.Error(codes.NotFound, "actor not found"), want: envoy_type.StatusCode_Forbidden},
+		{name: "actor recreated", status: http.StatusOK, body: issued, mintErr: status.Error(codes.Aborted, "actor replaced"), want: envoy_type.StatusCode_Forbidden},
+		{name: "missing actor uid", status: http.StatusOK, body: issued, attrs: map[string]string{extproc.ActorUIDFilterStateAttribute: ""}, want: envoy_type.StatusCode_InternalServerError},
 		{name: "ateapi unavailable", status: http.StatusOK, body: issued, mintErr: status.Error(codes.Unavailable, "ateapi is down"), want: envoy_type.StatusCode_ServiceUnavailable},
 		{name: "ateapi canceled while caller live", status: http.StatusOK, body: issued, mintErr: status.Error(codes.Canceled, "server draining"), want: envoy_type.StatusCode_ServiceUnavailable},
 		{name: "gateway may not mint", status: http.StatusOK, body: issued, mintErr: status.Error(codes.PermissionDenied, "denied"), want: envoy_type.StatusCode_InternalServerError},
@@ -638,12 +679,16 @@ func TestTokenExchangeDenials(t *testing.T) {
 		t.Run(leg, func(t *testing.T) {
 			for _, tc := range tests {
 				t.Run(tc.name, func(t *testing.T) {
-					tokenURL, tokenClient, _ := tokenEndpoint(t, tc.status, tc.body)
+					tokenURL, tokenClient, exchanges := tokenEndpoint(t, tc.status, tc.body)
 					policy := replaceHeadersPolicy(leg, tokenExchangeHeader("authorization", tokenURL))
-					h := newTokenExchangeHandler(&egressMockClient{actor: runningActor(), policy: policy, mintErr: tc.mintErr}, tokenClient)
+					mock := &egressMockClient{actor: runningActor(), policy: policy, mintErr: tc.mintErr}
+					h := newTokenExchangeHandler(mock, tokenClient)
 					_, err := h.HandleRequestHeaders(context.Background(),
-						withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil)))
+						withAuthorization(innerMetadata(leg, "GET", "api.example.com", tc.attrs)))
 					wantStatus(t, err, tc.want)
+					if tc.attrs != nil && (mock.mintCalls.Load() != 0 || exchanges.Load() != 0) {
+						t.Errorf("calls = (%d mint, %d exchange), want (0, 0) without an actor UID", mock.mintCalls.Load(), exchanges.Load())
+					}
 					var re *extproc.ReqError
 					if errors.As(err, &re) && re.Error() != deniedBody {
 						t.Errorf("denial body = %q, want %q", re.Error(), deniedBody)

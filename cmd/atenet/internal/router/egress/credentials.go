@@ -104,7 +104,7 @@ func mapTokenExchangeError(err error) error {
 // having no provider configured for a credential_uri entry. Actor JWTs and
 // token exchanges need no provider. Actor JWTs are bound to clientCert when
 // the rule selects one.
-func (h *Handler) applyEffects(ctx context.Context, ref resources.ActorRef, dest egresspolicy.Destination, headers map[string]string, effects *ateapi.HttpRuleEffects, clientCert *clientCert) ([]*corev3.HeaderValueOption, error) {
+func (h *Handler) applyEffects(ctx context.Context, ref resources.ActorRef, actorUID string, dest egresspolicy.Destination, headers map[string]string, effects *ateapi.HttpRuleEffects, clientCert *clientCert) ([]*corev3.HeaderValueOption, error) {
 	var injections []*ateapi.CredentialHeader
 	for _, inj := range effects.GetReplaceHeaders() {
 		if _, ok := headers[strings.ToLower(inj.GetHeader())]; ok {
@@ -131,12 +131,12 @@ func (h *Handler) applyEffects(ctx context.Context, ref resources.ActorRef, dest
 			if clientCert != nil {
 				certSHA256 = clientCert.leafSHA256
 			}
-			secret, err = h.actorJWT(ctx, ref, dest, inj.GetActorJwt(), certSHA256)
+			secret, err = h.actorJWT(ctx, ref, actorUID, dest, inj.GetActorJwt(), certSHA256)
 			if err != nil {
 				return nil, fmt.Errorf("minting an actor JWT for header %s: %w", inj.GetHeader(), err)
 			}
 		case inj.GetTokenExchange() != nil:
-			secret, err = h.exchangedToken(ctx, ref, dest, inj.GetTokenExchange())
+			secret, err = h.exchangedToken(ctx, ref, actorUID, dest, inj.GetTokenExchange())
 			if err != nil {
 				return nil, fmt.Errorf("exchanging a token for header %s: %w", inj.GetHeader(), err)
 			}
@@ -164,11 +164,16 @@ func (h *Handler) applyEffects(ctx context.Context, ref resources.ActorRef, dest
 	return setHeaders, nil
 }
 
-// actorJWT mints the JWT src asks for, bound to the client certificate
-// certSHA256 digests when it is set. Every error it returns is already a
-// client-facing denial.
-func (h *Handler) actorJWT(ctx context.Context, ref resources.ActorRef, dest egresspolicy.Destination, src *ateapi.ActorJwtSource, certSHA256 []byte) ([]byte, error) {
-	jwt, err := h.actorJWTs.Token(ctx, ref, src, certSHA256)
+// actorJWT mints the JWT src asks for, bound to actorUID and to the client
+// certificate certSHA256 digests when it is set. Every error it returns is
+// already a client-facing denial.
+func (h *Handler) actorJWT(ctx context.Context, ref resources.ActorRef, actorUID string, dest egresspolicy.Destination, src *ateapi.ActorJwtSource, certSHA256 []byte) ([]byte, error) {
+	if actorUID == "" {
+		slog.ErrorContext(ctx, "egress denied: the tunnel carries no actor UID to mint an actor JWT for",
+			slog.Any("actor", ref), slog.String("host", dest.Hostname))
+		return nil, extproc.NewReqError(envoy_type.StatusCode_InternalServerError, deniedBody)
+	}
+	jwt, err := h.actorJWTs.Token(ctx, ref, actorUID, src, certSHA256)
 	if err != nil {
 		slog.ErrorContext(ctx, "egress denied: actor JWT mint failed",
 			slog.Any("actor", ref), slog.String("host", dest.Hostname), slog.Any("audiences", src.GetAudiences()), slog.Any("err", err))
@@ -177,15 +182,20 @@ func (h *Handler) actorJWT(ctx context.Context, ref resources.ActorRef, dest egr
 	return []byte(jwt), nil
 }
 
-// exchangedToken exchanges an actor JWT for the token src asks for.
-// Every error it returns is already a client-facing denial.
-func (h *Handler) exchangedToken(ctx context.Context, ref resources.ActorRef, dest egresspolicy.Destination, src *ateapi.TokenExchangeSource) ([]byte, error) {
+// exchangedToken exchanges an actor JWT bound to actorUID for the token src
+// asks for. Every error it returns is already a client-facing denial.
+func (h *Handler) exchangedToken(ctx context.Context, ref resources.ActorRef, actorUID string, dest egresspolicy.Destination, src *ateapi.TokenExchangeSource) ([]byte, error) {
 	if _, ok := egresspolicy.TokenURLDestination(src.GetTokenUrl()); !ok {
 		slog.ErrorContext(ctx, "egress denied: token exchange URL is invalid",
 			slog.Any("actor", ref), slog.String("host", dialHost(dest)), slog.String("tokenURL", src.GetTokenUrl()))
 		return nil, extproc.NewReqError(envoy_type.StatusCode_InternalServerError, deniedBody)
 	}
-	token, err := h.tokens.Token(ctx, ref, src)
+	if actorUID == "" {
+		slog.ErrorContext(ctx, "egress denied: the tunnel carries no actor UID to exchange a token for",
+			slog.Any("actor", ref), slog.String("host", dialHost(dest)))
+		return nil, extproc.NewReqError(envoy_type.StatusCode_InternalServerError, deniedBody)
+	}
+	token, err := h.tokens.Token(ctx, ref, actorUID, src)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) && status.Code(err) == codes.Canceled && !errors.Is(err, tokenexchange.ErrMint) {
 			slog.DebugContext(ctx, "token exchange abandoned by the caller",

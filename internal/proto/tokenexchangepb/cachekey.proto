@@ -36,4 +36,5 @@ message TokenCacheKey {
   repeated string scopes = 8;
   string requested_token_type = 9;
   repeated FormEntry additional_parameters = 10;
+  string actor_uid = 11;
 }

@@ -44,6 +44,9 @@ type AtenetDataplane interface {
 	// SupportsIngressCache reports whether the dataplane implements the
 	// IngressCache preview gate.
 	SupportsIngressCache() bool
+	// SupportsActorUIDTokenBinding reports whether the dataplane binds actor
+	// JWTs and exchanged tokens to the actor UID carried by the worker cert.
+	SupportsActorUIDTokenBinding() bool
 }
 
 // EgressConnectStats holds the delta of egress CONNECT connections and requests
@@ -102,6 +105,8 @@ func isEgressPolicyDenied(status int, body string) bool {
 func (envoyAtenetDataplane) PlatformMetricPrefixes(prefixes []string) []string { return prefixes }
 
 func (envoyAtenetDataplane) SupportsIngressCache() bool { return true }
+
+func (envoyAtenetDataplane) SupportsActorUIDTokenBinding() bool { return true }
 
 func (envoyAtenetDataplane) RouteDurationSeen(_ context.Context, collectorScrape string) (bool, error) {
 	return len(MissingPlatformMetrics(collectorScrape, []string{"atenet_router_route_duration"})) == 0, nil
@@ -248,6 +253,8 @@ func (agentGatewayAtenetDataplane) EgressRequestStats(_, _ string) EgressRequest
 // AgentGateway resolves every request through its own routing and has no
 // ingress-cache filter.
 func (agentGatewayAtenetDataplane) SupportsIngressCache() bool { return false }
+
+func (agentGatewayAtenetDataplane) SupportsActorUIDTokenBinding() bool { return false }
 
 type agentGatewayParkingObserver struct{}
 

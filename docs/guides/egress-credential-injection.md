@@ -353,11 +353,11 @@ different certificates never share a connection to the origin.
 | Provider returns an empty credential, or one containing control characters | **503**, fail closed |
 | URI names a provider class this gateway does not serve; unusable header name; unparseable URI | **500** (Envoy) or **403** (agentgateway), fail closed |
 | Request decided by an `http` or `https` rule, carries the header of an `actorJwt` entry, mint succeeds | Header value replaced with the prefix and the actor's JWT, with or without a provider |
-| `actorJwt` entry, the actor no longer exists | **403**, fail closed |
+| `actorJwt` entry, on cache miss when the actor no longer exists, or was deleted and recreated since the tunnel opened (Envoy) | **403**, fail closed |
 | `actorJwt` entry, ateapi unreachable or timed out | **503**, fail closed but retryable |
 | `actorJwt` entry, any other mint failure | **500** (Envoy) or **403** (agentgateway), fail closed |
 | Request decided by an `http` or `https` rule, carries the header of a `tokenExchange` entry, exchange succeeds | Header value replaced with the prefix and the exchanged token, with or without a provider |
-| `tokenExchange` entry, the actor no longer exists (once neither the exchanged token nor the subject JWT is cached), or the endpoint refuses the exchange (`invalid_grant`, `invalid_target`, `unauthorized_client`, or `invalid_scope` with a 400 or 401, or any 403) | **403**, fail closed |
+| `tokenExchange` entry, on cache miss (once neither the exchanged token nor the subject JWT is cached) when the actor no longer exists, or was deleted and recreated since the tunnel opened (Envoy), or the endpoint refuses the exchange (`invalid_grant`, `invalid_target`, `unauthorized_client`, or `invalid_scope` with a 400 or 401, or any 403) | **403**, fail closed |
 | `tokenExchange` entry, ateapi or the endpoint unreachable or timed out, including a TLS failure; the endpoint answers 429 or 5xx, or a 200 without a usable access token | **503**, fail closed but retryable |
 | `tokenExchange` entry, any other endpoint answer, including other 4xx errors, redirects, and access tokens over 16 KiB, or any other mint failure | **500**, fail closed |
 | Request decided by a rule with a client certificate, gateway started without `--client-cert-sds-uds-path` | **500**, fail closed |
@@ -598,16 +598,12 @@ and recreated, the channel can sit in connect backoff for up to a couple of
 minutes before re-resolving; injection fails closed with 503 (deliberately
 retryable) until it reconnects.
 
-**Actor JWTs and exchanged tokens follow the actor's name.** The gateway
-caches both by actor name. An actor that is deleted and recreated under the
-same name can get its predecessor's token until that token's refresh point:
-up to two thirds of its lifetime for an actor JWT (up to 40 minutes for a
-one-hour JWT), and up to two thirds of its lifetime (60 seconds without
-`expires_in`) for an exchanged token. Because a fresh exchange after the
-exchanged token expires can still reuse the predecessor's cached subject JWT,
-the combined stale-UID window for exchanged tokens is up to the subject JWT
-cache window plus the exchanged token cache window. An actor JWT's UID claim
-then names the old actor.
+**Actor JWTs and exchanged tokens follow the actor's UID on Envoy.** The Envoy
+egress gateway reads the actor UID from the tunnel's worker certificate, sends
+it on `MintActorJwt`, and keys both its actor JWT and token-exchange caches by
+UID so a recreated actor gets its own tokens immediately. The `agentgateway`
+dataplane does not yet send `actor_uid` on `MintActorJwt`
+([#2208](https://github.com/agent-substrate/substrate/issues/2208)).
 
 **The reference provider caches Secrets.** It reuses each Secret it reads for
 `--secret-cache-ttl` (10s by default; 0 disables the cache). A rotated value,
