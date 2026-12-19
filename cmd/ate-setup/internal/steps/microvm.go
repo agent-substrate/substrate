@@ -71,7 +71,7 @@ const (
 	microvmSandboxConfigName     = "microvm"
 
 	// Keep in sync with manifests/ate-install/kind/rustfs.yaml.
-	rustfsAWSCLIImage = "amazon/aws-cli:2.38.5@sha256:c8156a0e74e13929a42d7e60f0d4e14e7d28d980cd21822505d4bff80e5460c1"
+	rustfsAWSCLIImage = "amazon/aws-cli:2.44.2@sha256:8e55a5c3781f1955396e0192a05385a2f654796a17f77dee5180ea34a7dac315"
 
 	kataSharePrefix      = "opt/kata/share/kata-containers/"
 	kataKernelSymlink    = "opt/kata/share/kata-containers/vmlinux.container"
