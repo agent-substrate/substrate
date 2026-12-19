@@ -487,7 +487,7 @@ func extractEntry(root *os.Root, tr *tar.Reader, hdr *tar.Header, name string, d
 		if err := replaceExisting(root, name); err != nil {
 			return err
 		}
-		if err := createFifo(root, name, mode); err != nil {
+		if err := CreateFifo(root, name, mode); err != nil {
 			return err
 		}
 		return restoreMeta(root, name, hdr)
@@ -597,7 +597,7 @@ func restoreMeta(root *os.Root, name string, hdr *tar.Header) error {
 // tests gate on it.
 //
 // The target is addressed THROUGH its parent directory opened via root (the
-// same containment pattern createFifo and createDevice use), never by joining
+// same containment pattern CreateFifo and createDevice use), never by joining
 // a host path: a symlinked intermediate component in a crafted archive must
 // not redirect the write outside the extraction dir. The final component is
 // addressed path-wise under /proc/self/fd/<parent> rather than by opening the

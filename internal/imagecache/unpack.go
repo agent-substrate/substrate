@@ -200,13 +200,13 @@ func unpackLayer(ctx context.Context, tarData io.Reader, root *os.Root) (*whiteo
 			continue
 		}
 
-		// Skip device nodes like rootless containerd does: an image must never
-		// grant device access, and the runtime provides /dev.
+		// Skip device nodes like rootless containerd: an image must never grant
+		// device access (the runtime provides /dev).
 		if hdr.Typeflag == tar.TypeChar || hdr.Typeflag == tar.TypeBlock {
 			if err := replaceExisting(name, "device node"); err != nil {
 				return nil, 0, err
 			}
-			slog.DebugContext(ctx, "Skipping device node in image layer", slog.String("name", name))
+			slog.DebugContext(ctx, "Skipping device node in image layer", slog.String("name", name), slog.String("typeflag", string([]byte{hdr.Typeflag})))
 			continue
 		}
 
@@ -366,6 +366,23 @@ func unpackLayer(ctx context.Context, tarData io.Reader, root *os.Root) (*whiteo
 			}
 			// No mtime to restore: the link shares the target's inode, which
 			// already has the target entry's mtime.
+
+		case tar.TypeFifo:
+			if err := replaceExisting(name, "fifo"); err != nil {
+				return nil, 0, err
+			}
+			if err := tarutil.CreateFifo(root, name, mode); err != nil {
+				return nil, 0, fmt.Errorf("while creating fifo %q: %w", name, err)
+			}
+			if err := tarutil.Lchown(root, name, hdr); err != nil {
+				return nil, 0, err
+			}
+			if err := setFileMode(root, name, tarutil.Mode(hdr)); err != nil {
+				return nil, 0, err
+			}
+			if err := restoreModTime(root, name, hdr.ModTime); err != nil {
+				return nil, 0, err
+			}
 
 		default:
 			tfStr := string([]byte{hdr.Typeflag})
