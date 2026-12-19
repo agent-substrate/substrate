@@ -20,7 +20,8 @@
 // The logger attaches trace context only to lifecycle events. A forwarder
 // goroutine covers a whole container stream and cannot tell which request
 // produced a given line. Actor-supplied trace_id/span_id fields pass through
-// unless the line exceeds maxLineBytes and is logged as text chunks.
+// unless the line is logged as text: it exceeds maxLineBytes, or the logger
+// was built WithTextOnly.
 package actorlog
 
 import (
@@ -65,6 +66,19 @@ func NewSyncedWriter(w io.Writer) *SyncedWriter {
 type ActorLogger struct {
 	writer    io.Writer
 	labelsKey string
+	textOnly  bool
+}
+
+// Option configures an ActorLogger.
+type Option func(*ActorLogger)
+
+// WithTextOnly sets whether every line of container output is logged as text
+// in the message field. A JSON object line then keeps its fields inside
+// message, so the record's other keys are only the ones the logger writes.
+func WithTextOnly(textOnly bool) Option {
+	return func(al *ActorLogger) {
+		al.textOnly = textOnly
+	}
 }
 
 // The two spellings of the label group. Cloud Logging promotes the second into
@@ -84,11 +98,15 @@ func labelsKeyFor(isOnGCE bool) string {
 }
 
 // NewActorLogger creates a new ActorLogger wrapping the provided destination writer.
-func NewActorLogger(w io.Writer, isOnGCE bool) *ActorLogger {
-	return &ActorLogger{
+func NewActorLogger(w io.Writer, isOnGCE bool, opts ...Option) *ActorLogger {
+	al := &ActorLogger{
 		writer:    w,
 		labelsKey: labelsKeyFor(isOnGCE),
 	}
+	for _, opt := range opts {
+		opt(al)
+	}
+	return al
 }
 
 // EmitLifecycleLog logs a synthetic actor lifecycle event. The record joins the
@@ -158,7 +176,7 @@ func (al *ActorLogger) WrapContainerLogs(r io.Reader, a resources.ActorAttributi
 		end := err != nil && !errors.Is(err, bufio.ErrBufferFull)
 		if eol || end {
 			if len(line) > 0 {
-				al.logLine(line, a, containerName, stream, !split, false)
+				al.logLine(line, a, containerName, stream, !split && !al.textOnly, false)
 			}
 			line, split = line[:0], false
 		}
