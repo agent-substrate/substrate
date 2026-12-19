@@ -179,6 +179,7 @@ type actorSnapshotsRecord struct {
 	// It is set or updated:
 	//   - After committing a local snapshot (CommitLocal).
 	//   - After a failed detach.
+	//   - When UndoStart puts back what a refused start cleared.
 	//
 	// It is cleared:
 	//   - When a Run or Restore of the actor begins (markStarted), whether or
@@ -202,8 +203,9 @@ type actorSnapshotsRecord struct {
 	DetachAt time.Time `json:"detachAt,omitzero"`
 	// Started is set when a Run or Restore of the actor begins on this node
 	// (markStarted), and cleared when a Checkpoint commits a snapshot
-	// (CommitLocal or CommitDurable). While it is unset, the actor's
-	// directories and volumes are still that Checkpoint's to clean up.
+	// (CommitLocal or CommitDurable) or UndoStart undoes a refused start.
+	// While it is unset, the actor's directories and volumes are still that
+	// Checkpoint's to clean up.
 	Started bool `json:"started,omitempty"`
 	// ReportDueSince is when the latest change atelet owes a report of (a
 	// new LatestDurable, or local snapshots cleared by a detach) finished.
@@ -251,6 +253,10 @@ type actorSnapshots struct {
 	// the actor or report its state (nor start a background upload when
 	// hold.blocksUploads), and the entry stays in memory.
 	hold holdKind
+	// beforeStart is whether the tracker held state for the actor, and its
+	// Started and DetachAt, when the Run or Restore in progress began, for
+	// UndoStart and Tracked. Set by BeginStart.
+	beforeStart startState
 	// reportDeferred is set when a report of the actor's state is held back
 	// while hold is set, so holdLocked queues it once the RPC ends.
 	reportDeferred bool
@@ -570,11 +576,31 @@ func (a *actorSnapshots) markStarted() bool {
 	return true
 }
 
+// startState is whether the tracker held state for the actor before a start
+// began, together with what markStarted changes.
+type startState struct {
+	tracked  bool
+	started  bool
+	detachAt time.Time
+}
+
+func (s startState) equal(other startState) bool {
+	return s.tracked == other.tracked && s.started == other.started && s.detachAt.Equal(other.detachAt)
+}
+
+func (a *actorSnapshots) startState() startState {
+	return startState{tracked: true, started: a.Started, detachAt: a.DetachAt}
+}
+
+func (a *actorSnapshots) setStartState(s startState) {
+	a.Started, a.DetachAt = s.started, s.detachAt
+}
+
 // detachScheduled reports whether a detach of the actor is scheduled: atelet
 // holds a local snapshot of the actor, and no Run or Restore of the actor has
-// begun since that snapshot was committed. A scheduled detach runs once it is
-// due (see detachDue) and no Run, Restore, Checkpoint, PromoteSnapshot, or
-// Terminate of the actor is in progress.
+// begun since that snapshot was committed, other than one UndoStart undid. A
+// scheduled detach runs once it is due (see detachDue) and no Run, Restore,
+// Checkpoint, PromoteSnapshot, or Terminate of the actor is in progress.
 func (a *actorSnapshots) detachScheduled() bool {
 	return a.LatestLocal != nil && !a.DetachAt.IsZero()
 }
