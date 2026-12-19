@@ -80,7 +80,7 @@ prompt ORCHESTRATOR_PROJECT_ID "GCP project ID hosting the orchestrator image re
 
 ORCHESTRATOR_KO_REPO="gcr.io/${ORCHESTRATOR_PROJECT_ID}/ate-images"
 IMAGE_TAG="$(git -C "${ROOT}" rev-parse --short HEAD)"
-if ! git -C "${ROOT}" diff --quiet HEAD -- benchmarking/automation; then
+if [[ -n "$(git -C "${ROOT}" status --porcelain -- benchmarking/automation benchmarking/runner_common)" ]]; then
   IMAGE_TAG="${IMAGE_TAG}-dirty"
 fi
 ORCHESTRATOR_IMAGE="${ORCHESTRATOR_KO_REPO}/substrate-benchmark-orchestrator:${IMAGE_TAG}"
@@ -103,7 +103,7 @@ echo
 echo "Building ${ORCHESTRATOR_IMAGE}..."
 # The Dockerfile installs the amd64 Go toolchain, so pin the platform even
 # when building on an arm64 host.
-docker build --platform=linux/amd64 -t "${ORCHESTRATOR_IMAGE}" "${AUTOMATION_DIR}"
+docker build --platform=linux/amd64 -f "${AUTOMATION_DIR}/Dockerfile" -t "${ORCHESTRATOR_IMAGE}" "${ROOT}"
 echo "Pushing ${ORCHESTRATOR_IMAGE}..."
 docker push "${ORCHESTRATOR_IMAGE}"
 

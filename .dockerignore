@@ -12,10 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The benchmarking runner images build with the repo root as context.
+# The benchmarking images build with the repo root as context.
 # Keep the clone metadata, local environments and cluster secrets out of it.
 .git
 .ate-dev-env.sh
+benchmarking/automation/scratch
 **/venv
 **/.venv
 **/__pycache__

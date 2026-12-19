@@ -102,8 +102,9 @@ target cluster's environment and snapshots it to
 name (the routing key in `tests.yaml`) and the GCP project ID of the
 orchestrator image registry. It then builds + pushes the orchestrator image
 to `gcr.io/<ORCH_PROJECT_ID>/ate-images/substrate-benchmark-orchestrator:<short-commit>`
-(with a `-dirty` suffix if `benchmarking/automation/` has uncommitted
-changes) and renders `scratch/cronjob.yaml`, `scratch/test-list.yaml`, and
+(with a `-dirty` suffix if `benchmarking/automation/` or
+`benchmarking/runner_common/` has uncommitted changes) and renders
+`scratch/cronjob.yaml`, `scratch/test-list.yaml`, and
 `scratch/target-clusters.yaml`. You can edit the `.ate-dev-env.sh` for your
 workload cluster directly in the config map. 
 

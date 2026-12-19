@@ -32,13 +32,7 @@ import re
 import shutil
 from pathlib import Path
 
-from kubernetes import client, config
-
 from nighthawk_common import spec as spec_mod
-
-STATUS_CONFIGMAP_NAMESPACE = "benchmarking"
-STATUS_CONFIGMAP_TIMEOUT_SECONDS = 15
-CONFIGMAP_MAX_BYTES = 1_048_576
 
 # Statistic carrying client-measured end-to-end request latency.
 LATENCY_STAT_ID = "benchmark_http_client.request_to_response"
@@ -337,42 +331,3 @@ def upload_files(paths: list[Path], prefix: str) -> list[str]:
             print(f"Upload of {src} failed: {e}", flush=True)
             failures.append(f"upload of {src.name} failed: {e}")
     return failures
-
-
-def write_status_configmap(
-    cm_name: str, status_json: str, stats_jsonl: str | None = None
-) -> None:
-    """Write status.json (and stats.jsonl when within 1 MiB) to a ConfigMap."""
-    try:
-        config.load_incluster_config()
-    except config.ConfigException:
-        try:
-            config.load_kube_config()
-        except config.ConfigException:
-            raise RuntimeError("no Kubernetes credentials available") from None
-
-    data = {"status.json": status_json}
-    if stats_jsonl is not None:
-        stats_bytes = len(stats_jsonl.encode("utf-8"))
-        total_bytes = len(status_json.encode("utf-8")) + stats_bytes
-        if total_bytes <= CONFIGMAP_MAX_BYTES:
-            data["stats.jsonl"] = stats_jsonl
-        else:
-            print(
-                f"Warning: omitting stats.jsonl from status ConfigMap {cm_name} "
-                f"({stats_bytes} bytes; total {total_bytes} > {CONFIGMAP_MAX_BYTES})",
-                flush=True,
-            )
-
-    v1 = client.CoreV1Api()
-    body = client.V1ConfigMap(
-        metadata=client.V1ObjectMeta(
-            name=cm_name,
-            namespace=STATUS_CONFIGMAP_NAMESPACE,
-            labels={"app": "substrate-benchmark-runner"},
-        ),
-        data=data,
-    )
-    v1.create_namespaced_config_map(
-        STATUS_CONFIGMAP_NAMESPACE, body, _request_timeout=STATUS_CONFIGMAP_TIMEOUT_SECONDS
-    )

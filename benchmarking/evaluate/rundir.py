@@ -20,20 +20,28 @@ The runner stores each run under
 timestamp for the invocation, which all its runs share, so the run of another
 test from the same invocation is stored at the same path with that test's name.
 
-This module is the only one that knows that layout or touches gs://: it opens
-a stored run as a BenchmarkRunContext whose identity comes from the layout and
-whose artifacts are read from the store, a gs:// one downloaded on first use
-(read-only on the store), through the google-cloud-storage library.
+This module parses that layout (built by runner_common.run_path) and is the
+only evaluator module that touches gs://: it opens a stored run as a
+BenchmarkRunContext whose identity comes from the layout and whose artifacts
+are read from the store, a gs:// one downloaded on first use (read-only on the
+store), through the google-cloud-storage library.
 """
 
 import functools
 import re
+import sys
 import tempfile
 from pathlib import Path
 from typing import Callable, Optional
 
-from .sources.base import ArtifactStore, BenchmarkRunContext, LocalArtifacts, RunIdentity, no_other_runs
-from .sources.run_results import read_stats
+_BENCH_DIR = Path(__file__).resolve().parent.parent
+if (_BENCH_DIR / "runner_common").is_dir() and str(_BENCH_DIR) not in sys.path:
+    sys.path.append(str(_BENCH_DIR))
+
+from runner_common.run_path import format_run_relpath  # noqa: E402
+
+from .sources.base import ArtifactStore, BenchmarkRunContext, LocalArtifacts, RunIdentity, no_other_runs  # noqa: E402
+from .sources.run_results import read_stats  # noqa: E402
 
 RUN_PATH = re.compile(r"^(?P<root>.*)/runs/(?P<test>[^/]+)/run_date=(?P<date>[^/]+)/run_ts=(?P<ts>\d+)"
                       r"/run_tag=(?P<tag>[^/]+)/?$")
@@ -89,7 +97,7 @@ def same_invocation(uri: str, tmp: Path) -> Callable[[str], BenchmarkRunContext]
 
     @functools.cache
     def run_of(test: str) -> BenchmarkRunContext:
-        other = f"{m['root']}/runs/{test}/run_date={m['date']}/run_ts={m['ts']}/run_tag={m['tag']}"
+        other = f"{m['root']}/{format_run_relpath(test, m['date'], m['ts'], m['tag'])}"
         try:
             return open_run(other, tmp)
         except FileNotFoundError:
