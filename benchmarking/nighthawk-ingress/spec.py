@@ -90,6 +90,7 @@ def build_spec_dict(
         "tls_context": {
             "sni": ROUTER_SNI,
             "common_tls_context": {
+                "tls_params": {"tls_maximum_protocol_version": "TLSv1_3"},
                 "tls_certificates": [
                     {
                         "certificate_chain": {"filename": CRED_BUNDLE},

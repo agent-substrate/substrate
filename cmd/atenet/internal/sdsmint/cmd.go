@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"go.ate.dev/substrate/internal/preview"
 )
 
 type config struct {
@@ -26,15 +28,18 @@ type config struct {
 	CAPoolPath  string
 	LeafCertTTL time.Duration
 	LogLevel    string
+	// P384Keys is the P384Keys preview gate, which mints P-384 leaf keys.
+	P384Keys bool
 }
 
-func NewSdsmintCmd() *cobra.Command {
+func NewSdsmintCmd(previewGates func() *preview.Gates) *cobra.Command {
 	var cfg config
 
 	cmd := &cobra.Command{
 		Use:   "sdsmint",
 		Short: "Minting SDS server that issues a TLS leaf for the SNI Envoy asks for",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg.P384Keys = previewGates().IsEnabled(preview.GateP384Keys)
 			return run(cmd.Context(), cfg)
 		},
 	}

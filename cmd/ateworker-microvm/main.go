@@ -249,6 +249,7 @@ func do(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	tunnelConfig.P384Keys = previewGates.IsEnabled(preview.GateP384Keys)
 	tunnel, err := atunnel.Start(ctx, *tunnelConfig, actornet.ActorHTTPUpstream, mp.Meter(serviceName))
 	if err != nil {
 		return err
