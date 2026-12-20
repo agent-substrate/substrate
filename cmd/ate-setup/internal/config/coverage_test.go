@@ -41,6 +41,10 @@ var notFromASetting = map[string]bool{
 	// sets, so the fixture sets both false and these zero values say nothing.
 	"NoAtenetRouter": true,
 	"NoAtenetEgress": true,
+
+	// The setting conflicts with an installed atenet-router, which the
+	// fixture keeps.
+	"AtunnelClientIdentity": true,
 }
 
 // A Config field that no setting feeds stays at its zero value however the
@@ -52,6 +56,10 @@ func TestEveryConfigFieldIsFedBySomeSetting(t *testing.T) {
 	// zero by coincidence.
 	env := map[string]string{}
 	for _, s := range All() {
+		// See notFromASetting.
+		if s.Key == "atecontroller.atunnelClientIdentity" {
+			continue
+		}
 		switch s.Kind {
 		case KindBool:
 			// A Kind install clears the GCP coordinates by design, so the

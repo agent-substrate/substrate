@@ -209,6 +209,8 @@ go run ./cmd/ate-setup deploy ate-controller --config ~/ate-upgrade/new.yaml
 
 This applies the new CRDs and ate-controller's RBAC, then deploys the new `ate-controller`. Rerunning is safe. No pool rolls, unless the release changes the worker pod template. Then `ate-controller` updates every affected pool at once rather than one pool at a time as in step 3.
 
+`--atunnel-client-identity` sets the client identity in the worker pod template. A change to it rolls every pool. Until a pool finishes its roll, the new router cannot reach the actors on its old workers, so plan an ingress outage for the length of the roll. Pass it, with `--no-atenet-router`, on every `deploy ate-system` and `deploy ate-controller`. `--no-atenet-router` alone does not change the worker pod template.
+
 - **Done:** the command exits 0 and `kubectl -n ate-system get pods -l app=ate-controller` shows one pod, Running, with RESTARTS 0. If the release does not change the worker pod template, a minute later `kubectl get pods -A -l ate.dev/worker-pool` shows no worker pod younger than this step. If it changes the template, check that `kubectl get rs -A -l ate.dev/worker-pool` shows a new ReplicaSet for each affected pool first, then wait until each affected pool is done rolling with `kubectl get deploy -A -l ate.dev/worker-pool`.
 - **Stuck:** the new ate-controller pod keeps restarting, or worker pods fail to start on the new template (which stalls the first 10% batch of every affected pool at once). [Pause the affected pools](#pause-a-pools-roll) or [roll back step 4](#roll-back-step-4).
 - **Actors:** nothing, unless the release changes the worker pod template. Then actors on each affected pool get `SIGTERM` and 30 minutes to be suspended, as in step 3.

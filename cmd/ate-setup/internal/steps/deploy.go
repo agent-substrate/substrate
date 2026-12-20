@@ -511,6 +511,9 @@ func (e *Env) DeployAteController(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if manifest, err = e.patchAteControllerAtunnelClientID(manifest); err != nil {
+		return err
+	}
 	if err := e.ResolveAndApplyBytes(ctx, manifest); err != nil {
 		return err
 	}

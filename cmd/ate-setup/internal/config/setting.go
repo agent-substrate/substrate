@@ -223,6 +223,12 @@ var Registry = []Setting{
 			"The role resumes actors and lists them across all atespaces",
 	},
 	{
+		Key: "atecontroller.atunnelClientIdentity", Env: "ATE_ATUNNEL_CLIENT_IDENTITY",
+		Flag: "atunnel-client-identity", Kind: KindString,
+		Usage: "SPIFFE ID of the ingress router that replaces atenet-router. Each worker admits only this ID on actor ingress. " +
+			"The setting needs --no-atenet-router. A change rolls every WorkerPool",
+	},
+	{
 		Key: "ateapi.defaultEgressGatewayAddress", Env: "ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS",
 		Flag: "default-egress-gateway-address", Kind: KindString,
 		Default: atenetEgressAddress,

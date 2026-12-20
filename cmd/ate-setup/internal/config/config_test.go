@@ -61,6 +61,7 @@ func loadEnv(t *testing.T) {
 		"ATE_API_POSTGRES_SCHEMA",
 		"ATE_API_POSTGRES_SERVER_CA_FILE",
 		"ATE_ATENET_DATAPLANE",
+		"ATE_ATUNNEL_CLIENT_IDENTITY",
 		"ATE_CREDENTIAL_PROVIDER",
 		"ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS",
 		"ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS",
@@ -427,6 +428,51 @@ func TestLoadSPIFFEIDLists(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// --atunnel-client-identity holds one SPIFFE ID, and only an install without
+// atenet-router takes it.
+func TestLoadAtunnelClientIdentity(t *testing.T) {
+	const env, id = "ATE_ATUNNEL_CLIENT_IDENTITY", "spiffe://cluster.local/ns/a/sa/a"
+	for _, tc := range []struct {
+		name         string
+		value        string
+		noRouter     bool
+		want         string
+		wantConflict bool
+		wantInvalid  bool
+	}{
+		{name: "unset"},
+		{name: "set with --no-atenet-router", value: id, noRouter: true, want: id},
+		{name: "set without --no-atenet-router", value: id, wantConflict: true},
+		{name: "not a SPIFFE ID", value: "atenet-router", noRouter: true, wantInvalid: true},
+		{name: "two IDs with a comma", value: id + "," + id, noRouter: true, wantInvalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loadEnv(t)
+			if tc.value != "" {
+				t.Setenv(env, tc.value)
+			}
+			if tc.noRouter {
+				t.Setenv("ATE_INSTALL_NO_ATENET_ROUTER", "true")
+			}
+			cfg, err := Load(Options{})
+			if tc.wantConflict || tc.wantInvalid {
+				var conflict *ConflictError
+				var invalid *InvalidError
+				if errors.As(err, &conflict) != tc.wantConflict || errors.As(err, &invalid) != tc.wantInvalid {
+					t.Fatalf("Load() error = %v, want a ConflictError: %t, an InvalidError: %t", err, tc.wantConflict, tc.wantInvalid)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if cfg.AtunnelClientIdentity != tc.want {
+				t.Errorf("AtunnelClientIdentity = %q, want %q", cfg.AtunnelClientIdentity, tc.want)
+			}
+		})
 	}
 }
 

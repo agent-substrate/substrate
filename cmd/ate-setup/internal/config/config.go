@@ -139,6 +139,11 @@ type Config struct {
 	// next to atenet-router (ATE_INGRESS_ROUTER_EXTRA_SPIFFE_IDS).
 	IngressRouterExtraSPIFFEIDs []string
 
+	// AtunnelClientIdentity is the SPIFFE ID of the one client that each
+	// worker admits on actor ingress in place of atenet-router
+	// (ATE_ATUNNEL_CLIENT_IDENTITY).
+	AtunnelClientIdentity string
+
 	// DefaultEgressGatewayAddress is ate-api-server's
 	// --default-egress-gateway-address.
 	DefaultEgressGatewayAddress string
