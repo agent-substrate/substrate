@@ -124,6 +124,62 @@ cluster admin grants its atespace access to the `ns1` namespace.
   ([Actor JWTs](#actor-jwts)), and `tokenExchange`
   ([Token exchange](#token-exchange)).
 
+### Credential header replacement by HTTP path prefix
+
+`pathHeaderReplacements` selects which credentials replace placeholder headers
+by HTTP request path. A GitLab host can take a Basic credential for Git over
+HTTPS and a Bearer access token for its API. Use HTTPS for OAuth bearer tokens.
+[RFC 6750 §5.3](https://www.rfc-editor.org/rfc/rfc6750#section-5.3)
+
+```yaml
+rules:
+- https:
+    hostnames: [gitlab.example.com]
+    effects:
+      replaceHeaders:
+      - header: Authorization
+        prefix: "Basic "
+        credentialUri: ate-secret://k8s.io/default/ns1/gitlab/basic
+      pathHeaderReplacements:
+      - pathPrefix: /api/
+        replaceHeaders:
+        - header: Authorization
+          prefix: "Bearer "
+          credentialUri: ate-secret://k8s.io/default/ns1/gitlab/token
+```
+
+For each header carried by the request, use the longest matching `pathPrefix`
+that configures that header. The rule-wide `replaceHeaders` entry applies as a
+fallback. If neither applies, the placeholder is forwarded unchanged.
+Either list accepts the same credential sources.
+
+Substrate applies this policy after selecting the host and port rule. The
+gateway resolves the credential for the actor. Kubernetes Gateway API also
+supports path-based header changes. Its `RequestHeaderModifier` sets a value
+from the route configuration.
+[Gateway API header modifiers](https://gateway-api.sigs.k8s.io/guides/user-guides/http-header-modifier/)
+
+Matching uses the request path as seen by the gateway and ignores the query.
+A trailing slash is significant in Substrate. `/api` matches `/api` and
+`/api/v4`, while `/api/` matches `/api/v4` and excludes `/api`. Neither prefix
+matches `/apis`. Gateway API's `PathPrefix` ignores a trailing slash.
+[Gateway API path matching](https://gateway-api.sigs.k8s.io/reference/api-spec/main/spec/#pathmatchtype)
+
+Configure literal prefixes with slashes and URI unreserved characters.
+Requests with dot or empty segments, path parameters, or ambiguous percent
+encoding use only rule-wide replacements. The path matcher excludes encoded
+percent signs. It accepts encoded slashes, as used in GitLab project names,
+when the path passes segment validation with and without decoding.
+
+The origin still enforces access control, including any token audience and
+privileges. Account for path rewrites at the origin and intermediary proxies
+when choosing a prefix.
+
+Envoy supports these replacements. AgentGateway and older gateways apply only
+the rule-wide `replaceHeaders` entries. Older API servers reject policy writes
+that include this field. Upgrade the API server and use a gateway that supports
+the field before relying on a path-specific replacement.
+
 ### Credential URIs
 
 A credential URI has the form

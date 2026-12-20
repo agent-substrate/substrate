@@ -177,6 +177,65 @@ func TestInjectionPicksProviderByName(t *testing.T) {
 	}
 }
 
+func TestInjectionByRequestPath(t *testing.T) {
+	const fixtureURIBase = "ate-secret://" + injectionProviderName + "/default/"
+	gitHeader := &ateapi.CredentialHeader{Header: "authorization", Prefix: "Basic ", CredentialUri: fixtureURIBase + "git"}
+	apiHeader := &ateapi.CredentialHeader{Header: "authorization", Prefix: "Bearer ", CredentialUri: fixtureURIBase + "api"}
+	pathReplacements := []*ateapi.HttpPathHeaderReplacements{{
+		PathPrefix:     "/api/",
+		ReplaceHeaders: []*ateapi.CredentialHeader{apiHeader},
+	}}
+	withFallback := &ateapi.HttpRuleEffects{
+		ReplaceHeaders:         []*ateapi.CredentialHeader{gitHeader},
+		PathHeaderReplacements: pathReplacements,
+	}
+	for _, tc := range []struct {
+		name              string
+		effects           *ateapi.HttpRuleEffects
+		path              string
+		wantCredentialURI string
+	}{
+		{"under the prefix", withFallback, "/api/v4/user", apiHeader.GetCredentialUri()},
+		{"outside the prefix", withFallback, "/group/repo.git/info/refs", gitHeader.GetCredentialUri()},
+		{"outside the only prefix", &ateapi.HttpRuleEffects{PathHeaderReplacements: pathReplacements}, "/api/../admin", ""},
+	} {
+		for _, leg := range requestLegs {
+			t.Run(tc.name+"/"+leg, func(t *testing.T) {
+				policy := replaceHeadersPolicy(leg)
+				for _, rule := range policy.GetRules() {
+					if rule.GetHttp() != nil {
+						rule.GetHttp().Effects = tc.effects
+					} else {
+						rule.GetHttps().Effects = tc.effects
+					}
+				}
+				provider := &fakeProvider{resp: bearerTokenResponse("s3cr3t")}
+				h := injectionHandlerFor(policy, provider, injectionProviderName)
+
+				md := withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil))
+				md.Path = tc.path
+				res, err := h.HandleRequestHeaders(t.Context(), md)
+				if err != nil {
+					t.Fatalf("HandleRequestHeaders: %v", err)
+				}
+				setHeaders := res.Response.GetResponse().GetHeaderMutation().GetSetHeaders()
+				if tc.wantCredentialURI == "" {
+					if len(setHeaders) != 0 || provider.got != nil {
+						t.Errorf("got %d header mutations and provider request %v, want none", len(setHeaders), provider.got)
+					}
+					return
+				}
+				if len(setHeaders) != 1 {
+					t.Fatalf("got %d header mutations, want 1", len(setHeaders))
+				}
+				if got := provider.got.GetUri(); got != tc.wantCredentialURI {
+					t.Errorf("provider URI = %q, want %q", got, tc.wantCredentialURI)
+				}
+			})
+		}
+	}
+}
+
 func TestInjectionCatchAllProvider(t *testing.T) {
 	policy := credentialInjectionPolicySample("api.example.com")
 	md := func() *extproc.RequestMetadata {
