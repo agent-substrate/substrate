@@ -226,6 +226,17 @@ func TestValidateCreateActorTemplateRequest(t *testing.T) {
 			field.Required(field.NewPath("actor_template", "snapshot_config", "preferred_fidelity"), ""),
 		},
 	}, {
+		"golden snapshot mode runtime with non-memory fidelity",
+		&ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate(func(tmpl *ateapi.ActorTemplate) {
+			tmpl.SnapshotConfig.PreferredFidelity = ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS
+			tmpl.SnapshotConfig.GoldenSnapshotConfig = &ateapi.GoldenSnapshotConfig{
+				Mode: ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_RUNTIME,
+			}
+		})},
+		field.ErrorList{
+			field.Invalid(field.NewPath("actor_template", "snapshot_config", "preferred_fidelity"), "SNAPSHOT_FIDELITY_ROOTFS", ""),
+		},
+	}, {
 		"missing resources",
 		&ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate(func(tmpl *ateapi.ActorTemplate) {
 			tmpl.Resources = nil
@@ -274,7 +285,7 @@ func TestValidateCreateActorTemplateRequest(t *testing.T) {
 				wantWithPreview = map[string]field.ErrorList{"PerTemplateSnapshotLocation": tt.want, "ALL": tt.want}
 			}
 			if tt.req.GetActorTemplate().GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode() == ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_RUNTIME {
-				want = field.ErrorList{field.Forbidden(field.NewPath("actor_template", "snapshot_config", "golden_snapshot_config", "mode"), "")}
+				want = append(field.ErrorList{field.Forbidden(field.NewPath("actor_template", "snapshot_config", "golden_snapshot_config", "mode"), "")}, tt.want...)
 				wantWithPreview = map[string]field.ErrorList{"RuntimeGoldenSnapshots": tt.want, "ALL": tt.want}
 			}
 			assertValidate(t, func(gates *preview.Gates) field.ErrorList {

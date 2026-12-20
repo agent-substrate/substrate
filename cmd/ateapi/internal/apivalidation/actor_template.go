@@ -60,8 +60,14 @@ func ValidateActorTemplateUpdate(ctx context.Context, gates *preview.Gates, fldP
 func ValidateCustom_CreateActorTemplateRequest_ActorTemplate(_ context.Context, op operation.Operation, fldPath *field.Path, value, _ *ateapi.ActorTemplate) field.ErrorList {
 	var errs field.ErrorList
 	mode := value.GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode()
-	if enabled, _ := op.HasOption(string(preview.GateRuntimeGoldenSnapshots)); mode == ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_RUNTIME && !enabled {
-		errs = append(errs, field.Forbidden(fldPath.Child("snapshot_config", "golden_snapshot_config", "mode"), "requires the RuntimeGoldenSnapshots preview gate"))
+	if mode == ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_RUNTIME {
+		if enabled, _ := op.HasOption(string(preview.GateRuntimeGoldenSnapshots)); !enabled {
+			errs = append(errs, field.Forbidden(fldPath.Child("snapshot_config", "golden_snapshot_config", "mode"),
+				"requires the RuntimeGoldenSnapshots preview gate to be enabled on the server and the client to opt in to preview features (kubectl ate --preview, or the "+preview.Header+" header)"))
+		}
+		if fidelity := value.GetSnapshotConfig().GetPreferredFidelity(); fidelity != ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY && fidelity != ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_UNSPECIFIED {
+			errs = append(errs, field.Invalid(fldPath.Child("snapshot_config", "preferred_fidelity"), fidelity.String(), "GOLDEN_SNAPSHOT_MODE_RUNTIME requires SNAPSHOT_FIDELITY_MEMORY"))
+		}
 	}
 	if value.GetGoldenEgressPolicy() != nil && mode == ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED {
 		errs = append(errs, field.Forbidden(fldPath.Child("golden_egress_policy"), "requires golden snapshots to be enabled"))

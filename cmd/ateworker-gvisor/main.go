@@ -1375,8 +1375,12 @@ func (s *AteWorkerService) TerminateWorkload(ctx context.Context, req *ateworker
 
 	attribution := workerstats.ActorAttributionFromRequest(req)
 
+	terminateContainers := req.GetSpec().GetContainers()
+	if s.isRuntimeGolden(attribution.UID) || req.GetSpec().GetRuntimeGolden() {
+		terminateContainers = nil
+	}
 	err := s.endActivation(ctx, s.lookupActor(attribution.UID), s.readFinal, func() error {
-		return s.terminateWorkload(ctx, attribution.Ref, attribution.UID, req.GetRunscPath(), req.GetActorDirs(), req.GetSpec().GetContainers())
+		return s.terminateWorkload(ctx, attribution.Ref, attribution.UID, req.GetRunscPath(), req.GetActorDirs(), terminateContainers)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to terminate workload: %w", err)

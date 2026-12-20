@@ -431,7 +431,8 @@ const (
 	GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED    GoldenSnapshotMode = 2
 	// GOLDEN_SNAPSHOT_MODE_RUNTIME captures the booted runtime before application
 	// containers start. Each cloned actor mounts its own volumes and starts the
-	// application fresh on first resume. Supported on microVM and gVisor.
+	// application fresh on first resume. Requires the RuntimeGoldenSnapshots
+	// preview gate and SNAPSHOT_FIDELITY_MEMORY. Supported on microVM and gVisor.
 	GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_RUNTIME GoldenSnapshotMode = 3
 )
 

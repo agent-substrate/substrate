@@ -114,5 +114,5 @@ func TestRuntimeGoldenSnapshotWithExternalVolumes(t *testing.T) {
 	if _, err := clients.SubstrateAPI.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: actorA.ToObjectRef()}); err != nil {
 		t.Fatalf("ResumeActor(%s) after suspend: %v", actorA, err)
 	}
-	requireContent(ctx, t, router, actorA, extPathA+"/a.txt", extPathA+"/a.txt")
+	requireContent(ctx, t, router, actorA, extPathA+"/a.txt", probeWrittenContent)
 }
