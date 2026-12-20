@@ -327,7 +327,7 @@ func TestWorkloadSpecFromActorTemplate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := workloadSpecFromActorTemplate(tt.template, nil, nil)
+			got, err := workloadSpecFromActorTemplate(tt.template, nil, nil, false)
 			if err != nil {
 				t.Fatalf("workloadSpecFromActorTemplate failed: %v", err)
 			}
@@ -355,7 +355,7 @@ func TestWorkloadSpecFromActorTemplatePropagatesWakeupProbe(t *testing.T) {
 				Image: "side",
 			},
 		},
-	}, nil, nil)
+	}, nil, nil, false)
 	if err != nil {
 		t.Fatalf("workloadSpecFromActorTemplate failed: %v", err)
 	}
@@ -536,7 +536,7 @@ func TestWorkloadSpecFromActorTemplatePropagatesSecurityContext(t *testing.T) {
 				SecurityContext: &ateapi.SecurityContext{RunAsUser: proto.Int32(0)},
 			},
 		},
-	}, nil, nil)
+	}, nil, nil, false)
 	if err != nil {
 		t.Fatalf("workloadSpecFromActorTemplate failed: %v", err)
 	}
@@ -640,7 +640,7 @@ func TestWorkloadSpecFromActorTemplatePropagatesResources(t *testing.T) {
 			},
 			{Name: "unlimited", Image: "main"},
 		},
-	}, nil, nil)
+	}, nil, nil, false)
 	if err != nil {
 		t.Fatalf("workloadSpecFromActorTemplate failed: %v", err)
 	}
@@ -660,5 +660,35 @@ func TestWorkloadSpecFromActorTemplatePropagatesResources(t *testing.T) {
 	}
 	if r := got.GetContainers()[1].GetResources(); r != nil {
 		t.Errorf("unlimited container Resources = %v, want nil", r)
+	}
+}
+
+func TestWorkloadSpecFromActorTemplateRuntimeGolden(t *testing.T) {
+	tmpl := &ateapi.ActorTemplate{
+		Metadata: &ateapi.ResourceMetadata{Atespace: "ns", Name: "tmpl", Uid: "tmpl-uid"},
+		Volumes: []*ateapi.Volume{{
+			Name: "data",
+			External: &ateapi.ExternalVolumeSource{
+				Template: &ateapi.ExternalVolumeTemplate{
+					CapacityBytes:       1 << 30,
+					ExternalVolumeClass: &ateapi.ObjectRef{Name: "csi-nfs"},
+				},
+			},
+		}},
+		Containers: []*ateapi.Container{{
+			Name:         "app",
+			Image:        "app@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+			VolumeMounts: []*ateapi.VolumeMount{{Name: "data", MountPath: "/data"}},
+		}},
+	}
+	got, err := workloadSpecFromActorTemplate(tmpl, nil, nil, true)
+	if err != nil {
+		t.Fatalf("workloadSpecFromActorTemplate(runtimeGolden=true) error = %v", err)
+	}
+	if !got.GetRuntimeGolden() {
+		t.Fatal("RuntimeGolden = false, want true")
+	}
+	if len(got.GetVolumes()) != 1 || got.GetVolumes()[0].GetName() != "data" || got.GetVolumes()[0].GetEmptyDir() == nil {
+		t.Fatalf("volumes = %v, want single empty_dir volume \"data\"", got.GetVolumes())
 	}
 }

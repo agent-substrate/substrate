@@ -26,6 +26,7 @@ import (
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
@@ -342,7 +343,7 @@ func (r *ActorTemplateReconciler) reconcileOne(ctx context.Context, ref resource
 				// after ResumeActor). The elapsed warmup is unknowable, so
 				// restart the clock.
 				slog.WarnContext(ctx, "Golden actor running without a snapshot deadline; restarting warmup", slog.String("ActorTemplate", ref.String()))
-				deadline := time.Now().Add(goldenSnapshotWarmupFor(tmpl.GetContainers()))
+				deadline := time.Now().Add(goldenSnapshotWarmupFor(tmpl))
 				if tmpl, err = r.checkpoint(ctx, tmpl, func(snapshotStatus *ateapi.GoldenSnapshotStatus) {
 					snapshotStatus.SnapshotTime = timestamppb.New(deadline)
 				}); err != nil {
@@ -392,7 +393,7 @@ func (r *ActorTemplateReconciler) reconcileOne(ctx context.Context, ref resource
 				// A crash during resume is observed as CRASHED on the retry.
 				return 0, fmt.Errorf("while resuming golden actor: %w", err)
 			}
-			deadline := time.Now().Add(goldenSnapshotWarmupFor(tmpl.GetContainers()))
+			deadline := time.Now().Add(goldenSnapshotWarmupFor(tmpl))
 			if tmpl, err = r.checkpoint(ctx, tmpl, func(snapshotStatus *ateapi.GoldenSnapshotStatus) {
 				snapshotStatus.SnapshotTime = timestamppb.New(deadline)
 			}); err != nil {
@@ -501,10 +502,44 @@ func goldenSnapshotDone(snapshotStatus *ateapi.GoldenSnapshotStatus) bool {
 	return snapshotStatus.GetGoldenTag() != nil || snapshotStatus.GetErrorMessage() != ""
 }
 
-// goldenSnapshotWarmupFor returns 0 when every container has a wakeup probe
+type goldenActorCreateKey struct{}
+
+func withGoldenActorCreate(ctx context.Context) context.Context {
+	return context.WithValue(ctx, goldenActorCreateKey{}, true)
+}
+
+func isGoldenActorCreate(ctx context.Context) bool {
+	v, _ := ctx.Value(goldenActorCreateKey{}).(bool)
+	return v
+}
+
+// isGoldenActor reports whether actor is the temporary golden actor built by
+// ActorTemplateReconciler for template.
+func isGoldenActor(actor *ateapi.Actor, template *ateapi.ActorTemplate) bool {
+	if actor == nil || template == nil {
+		return false
+	}
+	return actor.GetMetadata().GetAtespace() == template.GetMetadata().GetAtespace() &&
+		actor.GetMetadata().GetName() == template.GetMetadata().GetUid() &&
+		template.GetMetadata().GetUid() != ""
+}
+
+// isRuntimeGoldenActor reports whether actor is building a runtime-only golden
+// snapshot for template.
+func isRuntimeGoldenActor(actor *ateapi.Actor, template *ateapi.ActorTemplate) bool {
+	return isGoldenActor(actor, template) &&
+		template.GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode() == ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_RUNTIME
+}
+
+// goldenSnapshotWarmupFor returns 0 for runtime-only golden snapshots (no
+// application processes start) or when every container has a wakeup probe
 // (ResumeActor already blocked until the workload reported 200), and the
 // default warmup otherwise.
-func goldenSnapshotWarmupFor(containers []*ateapi.Container) time.Duration {
+func goldenSnapshotWarmupFor(tmpl *ateapi.ActorTemplate) time.Duration {
+	if tmpl.GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode() == ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_RUNTIME {
+		return 0
+	}
+	containers := tmpl.GetContainers()
 	if len(containers) == 0 {
 		return goldenSnapshotWarmup
 	}
@@ -526,7 +561,7 @@ func (r *ActorTemplateReconciler) ensureActorExists(ctx context.Context, tmpl *a
 	if apierror.Code(err) != codes.NotFound {
 		return nil, fmt.Errorf("while getting golden actor: %w", err)
 	}
-	actor, err = r.control.CreateActor(ctx, &ateapi.CreateActorRequest{
+	actor, err = r.control.CreateActor(withGoldenActorCreate(preview.ContextWithOptIn(ctx)), &ateapi.CreateActorRequest{
 		Actor: &ateapi.Actor{
 			Metadata: &ateapi.ResourceMetadata{
 				Atespace: goldenActorRef.GetAtespace(),

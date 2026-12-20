@@ -273,6 +273,10 @@ func TestValidateCreateActorTemplateRequest(t *testing.T) {
 				want = field.ErrorList{field.Forbidden(field.NewPath("actor_template", "snapshot_config", "storage_location"), "")}
 				wantWithPreview = map[string]field.ErrorList{"PerTemplateSnapshotLocation": tt.want, "ALL": tt.want}
 			}
+			if tt.req.GetActorTemplate().GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode() == ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_RUNTIME {
+				want = field.ErrorList{field.Forbidden(field.NewPath("actor_template", "snapshot_config", "golden_snapshot_config", "mode"), "")}
+				wantWithPreview = map[string]field.ErrorList{"RuntimeGoldenSnapshots": tt.want, "ALL": tt.want}
+			}
 			assertValidate(t, func(gates *preview.Gates) field.ErrorList {
 				return ValidateCreateActorTemplateRequest(context.Background(), gates, tt.req)
 			}, want, wantWithPreview)
@@ -488,9 +492,14 @@ func TestValidateActorTemplate(t *testing.T) {
 		},
 		want: field.ErrorList{field.Invalid(field.NewPath("snapshot_config", "golden_snapshot_config", "mode"), nil, "").WithOrigin("minimum")},
 	}, {
+		name: "golden snapshot mode runtime",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.SnapshotConfig.GoldenSnapshotConfig = &ateapi.GoldenSnapshotConfig{Mode: ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_RUNTIME}
+		},
+	}, {
 		name: "golden snapshot mode unknown",
 		mutate: func(tmpl *ateapi.ActorTemplate) {
-			tmpl.SnapshotConfig.GoldenSnapshotConfig = &ateapi.GoldenSnapshotConfig{Mode: ateapi.GoldenSnapshotMode(3)}
+			tmpl.SnapshotConfig.GoldenSnapshotConfig = &ateapi.GoldenSnapshotConfig{Mode: ateapi.GoldenSnapshotMode(4)}
 		},
 		want: field.ErrorList{field.Invalid(field.NewPath("snapshot_config", "golden_snapshot_config", "mode"), nil, "").WithOrigin("maximum")},
 	}, {

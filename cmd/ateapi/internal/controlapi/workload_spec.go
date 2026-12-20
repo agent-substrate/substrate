@@ -36,8 +36,10 @@ func toAteletResources(r *ateapi.ResourceRequirements) *ateletpb.ResourceRequire
 
 // workloadSpecFromActorTemplate builds a WorkloadSpec from the template;
 // container env is copied verbatim.
-func workloadSpecFromActorTemplate(actorTemplate *ateapi.ActorTemplate, volumes []actorVolume, volumePublishContexts map[string]map[string]string) (*ateletpb.WorkloadSpec, error) {
-	workloadSpec := &ateletpb.WorkloadSpec{}
+func workloadSpecFromActorTemplate(actorTemplate *ateapi.ActorTemplate, volumes []actorVolume, volumePublishContexts map[string]map[string]string, runtimeGolden bool) (*ateletpb.WorkloadSpec, error) {
+	workloadSpec := &ateletpb.WorkloadSpec{
+		RuntimeGolden: runtimeGolden,
+	}
 
 	// Convert volumes to atelet's representation.  ActorTemplate validation has
 	// already ensured that only one source is set.
@@ -146,6 +148,13 @@ func appendExternalVolumes(workloadSpec *ateletpb.WorkloadSpec, template *ateapi
 	for _, vol := range template.GetVolumes() {
 		if vol.GetExternal().GetTemplate() != nil {
 			if !isVolumeMounted(vol.GetName(), template) {
+				continue
+			}
+			if workloadSpec.RuntimeGolden {
+				workloadSpec.Volumes = append(workloadSpec.Volumes, &ateletpb.Volume{
+					Name:     vol.GetName(),
+					EmptyDir: &ateletpb.EmptyDirVolumeSource{},
+				})
 				continue
 			}
 			var csi *ateapi.CsiVolumeStatus

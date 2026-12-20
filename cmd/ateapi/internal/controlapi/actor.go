@@ -88,6 +88,10 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 	if err != nil {
 		return nil, err
 	}
+	if isGoldenActor(inActor, template) && !isGoldenActorCreate(ctx) {
+		return nil, apierror.InvalidArgument("actor name %q is reserved for template %s/%s golden actor",
+			inActor.GetMetadata().GetName(), template.GetMetadata().GetAtespace(), template.GetMetadata().GetName())
+	}
 
 	// Resolve the explicit tag, or freeze the template's current golden default.
 	tagRef := inActor.GetSourceTag()
@@ -115,8 +119,10 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 	name := inActor.GetMetadata().GetName()
 
 	// Volume creation is completed asynchronously after the actor is recorded.
+	// Runtime-only golden actors use empty_dir placeholders and do not
+	// provision CSI volumes.
 	var initVols []*ateapi.ActorExternalVolume
-	if templateHasExternalVolumes(template) {
+	if templateHasExternalVolumes(template) && !isRuntimeGoldenActor(inActor, template) {
 		// Check the gate before resolving any ExternalVolumeClass, so a caller
 		// without preview access sees the gate error first.
 		if !s.gates.IsEnabledFor(ctx, preview.GateExternalVolumes) {

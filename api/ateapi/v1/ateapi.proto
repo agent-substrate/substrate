@@ -1803,21 +1803,27 @@ message SnapshotConfig {
   GoldenSnapshotConfig golden_snapshot_config = 3;
 }
 
-// GoldenSnapshotMode selects whether a template builds a golden snapshot.
+// GoldenSnapshotMode selects whether and how a template builds a golden
+// snapshot.
 enum GoldenSnapshotMode {
   GOLDEN_SNAPSHOT_MODE_UNSPECIFIED = 0;
   GOLDEN_SNAPSHOT_MODE_ENABLED = 1;
   GOLDEN_SNAPSHOT_MODE_DISABLED = 2;
+  // GOLDEN_SNAPSHOT_MODE_RUNTIME captures the booted runtime before application
+  // containers start. Each cloned actor mounts its own volumes and starts the
+  // application fresh on first resume. Supported on microVM and gVisor.
+  GOLDEN_SNAPSHOT_MODE_RUNTIME = 3;
 }
 
 // GoldenSnapshotConfig controls automated golden snapshot creation for a template.
 message GoldenSnapshotConfig {
   // mode defaults to ENABLED when unspecified. DISABLED skips creating the
-  // template's golden actor and tag.
+  // template's golden actor and tag. RUNTIME captures the runtime before
+  // application startup.
   //
   // +k8s:required
   // +k8s:minimum=1
-  // +k8s:maximum=2 # keep this in sync with the GoldenSnapshotMode enum
+  // +k8s:maximum=3 # keep this in sync with the GoldenSnapshotMode enum
   GoldenSnapshotMode mode = 1;
 }
 

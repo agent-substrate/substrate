@@ -421,13 +421,18 @@ func (ExternalVolumeManagementMode) EnumDescriptor() ([]byte, []int) {
 	return file_api_ateapi_v1_ateapi_proto_rawDescGZIP(), []int{6}
 }
 
-// GoldenSnapshotMode selects whether a template builds a golden snapshot.
+// GoldenSnapshotMode selects whether and how a template builds a golden
+// snapshot.
 type GoldenSnapshotMode int32
 
 const (
 	GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_UNSPECIFIED GoldenSnapshotMode = 0
 	GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_ENABLED     GoldenSnapshotMode = 1
 	GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED    GoldenSnapshotMode = 2
+	// GOLDEN_SNAPSHOT_MODE_RUNTIME captures the booted runtime before application
+	// containers start. Each cloned actor mounts its own volumes and starts the
+	// application fresh on first resume. Supported on microVM and gVisor.
+	GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_RUNTIME GoldenSnapshotMode = 3
 )
 
 // Enum value maps for GoldenSnapshotMode.
@@ -436,11 +441,13 @@ var (
 		0: "GOLDEN_SNAPSHOT_MODE_UNSPECIFIED",
 		1: "GOLDEN_SNAPSHOT_MODE_ENABLED",
 		2: "GOLDEN_SNAPSHOT_MODE_DISABLED",
+		3: "GOLDEN_SNAPSHOT_MODE_RUNTIME",
 	}
 	GoldenSnapshotMode_value = map[string]int32{
 		"GOLDEN_SNAPSHOT_MODE_UNSPECIFIED": 0,
 		"GOLDEN_SNAPSHOT_MODE_ENABLED":     1,
 		"GOLDEN_SNAPSHOT_MODE_DISABLED":    2,
+		"GOLDEN_SNAPSHOT_MODE_RUNTIME":     3,
 	}
 )
 
@@ -4183,11 +4190,12 @@ func (x *SnapshotConfig) GetGoldenSnapshotConfig() *GoldenSnapshotConfig {
 type GoldenSnapshotConfig struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// mode defaults to ENABLED when unspecified. DISABLED skips creating the
-	// template's golden actor and tag.
+	// template's golden actor and tag. RUNTIME captures the runtime before
+	// application startup.
 	//
 	// +k8s:required
 	// +k8s:minimum=1
-	// +k8s:maximum=2 # keep this in sync with the GoldenSnapshotMode enum
+	// +k8s:maximum=3 # keep this in sync with the GoldenSnapshotMode enum
 	Mode          GoldenSnapshotMode `protobuf:"varint,1,opt,name=mode,proto3,enum=substrate.ateapi.v1.GoldenSnapshotMode" json:"mode,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -13821,11 +13829,12 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x1cExternalVolumeManagementMode\x12/\n" +
 	"+EXTERNAL_VOLUME_MANAGEMENT_MODE_UNSPECIFIED\x10\x00\x12+\n" +
 	"'EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED\x10\x01\x12-\n" +
-	")EXTERNAL_VOLUME_MANAGEMENT_MODE_UNMANAGED\x10\x02*\x7f\n" +
+	")EXTERNAL_VOLUME_MANAGEMENT_MODE_UNMANAGED\x10\x02*\xa1\x01\n" +
 	"\x12GoldenSnapshotMode\x12$\n" +
 	" GOLDEN_SNAPSHOT_MODE_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cGOLDEN_SNAPSHOT_MODE_ENABLED\x10\x01\x12!\n" +
-	"\x1dGOLDEN_SNAPSHOT_MODE_DISABLED\x10\x02*\xc3\x01\n" +
+	"\x1dGOLDEN_SNAPSHOT_MODE_DISABLED\x10\x02\x12 \n" +
+	"\x1cGOLDEN_SNAPSHOT_MODE_RUNTIME\x10\x03*\xc3\x01\n" +
 	"\x12ActorMetadataField\x12$\n" +
 	" ACTOR_METADATA_FIELD_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19ACTOR_METADATA_FIELD_NAME\x10\x01\x12!\n" +
