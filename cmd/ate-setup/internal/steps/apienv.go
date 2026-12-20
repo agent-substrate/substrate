@@ -397,21 +397,30 @@ const apiServerEgressGatewayFlag = "--egress-gateway-spiffe-id"
 // one empty value, which ate-api-server's string slice flag reads as no ID, so
 // no client holds the role.
 func setAPIServerEgressGatewayArgs(objs []*unstructured.Unstructured, namespace string, extras []string, noAtenetEgress bool) error {
+	ids := gatewayRoleIDs(installdefaults.EgressSPIFFEID(namespace), extras, noAtenetEgress)
+	return setAPIServerFlag(objs, apiServerEgressGatewayFlag, ids)
+}
+
+// gatewayRoleIDs returns the values of a gateway role flag: the built-in
+// gateway's ID and then each of extras, without duplicates. noBuiltIn leaves
+// the built-in ID out. With no extras it returns none, or one empty value with
+// noBuiltIn.
+func gatewayRoleIDs(builtIn string, extras []string, noBuiltIn bool) []string {
 	var ids []string
-	if !noAtenetEgress && len(extras) > 0 {
+	if !noBuiltIn && len(extras) > 0 {
 		// Passing the flag replaces ate-api-server's default.
-		ids = []string{installdefaults.EgressSPIFFEID(namespace)}
+		ids = []string{builtIn}
 	}
 	for _, id := range extras {
 		if !slices.Contains(ids, id) {
 			ids = append(ids, id)
 		}
 	}
-	if noAtenetEgress && len(ids) == 0 {
+	if noBuiltIn && len(ids) == 0 {
 		// An empty value replaces the default with no ID.
 		ids = []string{""}
 	}
-	return setAPIServerFlag(objs, apiServerEgressGatewayFlag, ids)
+	return ids
 }
 
 // apiServerEgressAddressFlag is the ate-api-server flag
