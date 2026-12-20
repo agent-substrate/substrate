@@ -15,10 +15,36 @@
 package egress
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"sync"
 )
+
+type streamCopyOp string
+
+const (
+	streamCopyRead  streamCopyOp = "reading"
+	streamCopyWrite streamCopyOp = "writing"
+)
+
+type streamCopyError struct {
+	op      streamCopyOp
+	read    uint64
+	written uint64
+	err     error
+}
+
+func (e *streamCopyError) Error() string {
+	return fmt.Sprintf("egress: %s stream after %d bytes read, %d written: %v", e.op, e.read, e.written, e.err)
+}
+
+func (e *streamCopyError) Unwrap() error { return e.err }
+
+func isWriteCopyError(err error) bool {
+	var copyErr *streamCopyError
+	return errors.As(err, &copyErr) && copyErr.op == streamCopyWrite
+}
 
 const (
 	// streamCopySmallBufSize is the buffer streamCopy holds while src is idle.
@@ -63,7 +89,7 @@ func (s *streamCopy) do() (written int64, err error) {
 			err = io.ErrShortWrite
 		}
 		if err != nil {
-			return fmt.Errorf("egress: writing stream after %d bytes read, %d written: %w", s.read, s.written, err)
+			return &streamCopyError{op: streamCopyWrite, read: s.read, written: s.written, err: err}
 		}
 		return nil
 	}
@@ -71,7 +97,7 @@ func (s *streamCopy) do() (written int64, err error) {
 		if readErr == io.EOF {
 			return int64(s.written), nil
 		}
-		return int64(s.written), fmt.Errorf("egress: reading stream after %d bytes read, %d written: %w", s.read, s.written, readErr)
+		return int64(s.written), &streamCopyError{op: streamCopyRead, read: s.read, written: s.written, err: readErr}
 	}
 
 	smallBuf := make([]byte, streamCopySmallBufSize)

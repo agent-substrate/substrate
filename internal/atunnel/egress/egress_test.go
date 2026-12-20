@@ -15,11 +15,13 @@
 package egress
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -479,6 +481,7 @@ func TestEgressSetsUpAcceptedConnectionsFirst(t *testing.T) {
 	}), fakeActorCertificateSource{expiresAt: time.Now().Add(time.Hour)}, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = egress.Deactivate(context.Background(), testActorUID) })
 	actor, proxy := net.Pipe()
 	defer actor.Close()
 	egress.handle(proxy, egress.active[testActorUID])
@@ -500,6 +503,7 @@ func TestEgressClosesConnectionsThatFailSetup(t *testing.T) {
 	}), fakeActorCertificateSource{expiresAt: time.Now().Add(time.Hour)}, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = egress.Deactivate(context.Background(), testActorUID) })
 	actor, proxy := net.Pipe()
 	defer actor.Close()
 	if err := actor.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
@@ -698,4 +702,506 @@ func (c *closeNotifyingConn) Close() error {
 	err := c.Conn.Close()
 	c.once.Do(func() { close(c.closed) })
 	return err
+}
+
+type recordedLog struct {
+	level   slog.Level
+	message string
+	attrs   string
+}
+
+type recordingLogHandler struct {
+	mu      sync.Mutex
+	records []recordedLog
+	notify  chan struct{}
+}
+
+func (h *recordingLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *recordingLogHandler) Handle(_ context.Context, r slog.Record) error {
+	var b strings.Builder
+	r.Attrs(func(a slog.Attr) bool {
+		fmt.Fprintf(&b, " %s=%v", a.Key, a.Value.Any())
+		return true
+	})
+	h.mu.Lock()
+	h.records = append(h.records, recordedLog{level: r.Level, message: r.Message, attrs: b.String()})
+	h.mu.Unlock()
+	select {
+	case h.notify <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (h *recordingLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *recordingLogHandler) WithGroup(string) slog.Handler      { return h }
+
+func (h *recordingLogHandler) warns() []recordedLog {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []recordedLog
+	for _, rec := range h.records {
+		if rec.level >= slog.LevelWarn {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+func (h *recordingLogHandler) waitForLog(t *testing.T, match func(recordedLog) bool) recordedLog {
+	t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		h.mu.Lock()
+		for _, rec := range h.records {
+			if match(rec) {
+				h.mu.Unlock()
+				return rec
+			}
+		}
+		h.mu.Unlock()
+		select {
+		case <-h.notify:
+		case <-timer.C:
+			t.Fatal("timed out waiting for matching log record")
+		}
+	}
+}
+
+// useTestLogger replaces the global slog default, so callers must not run in parallel.
+func useTestLogger(t *testing.T) *recordingLogHandler {
+	t.Helper()
+	h := &recordingLogHandler{notify: make(chan struct{}, 1)}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(h))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return h
+}
+
+func startBoundEgressTCP(t *testing.T, dialer tunnelDialer) (*Proxy, *net.TCPConn) {
+	t.Helper()
+	egress, err := New(func(net.Conn) (string, error) { return "192.0.2.10:443", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve, err := egress.Bind(testActorUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := egress.Activate(testActorUID, dialer, fakeActorCertificateSource{expiresAt: time.Now().Add(time.Hour)}, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = egress.Deactivate(context.Background(), testActorUID) })
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() { _ = serve(context.Background(), listener) }()
+
+	raw, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	return egress, raw.(*net.TCPConn)
+}
+
+func TestEgressUpstreamResetAbortsDownstreamWithRST(t *testing.T) {
+	for _, proto := range []string{"HTTP/2", "HTTP/1.1"} {
+		t.Run(proto, func(t *testing.T) {
+			logs := useTestLogger(t)
+			ca := newTestCA(t)
+			prefixRead := make(chan struct{})
+			testDone := make(chan struct{})
+			t.Cleanup(func() { close(testDone) })
+
+			var gatewayAddr string
+			if proto == "HTTP/2" {
+				gatewayAddr, _ = serveTestH2ConnectGateway(t, ca, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.WriteString(w, "partial")
+					_ = http.NewResponseController(w).Flush()
+					select {
+					case <-prefixRead:
+					case <-r.Context().Done():
+						return
+					case <-testDone:
+						return
+					}
+					panic(http.ErrAbortHandler)
+				}))
+			} else {
+				gatewayAddr = serveTestConnectGateway(t, ca, func(conn net.Conn, _ *http.Request) {
+					_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\npartial")
+					select {
+					case <-prefixRead:
+					case <-testDone:
+						return
+					}
+					tcpConn := conn.(*tls.Conn).NetConn().(*net.TCPConn)
+					_ = tcpConn.SetLinger(0)
+					_ = tcpConn.Close()
+				})
+			}
+
+			client := newTestClient(t, ca, withDialer(dialFixedAddress(gatewayAddr)))
+			egress, actor := startBoundEgressTCP(t, client)
+			if err := actor.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+
+			prefix := make([]byte, len("partial"))
+			if _, err := io.ReadFull(actor, prefix); err != nil {
+				t.Fatalf("reading prefix: %v", err)
+			}
+			if string(prefix) != "partial" {
+				t.Fatalf("prefix = %q, want partial", prefix)
+			}
+			close(prefixRead)
+
+			// Leave actor's write side open to confirm upstream failure aborts
+			// downstream without waiting for the actor to close.
+			_, err := actor.Read(make([]byte, 64))
+			if !errors.Is(err, syscall.ECONNRESET) {
+				t.Fatalf("read after upstream reset = %v, want syscall.ECONNRESET (not EOF)", err)
+			}
+
+			if err := egress.Deactivate(context.Background(), testActorUID); err != nil {
+				t.Fatalf("Deactivate: %v", err)
+			}
+			warns := logs.warns()
+			if len(warns) != 1 || !strings.Contains(warns[0].attrs, "192.0.2.10:443") || !strings.Contains(warns[0].attrs, "reading stream") {
+				t.Fatalf("warn logs = %+v, want 1 warn log naming destination and reading stream error", warns)
+			}
+		})
+	}
+}
+
+func TestEgressServerClosesFirstDeliversFullPayload(t *testing.T) {
+	const payloadSize = 4 << 20
+	want := bytes.Repeat([]byte("a"), payloadSize)
+
+	for _, proto := range []string{"HTTP/2", "HTTP/1.1"} {
+		t.Run(proto, func(t *testing.T) {
+			logs := useTestLogger(t)
+			ca := newTestCA(t)
+			serverReturned := make(chan struct{})
+
+			var gatewayAddr string
+			if proto == "HTTP/2" {
+				// Server writes full payload and returns without draining r.Body,
+				// so Go's HTTP/2 server emits DATA(END_STREAM) followed by RST_STREAM(NO_ERROR).
+				gatewayAddr, _ = serveTestH2ConnectGateway(t, ca, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					defer close(serverReturned)
+					w.WriteHeader(http.StatusOK)
+					_ = http.NewResponseController(w).Flush()
+					buf := make([]byte, len("req"))
+					if _, err := io.ReadFull(r.Body, buf); err != nil {
+						t.Errorf("reading request: %v", err)
+						return
+					}
+					if _, err := w.Write(want); err != nil {
+						t.Errorf("writing payload: %v", err)
+					}
+				}))
+			} else {
+				gatewayAddr = serveTestConnectGateway(t, ca, func(conn net.Conn, _ *http.Request) {
+					defer close(serverReturned)
+					if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+						return
+					}
+					buf := make([]byte, len("req"))
+					if _, err := io.ReadFull(conn, buf); err != nil {
+						t.Errorf("reading H/1 request: %v", err)
+						return
+					}
+					if _, err := conn.Write(want); err != nil {
+						t.Errorf("writing H/1 payload: %v", err)
+					}
+				})
+			}
+
+			client := newTestClient(t, ca, withDialer(dialFixedAddress(gatewayAddr)))
+			egress, actor := startBoundEgressTCP(t, client)
+			if err := actor.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+
+			// Read concurrently so w.Write(want) cannot stall on small socket buffers.
+			type readResult struct {
+				data []byte
+				err  error
+			}
+			readDone := make(chan readResult, 1)
+			go func() {
+				got, err := io.ReadAll(actor)
+				readDone <- readResult{data: got, err: err}
+			}()
+
+			if _, err := io.WriteString(actor, "req"); err != nil {
+				t.Fatal(err)
+			}
+			receiveWithin(t, serverReturned, "gateway handler to return")
+			if proto == "HTTP/2" {
+				// Write after the server returns so a trailing write (such as TLS
+				// close_notify) can overlap with RST_STREAM(NO_ERROR).
+				_, _ = io.WriteString(actor, "trailing-after-end")
+			}
+
+			res := receiveWithin(t, readDone, "actor to read full payload")
+			if res.err != nil {
+				t.Fatalf("ReadAll: %v (got %d of %d bytes)", res.err, len(res.data), payloadSize)
+			}
+			if !bytes.Equal(res.data, want) {
+				t.Fatalf("got %d bytes, want %d", len(res.data), payloadSize)
+			}
+			_ = actor.CloseWrite()
+			if err := egress.Deactivate(context.Background(), testActorUID); err != nil {
+				t.Fatal(err)
+			}
+			if warns := logs.warns(); len(warns) != 0 {
+				t.Fatalf("unexpected warn logs: %+v", warns)
+			}
+		})
+	}
+}
+
+func newLoopbackTCPPair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	type acceptRes struct {
+		conn net.Conn
+		err  error
+	}
+	accepted := make(chan acceptRes, 1)
+	go func() {
+		conn, err := listener.Accept()
+		accepted <- acceptRes{conn: conn, err: err}
+	}()
+
+	clientConn, err := net.DialTimeout("tcp", listener.Addr().String(), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := <-accepted
+	if res.err != nil {
+		_ = clientConn.Close()
+		t.Fatal(res.err)
+	}
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = res.conn.Close()
+	})
+	return clientConn.(*net.TCPConn), res.conn.(*net.TCPConn)
+}
+
+func TestCopyBothWaysUpstreamWriteErrorDoesNotAbortResponse(t *testing.T) {
+	downstreamActor, downstreamProxy := newLoopbackTCPPair(t)
+	if err := downstreamActor.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := downstreamProxy.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	writeErr := errors.New("stream closed with NO_ERROR")
+	writeFailed := make(chan struct{})
+	var writeOnce sync.Once
+	respSrc := strings.NewReader("complete-response")
+	upstream := &splitErrConn{
+		closeCh: make(chan struct{}),
+		readFn: func(closeCh <-chan struct{}, p []byte) (int, error) {
+			select {
+			case <-writeFailed:
+			case <-closeCh:
+				return 0, net.ErrClosed
+			}
+			return respSrc.Read(p)
+		},
+		writeFn: func([]byte) (int, error) {
+			writeOnce.Do(func() { close(writeFailed) })
+			return 0, writeErr
+		},
+	}
+
+	var res relayResult
+	done := make(chan struct{})
+	go func() {
+		res = copyBothWays(context.Background(), downstreamProxy, upstream)
+		close(done)
+	}()
+
+	if _, err := io.WriteString(downstreamActor, "trailing"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(downstreamActor)
+	if err != nil {
+		t.Fatalf("ReadAll after upstream write failure: %v", err)
+	}
+	if string(got) != "complete-response" {
+		t.Fatalf("got %q, want complete-response", got)
+	}
+	receiveWithin(t, done, "copyBothWays to return")
+
+	if !errors.Is(res.upstreamWriteErr, writeErr) {
+		t.Fatalf("upstreamWriteErr = %v, want %v", res.upstreamWriteErr, writeErr)
+	}
+	if res.upstreamReadErr != nil {
+		t.Fatalf("upstreamReadErr = %v, want nil", res.upstreamReadErr)
+	}
+	if upstream.closed.Load() {
+		t.Fatal("upstreamWriteErr unexpectedly closed upstream")
+	}
+}
+
+func TestEgressDownstreamRSTDoesNotLogWarn(t *testing.T) {
+	for _, proto := range []string{"HTTP/2", "HTTP/1.1"} {
+		t.Run(proto, func(t *testing.T) {
+			logs := useTestLogger(t)
+			ca := newTestCA(t)
+			gotReq := make(chan struct{})
+
+			var gatewayAddr string
+			if proto == "HTTP/2" {
+				gatewayAddr, _ = serveTestH2ConnectGateway(t, ca, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusOK)
+					_ = http.NewResponseController(w).Flush()
+					if _, err := io.ReadFull(r.Body, make([]byte, len("hello"))); err != nil {
+						return
+					}
+					close(gotReq)
+					_, _ = io.ReadAll(r.Body)
+				}))
+			} else {
+				gatewayAddr = serveTestConnectGateway(t, ca, func(conn net.Conn, _ *http.Request) {
+					_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+					if _, err := io.ReadFull(conn, make([]byte, len("hello"))); err != nil {
+						return
+					}
+					close(gotReq)
+					_, _ = io.ReadAll(conn)
+				})
+			}
+
+			client := newTestClient(t, ca, withDialer(dialFixedAddress(gatewayAddr)))
+			egress, actor := startBoundEgressTCP(t, client)
+			if err := actor.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(actor, "hello"); err != nil {
+				t.Fatal(err)
+			}
+			receiveWithin(t, gotReq, "gateway to read initial bytes")
+
+			if err := actor.SetLinger(0); err != nil {
+				t.Fatal(err)
+			}
+			if err := actor.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			// Wait for copyBothWays to log completion before Deactivate cancels active.ctx,
+			// so the test exercises downstream-reset suppression rather than Deactivate shutdown.
+			rec := logs.waitForLog(t, func(r recordedLog) bool {
+				return strings.Contains(r.message, "atunnel egress tunnel")
+			})
+			if rec.level != slog.LevelDebug {
+				t.Fatalf("tunnel completion log = %+v, want Debug level", rec)
+			}
+			if err := egress.Deactivate(context.Background(), testActorUID); err != nil {
+				t.Fatal(err)
+			}
+			if warns := logs.warns(); len(warns) != 0 {
+				t.Fatalf("unexpected warn logs on downstream RST: %+v", warns)
+			}
+		})
+	}
+}
+
+func TestCopyBothWaysDownstreamReadErrorSuppressesUpstreamError(t *testing.T) {
+	downstream := &splitErrConn{
+		closeCh: make(chan struct{}),
+		readFn: func(<-chan struct{}, []byte) (int, error) {
+			return 0, syscall.ECONNRESET
+		},
+		writeFn: func(p []byte) (int, error) { return len(p), nil },
+	}
+	upstream := &splitErrConn{
+		closeCh: make(chan struct{}),
+		readFn: func(closeCh <-chan struct{}, _ []byte) (int, error) {
+			<-closeCh
+			// Return a reset error rather than net.ErrClosed, matching a gateway
+			// resetting the stream after h2StreamConn.Close or tls.Conn.Close.
+			return 0, errors.New("stream reset")
+		},
+		writeFn: func(p []byte) (int, error) { return len(p), nil },
+	}
+
+	res := copyBothWays(context.Background(), downstream, upstream)
+	if !errors.Is(res.downstreamReadErr, syscall.ECONNRESET) {
+		t.Fatalf("downstreamReadErr = %v, want ECONNRESET", res.downstreamReadErr)
+	}
+	if res.upstreamReadErr != nil {
+		t.Fatalf("upstreamReadErr = %v, want nil", res.upstreamReadErr)
+	}
+}
+
+func TestEgressDeactivateMidTransferDoesNotLogWarn(t *testing.T) {
+	logs := useTestLogger(t)
+	ca := newTestCA(t)
+	gatewayAddr, _ := serveTestH2ConnectGateway(t, ca, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "hello")
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+	}))
+
+	client := newTestClient(t, ca, withDialer(dialFixedAddress(gatewayAddr)))
+	egress, actor := startBoundEgressTCP(t, client)
+	if err := actor.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(actor, make([]byte, len("hello"))); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := egress.Deactivate(context.Background(), testActorUID); err != nil {
+		t.Fatal(err)
+	}
+	if warns := logs.warns(); len(warns) != 0 {
+		t.Fatalf("unexpected warn logs on Deactivate: %+v", warns)
+	}
+}
+
+type splitErrConn struct {
+	closeOnce sync.Once
+	closeCh   chan struct{}
+	closed    atomic.Bool
+	readFn    func(closeCh <-chan struct{}, p []byte) (int, error)
+	writeFn   func([]byte) (int, error)
+}
+
+func (c *splitErrConn) Read(p []byte) (int, error)  { return c.readFn(c.closeCh, p) }
+func (c *splitErrConn) Write(p []byte) (int, error) { return c.writeFn(p) }
+func (c *splitErrConn) Close() error {
+	c.closed.Store(true)
+	c.closeOnce.Do(func() { close(c.closeCh) })
+	return nil
+}
+func (c *splitErrConn) LocalAddr() net.Addr         { return &net.TCPAddr{} }
+func (c *splitErrConn) RemoteAddr() net.Addr        { return &net.TCPAddr{} }
+func (c *splitErrConn) SetDeadline(time.Time) error { return nil }
+func (c *splitErrConn) SetReadDeadline(time.Time) error {
+	return nil
+}
+func (c *splitErrConn) SetWriteDeadline(time.Time) error {
+	return nil
 }
