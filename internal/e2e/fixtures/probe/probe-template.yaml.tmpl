@@ -53,6 +53,8 @@ volumes:
           path: atespace
         - field: ACTOR_METADATA_FIELD_UID
           path: actor-uid
+        # Only when the install enables the ActorActivationUIDMetadata gate.
+${TEMPLATE_ACTIVATION_UID}
     # Only for suites that pass WithTrustBundle: the bundle is a cluster
     # singleton, so a suite that merely needs a probe must not depend on it.
 ${TEMPLATE_TRUST_BUNDLE}

@@ -42,6 +42,7 @@ const ModulePath = "go.ate.dev/substrate"
 // under the same repository and tag as the rest before a pre-built install can
 // use it, and a release publishes it only once it is added to released.
 var Components = []string{
+	"cmd/ate-bootstrap",
 	"cmd/ate-idp-server",
 	"cmd/ateapi",
 	"cmd/atecontroller",
@@ -60,12 +61,19 @@ var Components = []string{
 	"demos/sandbox",
 }
 
+// ChartOnly are the Components that only the Helm chart runs, so that no
+// manifest names them. ate-bootstrap is the bootstrap Job of charts/substrate.
+var ChartOnly = []string{
+	"cmd/ate-bootstrap",
+}
+
 // released is the allowlist of Components a release publishes. A component is
 // published only after it is added here, so one added to Components stays out
 // of releases until it is added here in review. A pre-built install still
 // looks an unlisted image up in its registry; if the lookup fails, the error
 // says releases do not publish it.
 var released = []string{
+	"cmd/ate-bootstrap",
 	"cmd/ate-idp-server",
 	"cmd/ateapi",
 	"cmd/atecontroller",

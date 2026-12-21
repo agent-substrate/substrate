@@ -37,17 +37,41 @@ ensure_venv() {
   else
     echo "Creating virtual environment in ${venv}..."
   fi
-  # --clear is required: plain `python3 -m venv` and --upgrade both leave a
-  # dangling bin/python3 in place.
-  python3 -m venv --clear "${venv}"
+  if command -v uv >/dev/null 2>&1; then
+    # --seed keeps bin/pip available for callers that invoke pip directly.
+    uv venv --clear --seed --quiet "${venv}"
+  else
+    # --clear is required: plain `python3 -m venv` and --upgrade both leave a
+    # dangling bin/python3 in place.
+    python3 -m venv --clear "${venv}"
+  fi
+}
+
+_venv_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$@" | awk '{print $1}'
+  else
+    shasum -a 256 "$@" | awk '{print $1}'
+  fi
 }
 
 # venv_sync_requirements installs $2 (a requirements.txt compiled by
 # hack/update/python-requirements.sh) into the venv at $1, checking hashes.
-# Cheap to repeat: pip satisfies an unchanged file from installed metadata
-# without asking the index.
+# Stamps the requirements hash so repeat runs skip pip/uv when unchanged.
 venv_sync_requirements() {
   local venv="$1"
   local requirements="$2"
-  "${venv}/bin/pip" install --quiet --require-hashes -r "${requirements}"
+  local req_id hash stamp
+  req_id="$(printf '%s' "${requirements}" | _venv_sha256)"
+  hash="$(_venv_sha256 "${requirements}")"
+  stamp="${venv}/.sync-${req_id}.sha256"
+  if [[ -f "${stamp}" ]] && [[ "$(cat "${stamp}")" == "${hash}" ]]; then
+    return 0
+  fi
+  if command -v uv >/dev/null 2>&1; then
+    uv pip install --quiet --require-hashes --python "${venv}/bin/python3" -r "${requirements}"
+  else
+    "${venv}/bin/pip" install --quiet --require-hashes -r "${requirements}"
+  fi
+  printf '%s\n' "${hash}" >"${stamp}"
 }

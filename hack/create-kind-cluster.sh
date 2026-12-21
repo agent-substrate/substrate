@@ -21,7 +21,32 @@ KIND_CLUSTER_NAME="${KIND_CLUSTER_NAME:-kind}"
 KUBECTL_CONTEXT="kind-${KIND_CLUSTER_NAME}"
 reg_name="kind-registry"
 reg_port="${KIND_REGISTRY_PORT:-5001}"
+reg_image="registry:3@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2"
+busybox_image="busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+coredns_image="registry.k8s.io/coredns/coredns:v1.13.1@sha256:9b9128672209474da07c91439bf15ed704ae05ad918dd6454e5b6ae14e35fee6"
 dns_proxy_name="${KIND_CLUSTER_NAME}-dns-proxy"
+
+pull_with_retry() {
+  local image="$1"
+  if docker image inspect "${image}" >/dev/null 2>&1; then
+    return 0
+  fi
+  local attempt=1
+  local delay=2
+  while true; do
+    if docker pull "${image}"; then
+      return 0
+    fi
+    if [[ "${attempt}" -ge 3 ]]; then
+      echo "error: failed to pull ${image} after ${attempt} attempts" >&2
+      return 1
+    fi
+    echo "warning: docker pull ${image} failed (attempt ${attempt}/3); retrying in ${delay}s..." >&2
+    sleep "${delay}"
+    attempt=$((attempt + 1))
+    delay=$((delay * 2))
+  done
+}
 
 if [[ $# -gt 0 ]]; then
   case "$1" in
@@ -33,6 +58,7 @@ if [[ $# -gt 0 ]]; then
       echo "  KIND_CLUSTER_NAME      Name of the cluster to create (default: kind)."
       echo "  IP_FAMILY              Address families for pods and Services: ipv4, ipv6 or dual (default: ipv4)."
       echo "  ATE_KIND_RESERVED_CPU  CPU reserved for the kubelet and the system on each node (default: none)."
+      echo "  KIND_NODE_IMAGE        Node image, which selects the Kubernetes version (default: the default of kind)."
       exit 0
       ;;
   esac
@@ -62,13 +88,14 @@ if [ "$(docker inspect -f '{{.State.Running}}' "${reg_name}" 2>/dev/null || true
 fi
 
 if [ "$(docker inspect -f '{{.State.Running}}' "${reg_name}" 2>/dev/null || true)" != "true" ]; then
+  pull_with_retry "${reg_image}"
   docker run \
     -d --restart=always \
     --label created-by=agent-substrate \
     -p "127.0.0.1:${reg_port}:5000" \
     -p "[::1]:${reg_port}:5000" \
     --network bridge --name "${reg_name}" \
-    registry:3
+    "${reg_image}"
 fi
 
 # 2. Create kind configuration with containerdConfigPatches and feature gates.
@@ -78,8 +105,9 @@ fi
 # and only wire up micro-VM (kata + cloud-hypervisor) support when present.
 # Without KVM the cluster still works for gVisor.
 echo "Probing for /dev/kvm in the Docker environment..."
+pull_with_retry "${busybox_image}"
 HAS_KVM=0
-if docker run --rm --device /dev/kvm busybox true >/dev/null 2>&1; then
+if docker run --rm --device /dev/kvm "${busybox_image}" true >/dev/null 2>&1; then
   HAS_KVM=1
   echo "/dev/kvm found: micro-VM (kata + cloud-hypervisor) support will be enabled."
 else
@@ -165,7 +193,8 @@ if [[ "${IP_FAMILY}" != "ipv4" &&
 fi
 
 echo "Creating kind cluster '${KIND_CLUSTER_NAME}'..."
-"${ROOT}"/hack/kind.sh create cluster --name "${KIND_CLUSTER_NAME}" --config "${ROOT}/bin/kind-config.yaml"
+"${ROOT}"/hack/kind.sh create cluster --name "${KIND_CLUSTER_NAME}" --config "${ROOT}/bin/kind-config.yaml" \
+  ${KIND_NODE_IMAGE:+--image "${KIND_NODE_IMAGE}"}
 
 # A daemon with IPv6 off hands kind a v4-only network whatever it asked for.
 if [[ "${IP_FAMILY}" != "ipv4" &&
@@ -231,6 +260,15 @@ for node in $("${ROOT}"/hack/kind.sh get nodes --name "${KIND_CLUSTER_NAME}"); d
   cat <<EOF | docker exec -i "${node}" cp /dev/stdin "${REGISTRY_DIR}/hosts.toml"
 [host."http://${reg_name}:5000"]
 EOF
+  if [[ -n "${DOCKERHUB_MIRROR:-}" ]]; then
+    docker exec "${node}" mkdir -p /etc/containerd/certs.d/docker.io
+    cat <<EOF | docker exec -i "${node}" cp /dev/stdin /etc/containerd/certs.d/docker.io/hosts.toml
+server = "https://registry-1.docker.io"
+
+[host."${DOCKERHUB_MIRROR}"]
+  capabilities = ["pull", "resolve"]
+EOF
+  fi
 done
 
 # 4. Connect the registry to the cluster network if not already connected
@@ -247,10 +285,11 @@ if [[ "${IP_FAMILY}" == "ipv6" ]]; then
     forward . /etc/resolv.conf
 }
 EOF
+  pull_with_retry "${coredns_image}"
   docker create --restart=always \
     --label created-by=agent-substrate \
     --network kind --name "${dns_proxy_name}" \
-    registry.k8s.io/coredns/coredns:v1.13.1@sha256:9b9128672209474da07c91439bf15ed704ae05ad918dd6454e5b6ae14e35fee6 \
+    "${coredns_image}" \
     -conf /Corefile >/dev/null
   docker cp "${ROOT}/bin/kind-dns-proxy.Corefile" "${dns_proxy_name}:/Corefile"
   docker start "${dns_proxy_name}" >/dev/null

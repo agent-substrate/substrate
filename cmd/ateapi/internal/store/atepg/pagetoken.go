@@ -36,6 +36,7 @@ const (
 	kindActorTemplate resourceKind = "actor-template"
 	kindTag           resourceKind = "tag"
 	kindExternalVol   resourceKind = "external-volume"
+	kindUsableExtVol  resourceKind = "usable-external-volume"
 	kindWorker        resourceKind = "worker"
 	kindWorkerAssign  resourceKind = "worker-assignment"
 	kindCSIDriver     resourceKind = "csi-driver"

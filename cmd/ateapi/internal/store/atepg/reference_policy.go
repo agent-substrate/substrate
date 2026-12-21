@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -55,7 +54,12 @@ func (p *Persistence) CreateExternalVolumeReferencePolicy(ctx context.Context, v
 			return nil, store.ErrAlreadyExists
 		}
 		if isForeignKeyViolation(err) {
-			return nil, fmt.Errorf("%w: external volume %s does not exist", store.ErrFailedPrecondition, volumeRef)
+			switch pgErrConstraint(err) {
+			case "external_volume_reference_policies_volume_fk":
+				return nil, fmt.Errorf("%w: external volume %s does not exist", store.ErrFailedPrecondition, volumeRef)
+			default:
+				return nil, fmt.Errorf("inserting reference policy for %s violated unknown foreign key %q: %w", volumeRef, pgErrConstraint(err), err)
+			}
 		}
 		return nil, fmt.Errorf("inserting reference policy for %s: %w", volumeRef, err)
 	}
@@ -158,6 +162,58 @@ func (p *Persistence) DeleteExternalVolumeReferencePolicy(ctx context.Context, v
 	return deleted, nil
 }
 
+func (p *Persistence) ListUsableExternalVolumes(ctx context.Context, atespace string, opts store.ListOptions) (store.ListResponse[resources.ExternalVolumeRef], error) {
+	opts, err := store.NormalizeListOptions(opts)
+	if err != nil {
+		return store.ListResponse[resources.ExternalVolumeRef]{}, err
+	}
+	token, err := decodePageToken(opts.PageToken, kindUsableExtVol, atespace, 2)
+	if err != nil {
+		return store.ListResponse[resources.ExternalVolumeRef]{}, err
+	}
+	var lastAtespace, lastName *string
+	if len(token.Last) > 0 {
+		lastAtespace, lastName = &token.Last[0], &token.Last[1]
+	}
+	// Each source reads one key range, in key order, past the page token.
+	// UNION drops a volume that comes from more than one source, such as an
+	// owned volume shared with all atespaces.
+	rows, err := p.pool.Query(ctx, `
+		SELECT atespace, name FROM (
+			(SELECT atespace, name FROM external_volumes
+			 WHERE atespace = $1 AND ($2::text IS NULL OR $1 > $2 OR ($1 = $2 AND name > $3))
+			 ORDER BY atespace, name LIMIT $4)
+			UNION
+			(SELECT volume_atespace, volume_name FROM external_volume_atespace_grants
+			 WHERE atespace = $1 AND ($2::text IS NULL OR (volume_atespace, volume_name) > ($2, $3))
+			 ORDER BY volume_atespace, volume_name LIMIT $4)
+			UNION
+			(SELECT volume_atespace, volume_name FROM external_volume_all_atespace_grants
+			 WHERE $2::text IS NULL OR (volume_atespace, volume_name) > ($2, $3)
+			 ORDER BY volume_atespace, volume_name LIMIT $4)
+		) usable
+		ORDER BY atespace, name
+		LIMIT $4`, atespace, lastAtespace, lastName, int64(opts.PageSize)+1)
+	if err != nil {
+		return store.ListResponse[resources.ExternalVolumeRef]{}, fmt.Errorf("listing external volumes usable from %q: %w", atespace, err)
+	}
+	refs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (resources.ExternalVolumeRef, error) {
+		var ref resources.ExternalVolumeRef
+		err := row.Scan(&ref.Atespace, &ref.Name)
+		return ref, err
+	})
+	if err != nil {
+		return store.ListResponse[resources.ExternalVolumeRef]{}, fmt.Errorf("listing external volumes usable from %q: %w", atespace, err)
+	}
+	var next string
+	if len(refs) > int(opts.PageSize) {
+		refs = refs[:opts.PageSize]
+		last := refs[len(refs)-1]
+		next = encodePageToken(kindUsableExtVol, atespace, []string{last.Atespace, last.Name})
+	}
+	return store.ListResponse[resources.ExternalVolumeRef]{Items: refs, NextPageToken: next}, nil
+}
+
 // syncPolicyGrants makes the grant rows of volumeRef match newPolicy, given
 // that they match oldPolicy, which is nil on create. The caller holds the
 // policy row. Each statement on
@@ -167,15 +223,17 @@ func syncPolicyGrants(ctx context.Context, tx pgx.Tx, volumeRef resources.Extern
 	oldNames := referencePolicyAtespaceNames(oldPolicy)
 	newNames := referencePolicyAtespaceNames(newPolicy)
 	batch := &pgx.Batch{}
-	for _, name := range oldNames {
-		if !slices.Contains(newNames, name) {
+	for _, ref := range oldPolicy.GetAtespaces() {
+		name := ref.GetName()
+		if _, ok := newNames[name]; !ok {
 			batch.Queue(`
 				DELETE FROM external_volume_atespace_grants
 				WHERE atespace = $1 AND volume_atespace = $2 AND volume_name = $3`, name, volumeRef.Atespace, volumeRef.Name)
 		}
 	}
-	for _, name := range newNames {
-		if !slices.Contains(oldNames, name) {
+	for _, ref := range newPolicy.GetAtespaces() {
+		name := ref.GetName()
+		if _, ok := oldNames[name]; !ok {
 			batch.Queue(`
 				INSERT INTO external_volume_atespace_grants (atespace, volume_atespace, volume_name)
 				VALUES ($1, $2, $3)`, name, volumeRef.Atespace, volumeRef.Name)
@@ -200,11 +258,15 @@ func syncPolicyGrants(ctx context.Context, tx pgx.Tx, volumeRef resources.Extern
 	return nil
 }
 
-// referencePolicyAtespaceNames returns the names in policy.atespaces.
-func referencePolicyAtespaceNames(policy *ateapi.ReferencePolicy) []string {
-	var names []string
-	for _, ref := range policy.GetAtespaces() {
-		names = append(names, ref.GetName())
+// referencePolicyAtespaceNames returns the set of names in policy.atespaces.
+func referencePolicyAtespaceNames(policy *ateapi.ReferencePolicy) map[string]struct{} {
+	atespaces := policy.GetAtespaces()
+	if len(atespaces) == 0 {
+		return nil
+	}
+	names := make(map[string]struct{}, len(atespaces))
+	for _, ref := range atespaces {
+		names[ref.GetName()] = struct{}{}
 	}
 	return names
 }

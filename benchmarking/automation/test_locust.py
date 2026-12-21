@@ -16,8 +16,10 @@
 python3 benchmarking/automation/test_locust.py"""
 
 import contextlib
+import glob
 import io
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -137,7 +139,7 @@ class PreTestTest(unittest.TestCase):
 class JobTest(unittest.TestCase):
     def render(self, test):
         subs = {
-            "JOB_NAME": "j", "NAME": "t", "TAG": "c", "IMAGE": "i", "DEST": "d", "RUN_TS": 1,
+            "JOB_NAME": "j", "NAME": "t", "TAG": "c", "IMAGE": "i", "RUN_TS": 1,
             **locust.job_subs(test),
         }
         tmpl = locust.job_tmpl(os.path.join(os.path.dirname(__file__), "manifests"))
@@ -176,10 +178,26 @@ class JobTest(unittest.TestCase):
 
 class TestsYamlTest(unittest.TestCase):
     def test_entries_validate(self):
-        path = os.path.join(os.path.dirname(__file__), "tests.yaml")
-        with open(path) as f:
-            tests = yaml.safe_load(f)["tests"]
-        orchestrator.validate_and_normalize_tests(tests)
+        here = os.path.dirname(__file__)
+        paths = [os.path.join(here, "tests.yaml"),
+                 *glob.glob(os.path.join(here, "baselines", "*.yaml"))]
+        for path in paths:
+            with self.subTest(path=os.path.relpath(path, here)), open(path) as f:
+                orchestrator.validate_and_normalize_tests(yaml.safe_load(f)["tests"])
+
+    def test_baseline_entries_name_their_version(self):
+        # A baseline file's results are compared by version, so each entry
+        # must carry the version of the file it is in.
+        here = os.path.dirname(__file__)
+        for path in glob.glob(os.path.join(here, "baselines", "*.yaml")):
+            version = re.search(r"-(v\d+)\.yaml$", path).group(1)
+            with open(path) as f:
+                tests = yaml.safe_load(f)["tests"]
+            for test in tests:
+                with self.subTest(test=test["name"]):
+                    _, md = orchestrator.split_metadata_flag(test)
+                    self.assertEqual(md.get("baseline_version"), version)
+                    self.assertIn(f"_{version}_", test["name"])
 
 
 class ValidateWorkersTest(unittest.TestCase):
@@ -360,6 +378,34 @@ class WorkloadsTest(unittest.TestCase):
                     self.installed(test)["sweperf.install"], [{"tasks": want, "template": f"sweperf-{want[0]}"}]
                 )
 
+    def test_glutton_template_picks_the_workload(self):
+        for fields, want in (
+            ({}, ("glutton", {})),
+            ({"flags": ["--glutton-template", "glutton-durdir-data"]}, ("glutton", {"templates": ["glutton-durdir-data"]})),
+            (
+                {"flags": ["--glutton-template", "glutton-node"], "actorMemory": "1Gi", "workerWaitTimeout": "900"},
+                ("glutton", {"templates": ["glutton-node"], "actorMemory": "1Gi", "workerWaitTimeout": 900}),
+            ),
+            (
+                {"flags": ["--glutton-template=glutton-node", "--mem-target", "512Mi"]},
+                ("glutton", {"templates": ["glutton-node"]}),
+            ),
+        ):
+            with self.subTest(fields=fields):
+                test = entry(file="/app/tests/glutton.py", **fields)
+                name, cfg = want
+                self.assertEqual(self.installed(test), {f"{name}.install": [cfg], "workers.install": [test]})
+                self.assertEqual(self.order, ["workers.install", f"{name}.install"])
+
+    def test_glutton_invalid_template_or_timeout(self):
+        for fields, want in (
+            ({"flags": ["--glutton-template"]}, "--glutton-template needs a value"),
+            ({"flags": ["--glutton-template", "glutton-nod"]}, "unknown template 'glutton-nod'"),
+            ({"flags": ["--glutton-template", "glutton-node"], "actorMemory": "1GB"}, "is not a memory quantity"),
+        ):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, want):
+                locust.check_workloads(entry(file="/app/tests/glutton.py", **fields))
+
     def test_sweperf_template_task_must_be_selected(self):
         for tasks, flags, want in (
             (["django-*"], [], "task 'astropy-7336' is not among the selected tasks"),
@@ -378,8 +424,10 @@ class WorkloadsTest(unittest.TestCase):
         pool.assert_not_called()
 
     def test_check_workloads(self):
-        with open(REPO_ROOT / "benchmarking/automation/tests.yaml") as f:
-            tests = yaml.safe_load(f)["tests"]
+        tests = []
+        for path in ("tests.yaml", *glob.glob("baselines/*.yaml", root_dir=REPO_ROOT / "benchmarking/automation")):
+            with open(REPO_ROOT / "benchmarking/automation" / path) as f:
+                tests += yaml.safe_load(f)["tests"]
         for test in tests:
             if test["type"] == "locust":
                 with self.subTest(test=test["name"]):

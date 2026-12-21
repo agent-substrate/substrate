@@ -21,7 +21,6 @@ package atunnel
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -39,6 +38,7 @@ import (
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/linuxsys"
 	"go.ate.dev/substrate/internal/nodepath"
+	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/serverboot"
@@ -112,8 +112,8 @@ type Tunnel struct {
 	DNSRelay *dns.Relay
 
 	cfg Config
-	// ateletTLS is used to authenticate to atelet to fetch egress policies.
-	ateletTLS *tls.Config
+	// atelet fetches egress policies. Every actor shares its one connection.
+	atelet ateletpb.WorkerSupportClient
 }
 
 // Start builds the DNS relay and starts serving actor ingress, which proxies
@@ -166,13 +166,21 @@ func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter)
 		return nil, err
 	}
 
+	// gRPC redials the connection when it breaks. atelet ages it out, and the
+	// redial presents rotated worker credentials.
+	ateletConn, err := ateletdial.Dial(nodepath.WorkerSupportSocket, ateletTLS)
+	if err != nil {
+		return nil, fmt.Errorf("while connecting to atelet: %w", err)
+	}
+	context.AfterFunc(ctx, func() { _ = ateletConn.Close() })
+
 	return &Tunnel{
 			Ingress:    ingressServer,
 			Egress:     egressProxy,
 			EgressPort: egressPort,
 			DNSRelay:   dnsRelay,
 			cfg:        cfg,
-			ateletTLS:  ateletTLS},
+			atelet:     ateletpb.NewWorkerSupportClient(ateletConn)},
 		nil
 }
 

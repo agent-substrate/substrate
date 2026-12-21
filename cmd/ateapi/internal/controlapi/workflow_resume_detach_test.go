@@ -824,10 +824,6 @@ func TestResumeActor_NodeGoneWithPendingUpload(t *testing.T) {
 // addAteletOnNode routes node's atelet to the same capturing fake as node-1's.
 func addAteletOnNode(t *testing.T, w *ActorWorkflow, node string) {
 	t.Helper()
-	cached, ok := w.dialer.ateletConns.Get("atelet-uid")
-	if !ok {
-		t.Fatal("no cached conn for the fake atelet")
-	}
 	uid := types.UID("atelet-uid-" + node)
 	if err := w.dialer.ateletIndexer.Add(&corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Namespace: installdefaults.SystemNamespace, Name: "atelet-" + node, UID: uid},
@@ -836,7 +832,6 @@ func addAteletOnNode(t *testing.T, w *ActorWorkflow, node string) {
 	}); err != nil {
 		t.Fatalf("adding atelet pod on %s: %v", node, err)
 	}
-	w.dialer.ateletConns.Add(string(uid), &ateletConn{ip: "10.0.0.2", conn: cached.(*ateletConn).conn})
 }
 
 // Under the caller's version guard, an actor written since the resume read it

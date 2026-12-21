@@ -20,6 +20,9 @@ PodCertificateRequest and ClusterTrustBundle APIs in `certificates.k8s.io`,
 served at `v1` or `v1beta1`, and its pods mount `podCertificate` and
 `clusterTrustBundle` projected volumes.
 
+Worker nodes need Linux 6.7 or later, or 6.6.23 or later on the 6.6 line. Actor
+root filesystems use the overlayfs `lowerdir+` option.
+
 Kubernetes 1.37 and later serve both APIs at `v1` and turn these features on by
 default.
 

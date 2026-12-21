@@ -63,23 +63,13 @@ func (t *Tracker) Detach(ctx context.Context, actorUID string) (*ateletpb.ActorS
 	}
 	if a == nil || a.LatestLocal == nil {
 		// No local snapshot is stored on this node, so there is no work to be
-		// done. A report already due stays due, in case the caller doesn't
-		// record this state, and so a retried DetachActor call still sees
-		// LatestDurable until the report is acknowledged. When the actor has
-		// not started and no report is due (as after a report gave up or was
-		// refused with an error other than NotFound), make a report due again
-		// so the next acknowledgement removes snapshot-state.json and the
-		// actor directory.
+		// done. The detach report is made due again, in case the caller
+		// doesn't record this state, and so a retried DetachActor call still
+		// sees LatestDurable until the report is acknowledged.
 		st := &ateletpb.ActorSnapshotState{}
 		if a != nil {
 			st = t.stateLocked(a)
-			if !a.Started && !a.reportDue() && a.LatestDurable != nil {
-				t.addLocked(a)
-				t.markReportDueLocked(a)
-				t.saveLocked(a)
-				t.queueReportLocked(a)
-				t.requeueLocked(a)
-			}
+			t.rearmDetachReportLocked(a)
 		}
 		t.unlock(actorUID)
 		return st, nil
@@ -113,6 +103,23 @@ func (t *Tracker) Detach(ctx context.Context, actorUID string) (*ateletpb.ActorS
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// rearmDetachReportLocked makes a detach report due for an actor with no
+// local snapshot that has not started, as after the report gave up or was
+// refused with an error other than NotFound. A report already due starts its
+// giveUpAfter window and backoff again, so it does not give up while the
+// control plane still retries the call. The next acknowledgement (or NotFound)
+// then removes snapshot-state.json and the actor directory.
+func (t *Tracker) rearmDetachReportLocked(a *actorSnapshots) {
+	if a.Started || a.LatestLocal != nil || a.LatestDurable == nil {
+		return
+	}
+	t.addLocked(a)
+	t.markReportDueLocked(a)
+	t.saveLocked(a)
+	t.queueReportLocked(a)
+	t.requeueLocked(a)
 }
 
 // detachCallError returns err, or Unavailable if the tracker's shutdown ended

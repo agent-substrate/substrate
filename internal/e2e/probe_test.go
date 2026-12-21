@@ -21,7 +21,46 @@ import (
 	"testing"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/preview"
 )
+
+// TestProbeTemplate_ActivationUID checks that the probe template projects the
+// activation UID exactly when the install enabled its preview gate.
+func TestProbeTemplate_ActivationUID(t *testing.T) {
+	t.Setenv(sandboxClassEnv, "")
+	for _, tc := range []struct {
+		gates []string
+		want  bool
+	}{
+		{nil, false},
+		{[]string{string(preview.GateActorActivationUIDMetadata)}, true},
+	} {
+		t.Run(strings.Join(tc.gates, ","), func(t *testing.T) {
+			inline, blocks := substrateTemplateSubstitutions("render", nil, preview.NewForTest(t, tc.gates...))
+			rendered, err := os.ReadFile(renderManifest(t, probeManifests.Template, inline, blocks))
+			if err != nil {
+				t.Fatalf("reading rendered manifest: %v", err)
+			}
+			templates := decodeSubstrateTemplates(t, rendered)
+			if len(templates) != 1 {
+				t.Fatalf("probe template manifest yields %d documents, want 1", len(templates))
+			}
+			var got bool
+			for _, vol := range templates[0].GetVolumes() {
+				for _, ds := range vol.GetSystemInfo().GetDataSources() {
+					for _, item := range ds.GetActorMetadata().GetItems() {
+						if item.GetField() == ateapi.ActorMetadataField_ACTOR_METADATA_FIELD_ACTIVATION_UID {
+							got = item.GetPath() == "activation-uid"
+						}
+					}
+				}
+			}
+			if got != tc.want {
+				t.Errorf("projects activation-uid = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
 
 // TestProbeTemplate_TrustBundle checks that the probe template projects
 // exactly the trust bundles a suite asks for, into one file.
@@ -45,7 +84,7 @@ func TestProbeTemplate_TrustBundle(t *testing.T) {
 			// Strict decoding is what proves the fragment landed at the right
 			// depth: misindented, it would fail the protojson decode or parse
 			// as some other field.
-			inline, blocks := substrateTemplateSubstitutions("render", cfg.trustBundles)
+			inline, blocks := substrateTemplateSubstitutions("render", cfg.trustBundles, preview.NewForTest(t))
 			rendered, err := os.ReadFile(renderManifest(t, probeManifests.Template, inline, blocks))
 			if err != nil {
 				t.Fatalf("reading rendered manifest: %v", err)

@@ -38,15 +38,14 @@ def run_no_check(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
         print(f"  (took {time.monotonic() - start:.1f}s)", flush=True)
 
 
-def build_and_push(image: str, dockerfile: str) -> str:
-    """docker build (linux/amd64, the cluster architecture) + push, from
-    the repo root."""
+def build_and_push(image: str, dockerfile: str, platform: str = "linux/amd64") -> str:
+    """docker build for platform + push, from the repo root."""
     run(
         [
             "docker",
             "build",
             "--platform",
-            "linux/amd64",
+            platform,
             "-t",
             image,
             "-f",

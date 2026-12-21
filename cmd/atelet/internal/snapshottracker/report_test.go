@@ -1198,6 +1198,334 @@ func TestTrackerKeepsDetachReportOnCommitPromotedWhenDetached(t *testing.T) {
 	}
 }
 
+// A Checkpoint retry that finds its snapshot committed, after a background
+// detach whose report gave up, makes the detach report due again. The report
+// is sent once the Checkpoint ends, and its acknowledgement (or NotFound)
+// removes the actor's state file and directory. So does a retry of an
+// immediate Checkpoint that kept no local copy, even when an older failed
+// upload is still left in Uploading. An actor that has started since, that
+// keeps a local snapshot, or that has no durable snapshot gets no report.
+func TestTrackerCommittedCheckpointRearmsGivenUpDetachReport(t *testing.T) {
+	aborted := status.Error(codes.Aborted, "actor is SUSPENDING")
+	// giveUpDetachReport detaches s1 in the background and refuses each
+	// report with Aborted until the report gives up.
+	giveUpDetachReport := func(t *testing.T, reporter *fakeReporter) *Tracker {
+		t.Helper()
+		reporter.failNext(aborted, aborted)
+		tr := newReportingTracker(t, newFakeSnapshotStore(), reporter)
+		tr.CommitLocal(trackedActorUID, committedRef("s1", 1, tr.clock.Now()))
+		detachNow(t, tr)
+		dueAt := tr.clock.Now()
+		processNextReport(t, tr)
+		stepTo(tr, dueAt.Add(DefaultReportGiveUpAfter))
+		processNextReport(t, tr)
+		if reportDue(tr) || reportDueOnDisk() {
+			t.Fatal("detach report still due after DefaultReportGiveUpAfter elapsed")
+		}
+		if _, err := os.Stat(ateletpath.ActorSnapshotStateFile(trackedActorUID)); err != nil {
+			t.Fatalf("snapshot-state.json missing after the detach report gave up: %v", err)
+		}
+		return tr
+	}
+
+	// supersedeFailedUpload fails the upload of s0, which waits in Uploading
+	// with its local copy to retry, and then commits s1 durable.
+	supersedeFailedUpload := func(t *testing.T, reporter *fakeReporter) *Tracker {
+		t.Helper()
+		useActorDir(t)
+		store := newFakeSnapshotStore()
+		store.setErr(errors.New("boom"))
+		tr := newStoreTracker(t, store, WithUploadWorkers(0))
+		startReporting(tr, reporter)
+		if err := os.MkdirAll(ateletpath.LocalSnapshotDir(trackedActorUID, "s0"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t0 := tr.clock.Now()
+		tr.CommitLocal(trackedActorUID, committedRef("s0", 1, t0))
+		stepTo(tr, t0.Add(testUploadDelay))
+		processNext(t, tr, opUpload)
+		store.setErr(nil)
+		tr.CommitDurable(trackedActorUID, committedRef("s1", 2, tr.clock.Now()))
+		if rec := readSnapshotState(trackedActorUID); rec == nil || rec.Uploading == nil || rec.Uploading.uuid() != "s0" {
+			t.Fatalf("state file after CommitDurable(s1) = %+v, want s0 in Uploading", rec)
+		}
+		return tr
+	}
+
+	for _, tc := range []struct {
+		name string
+		// setup returns a tracker that has sent wantSent-1 reports.
+		setup    func(t *testing.T, reporter *fakeReporter) *Tracker
+		mode     ateletpb.UploadMode
+		err      error
+		wantSent int
+		// cleanupAfter runs the upload worker's superseded Uploading
+		// cleanup after the report ends.
+		cleanupAfter bool
+	}{
+		{name: "acknowledged", setup: giveUpDetachReport, mode: ateletpb.UploadMode_UPLOAD_MODE_DEFERRED, wantSent: 3},
+		{name: "refused with NotFound", setup: giveUpDetachReport, mode: ateletpb.UploadMode_UPLOAD_MODE_DEFERRED, err: status.Error(codes.NotFound, "actor released from node"), wantSent: 3},
+		{
+			// As when the Checkpoint fails to keep a local copy of the
+			// snapshot it uploaded.
+			name: "immediate Checkpoint that kept no local copy",
+			setup: func(t *testing.T, reporter *fakeReporter) *Tracker {
+				tr := newReportingTracker(t, newFakeSnapshotStore(), reporter)
+				tr.CommitDurable(trackedActorUID, committedRef("s1", 1, tr.clock.Now()))
+				return tr
+			},
+			mode:     ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE,
+			wantSent: 1,
+		},
+		{
+			// s0's upload failed and waits in Uploading to retry. The
+			// immediate Checkpoint of s1 supersedes it, and the report ends
+			// before an upload worker clears it.
+			name:         "immediate Checkpoint over a failed upload, refused with NotFound before the upload cleanup",
+			setup:        supersedeFailedUpload,
+			mode:         ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE,
+			err:          status.Error(codes.NotFound, "actor released from node"),
+			wantSent:     1,
+			cleanupAfter: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reporter := newFakeReporter()
+			tr := tc.setup(t, reporter)
+
+			committed, end, err := tr.BeginCheckpoint(t.Context(), trackedActorUID, tr.State(trackedActorUID).GetLatestDurable().GetSnapshot(), tc.mode)
+			if err != nil || !committed {
+				t.Fatalf("BeginCheckpoint = %v, %v, want committed", committed, err)
+			}
+			st := tr.CommittedCheckpointState(trackedActorUID)
+			if st.GetLatestLocal() != nil || uuidOf(st.GetLatestDurable()) != "s1" {
+				t.Errorf("CommittedCheckpointState = %v, want s1 durable and nothing local", st)
+			}
+			if !reportDue(tr) || !reportDueOnDisk() {
+				t.Fatal("detach report not due again after CommittedCheckpointState")
+			}
+			if n := tr.reporting.queue.Len(); n != 0 {
+				t.Fatalf("reports queued during the Checkpoint = %d, want 0", n)
+			}
+
+			end()
+			reporter.failNext(tc.err)
+			processNextReport(t, tr)
+			if sent := reporter.reports(); len(sent) != tc.wantSent || sent[len(sent)-1].state.GetLatestLocal() != nil {
+				t.Errorf("reports = %d, want %d ending with the detach report", len(sent), tc.wantSent)
+			}
+			if reportDue(tr) {
+				t.Error("detach report still due once it ended")
+			}
+			assertRemoved := func(after string) {
+				t.Helper()
+				for _, path := range []string{
+					ateletpath.ActorSnapshotStateFile(trackedActorUID),
+					ateletpath.LocalSnapshotDir(trackedActorUID, "s0"),
+					ateletpath.ActorPath(trackedActorUID),
+				} {
+					if _, err := os.Stat(path); !os.IsNotExist(err) {
+						t.Errorf("%s still exists after %s: %v", path, after, err)
+					}
+				}
+			}
+			assertRemoved("the detach report ended")
+			if tc.cleanupAfter {
+				processNext(t, tr, opUpload)
+				assertRemoved("the upload cleanup")
+			}
+		})
+	}
+
+	// An atelet that restarts while the detach report's NotFound removes the
+	// superseded s0 local copy, before it removes the state file, still has
+	// the report due and sends it again.
+	t.Run("restart during the superseded upload cleanup", func(t *testing.T) {
+		reporter := newFakeReporter()
+		tr := supersedeFailedUpload(t, reporter)
+		committed, end, err := tr.BeginCheckpoint(t.Context(), trackedActorUID, tr.State(trackedActorUID).GetLatestDurable().GetSnapshot(), ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE)
+		if err != nil || !committed {
+			t.Fatalf("BeginCheckpoint = %v, %v, want committed", committed, err)
+		}
+		tr.CommittedCheckpointState(trackedActorUID)
+		end()
+
+		// Copy the state file as it is on disk when s0's local copy is
+		// removed.
+		var saved []byte
+		h := &recordingHandler{onHandle: func(r slog.Record) {
+			if r.Message != "removed local checkpoint" || saved != nil {
+				return
+			}
+			b, err := os.ReadFile(ateletpath.ActorSnapshotStateFile(trackedActorUID))
+			if err != nil {
+				t.Errorf("reading snapshot-state.json during the cleanup: %v", err)
+				return
+			}
+			saved = b
+		}}
+		prev := slog.Default()
+		slog.SetDefault(slog.New(h))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+
+		reporter.failNext(status.Error(codes.NotFound, "actor released from node"))
+		processNextReport(t, tr)
+		slog.SetDefault(prev)
+		if saved == nil {
+			t.Fatal("s0's local copy not removed when the detach report ended")
+		}
+		if _, err := os.Stat(ateletpath.ActorPath(trackedActorUID)); !os.IsNotExist(err) {
+			t.Fatalf("actor dir %s still exists after the detach report ended: %v", ateletpath.ActorPath(trackedActorUID), err)
+		}
+
+		// Restart over the state file as it was during the cleanup.
+		if err := os.MkdirAll(ateletpath.ActorPath(trackedActorUID), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(ateletpath.ActorSnapshotStateFile(trackedActorUID), saved, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !reportDueOnDisk() {
+			t.Fatal("state file saved during the cleanup records no report due")
+		}
+		restarted := newFakeReporter()
+		restarted.failNext(status.Error(codes.NotFound, "actor released from node"))
+		after := newStoreTracker(t, newFakeSnapshotStore(), WithUploadWorkers(0))
+		startReporting(after, restarted)
+		processNextReport(t, after)
+		if sent := restarted.reports(); len(sent) != 1 || sent[0].state.GetLatestLocal() != nil {
+			t.Errorf("reports after the restart = %+v, want one detach report", sent)
+		}
+		if _, err := os.Stat(ateletpath.ActorPath(trackedActorUID)); !os.IsNotExist(err) {
+			t.Errorf("actor dir %s still exists after the resent detach report: %v", ateletpath.ActorPath(trackedActorUID), err)
+		}
+	})
+
+	t.Run("not without a durable snapshot", func(t *testing.T) {
+		tr := newReportingTracker(t, newFakeSnapshotStore(), newFakeReporter())
+		_, end, err := tr.BeginCheckpoint(t.Context(), trackedActorUID, committedRef("s1", 1, tr.clock.Now()).Snapshot, ateletpb.UploadMode_UPLOAD_MODE_DEFERRED)
+		if err != nil {
+			t.Fatalf("BeginCheckpoint: %v", err)
+		}
+		defer end()
+		tr.CommittedCheckpointState(trackedActorUID)
+		if reportDue(tr) || reportDueOnDisk() {
+			t.Error("report due after CommittedCheckpointState with no durable snapshot")
+		}
+	})
+
+	t.Run("not after a Run", func(t *testing.T) {
+		tr := giveUpDetachReport(t, newFakeReporter())
+		endStart, err := tr.BeginStart(t.Context(), trackedActorUID)
+		if err != nil {
+			t.Fatalf("BeginStart: %v", err)
+		}
+		endStart()
+
+		tr.CommittedCheckpointState(trackedActorUID)
+		if reportDue(tr) || reportDueOnDisk() {
+			t.Error("report due after CommittedCheckpointState for a started actor")
+		}
+	})
+
+	t.Run("not with a local snapshot", func(t *testing.T) {
+		store := newFakeSnapshotStore()
+		store.setBlocking(true)
+		tr := newReportingTracker(t, store, newFakeReporter())
+		tr.CommitLocal(trackedActorUID, committedRef("s1", 1, tr.clock.Now()))
+		uploadNow(t, tr, store, nil)
+		processNextReport(t, tr)
+		if reportDue(tr) {
+			t.Fatal("upload report still due once acknowledged")
+		}
+
+		tr.CommittedCheckpointState(trackedActorUID)
+		if reportDue(tr) || reportDueOnDisk() {
+			t.Error("report due after CommittedCheckpointState with a local snapshot")
+		}
+	})
+}
+
+// A Checkpoint or DetachActor retry that finds the actor detached with its
+// detach report still due, as while the control plane refuses the report with
+// Aborted, starts the report's giveUpAfter window and backoff again. The report
+// then outlives the window it first became due in, and its acknowledgement
+// removes the actor's state file and directory.
+func TestTrackerRearmRefreshesDueDetachReport(t *testing.T) {
+	aborted := status.Error(codes.Aborted, "actor is SUSPENDING")
+	for _, tc := range []struct {
+		name string
+		// rearm retries the call, and returns a func that ends it.
+		rearm func(t *testing.T, tr *Tracker) func()
+	}{
+		{
+			name: "Checkpoint",
+			rearm: func(t *testing.T, tr *Tracker) func() {
+				committed, end, err := tr.BeginCheckpoint(t.Context(), trackedActorUID, tr.State(trackedActorUID).GetLatestDurable().GetSnapshot(), ateletpb.UploadMode_UPLOAD_MODE_DEFERRED)
+				if err != nil || !committed {
+					t.Fatalf("BeginCheckpoint = %v, %v, want committed", committed, err)
+				}
+				tr.CommittedCheckpointState(trackedActorUID)
+				return end
+			},
+		},
+		{
+			name: "DetachActor",
+			rearm: func(t *testing.T, tr *Tracker) func() {
+				if _, err := tr.Detach(t.Context(), trackedActorUID); err != nil {
+					t.Fatalf("Detach: %v", err)
+				}
+				return func() {}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reporter := newFakeReporter()
+			reporter.failNext(aborted, aborted, aborted)
+			tr := newReportingTracker(t, newFakeSnapshotStore(), reporter)
+			tr.CommitLocal(trackedActorUID, committedRef("s1", 1, tr.clock.Now()))
+			detachNow(t, tr)
+			dueAt := tr.clock.Now()
+			processNextReport(t, tr)
+			stepTo(tr, dueAt.Add(DefaultReportGiveUpAfter-time.Second))
+			processNextReport(t, tr)
+			if !reportDue(tr) {
+				t.Fatal("detach report not due before DefaultReportGiveUpAfter elapsed")
+			}
+
+			rearmAt := tr.clock.Now()
+			end := tc.rearm(t, tr)
+			if a := readSnapshotState(trackedActorUID); a == nil || !a.ReportDueSince.Equal(rearmAt) {
+				t.Errorf("snapshot-state.json after the retry = %+v, want ReportDueSince %v", a, rearmAt)
+			}
+			end()
+
+			// Past the window the report first became due in, a refused
+			// attempt retries with its backoff reset.
+			stepTo(tr, dueAt.Add(DefaultReportGiveUpAfter+2*testReportRetryDelay))
+			processNextReport(t, tr)
+			if !reportDue(tr) {
+				t.Fatal("detach report gave up within DefaultReportGiveUpAfter of the retry")
+			}
+			if n := tr.reporting.retries.NumRequeues(trackedActorUID); n != 1 {
+				t.Errorf("report retries since the retry = %d, want 1", n)
+			}
+
+			stepTo(tr, tr.clock.Now().Add(testReportRetryDelay))
+			processNextReport(t, tr)
+			if sent := reporter.reports(); len(sent) != 4 {
+				t.Errorf("reports = %d, want 4", len(sent))
+			}
+			if _, err := os.Stat(ateletpath.ActorSnapshotStateFile(trackedActorUID)); !os.IsNotExist(err) {
+				t.Errorf("snapshot-state.json still exists after the detach report was acknowledged: %v", err)
+			}
+			if _, err := os.Stat(ateletpath.ActorPath(trackedActorUID)); !os.IsNotExist(err) {
+				t.Errorf("actor dir %s still exists after the detach report was acknowledged: %v", ateletpath.ActorPath(trackedActorUID), err)
+			}
+		})
+	}
+}
+
 // Forget does not wait for a report in progress, which records nothing once
 // it ends.
 func TestTrackerForgetDuringReport(t *testing.T) {

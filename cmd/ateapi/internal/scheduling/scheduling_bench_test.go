@@ -17,9 +17,16 @@ package scheduling
 import (
 	"context"
 	"fmt"
+	"runtime"
+	"runtime/metrics"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/store"
+	"go.ate.dev/substrate/cmd/ateapi/internal/workercache"
 	"go.ate.dev/substrate/internal/hardware"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/utils/ptr"
@@ -80,6 +87,8 @@ type benchFleetOpts struct {
 	// restorable lists extra restorable runtime bundle hashes carried by
 	// every worker ahead of "old", modeling a multi-version rollout.
 	restorable []string
+	// busyEvery > 0 leaves every worker empty except every busyEvery-th one.
+	busyEvery int
 }
 
 func benchFleet(n int, o benchFleetOpts) fleet {
@@ -99,6 +108,9 @@ func benchFleet(n int, o benchFleetOpts) fleet {
 			RestorableRuntimes: extraRTs,
 		}
 		used := int32(1 + i%6)
+		if o.busyEvery > 0 && i%o.busyEvery != 0 {
+			used = 0
+		}
 		if (o.oldEvery > 0 && i%o.oldEvery == 0) || (o.oldOnNode != "" && node == o.oldOnNode) {
 			class.RestorableRuntimes = withOld
 			if o.oldFull {
@@ -304,5 +316,101 @@ func BenchmarkSchedule(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// benchStore serves a fixed fleet to a workercache.Cache. Its watch never
+// delivers an event.
+type benchStore struct {
+	workers []*ateapi.Worker
+}
+
+func (s benchStore) WatchWorkers(context.Context) (*store.WorkerWatch, error) {
+	return store.NewWorkerWatch(make(chan store.WorkerEvent), func() {}), nil
+}
+
+func (s benchStore) ListWorkers(context.Context, store.ListOptions) (store.ListResponse[*ateapi.Worker], error) {
+	return store.ListResponse[*ateapi.Worker]{Items: s.workers}, nil
+}
+
+// BenchmarkScheduleBurst models one ate-api-server replica taking its share of
+// a burst of resumes into a large, mostly empty fleet, where every worker
+// passes scan and becomes a candidate. The router round-robins ResumeActor
+// calls over the replicas, and each runs on its own goroutine, so resumes is
+// the number of concurrent Schedule calls on one replica. The scheduler reads
+// a workercache.Cache, so every call also pays for the Workers() copy. One op
+// is the whole burst. It also reports the GC cycles per burst and the peak
+// heap seen by a sampler while the burst runs.
+func BenchmarkScheduleBurst(b *testing.B) {
+	const fleetSize = 50000
+	sc := benchScenario{snapshot: "new", relaxable: true}
+	cache := workercache.New(benchStore{workers: benchFleet(fleetSize, benchFleetOpts{busyEvery: 20})}, time.Hour)
+	if err := cache.Start(b.Context()); err != nil {
+		b.Fatal(err)
+	}
+	c := benchConstraints(sc, fleetSize)
+	ctx := context.Background()
+
+	for _, resumes := range []int{100, 1000, 2000} {
+		b.Run(fmt.Sprintf("resumes=%d", resumes), func(b *testing.B) {
+			s := New(cache)
+			samples := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+			var (
+				peakHeap uint64
+				before   runtime.MemStats
+				after    runtime.MemStats
+				failed   atomic.Int64
+				firstErr atomic.Pointer[error]
+			)
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			b.ReportAllocs()
+			for b.Loop() {
+				// 1. Sample heap objects (live and not-yet-freed) until the
+				// burst ends to measure peak heap pressure while concurrent
+				// calls run.
+				stop := make(chan struct{})
+				var sampler sync.WaitGroup
+				sampler.Go(func() {
+					ticker := time.NewTicker(time.Millisecond)
+					defer ticker.Stop()
+					for {
+						metrics.Read(samples)
+						peakHeap = max(peakHeap, samples[0].Value.Uint64())
+						select {
+						case <-stop:
+							return
+						case <-ticker.C:
+						}
+					}
+				})
+
+				// 2. Start one goroutine per resume, the way the gRPC server
+				// runs each ResumeActor, and release them together so they
+				// all arrive at once.
+				start := make(chan struct{})
+				var resumeGroup sync.WaitGroup
+				for range resumes {
+					resumeGroup.Go(func() {
+						<-start
+						if _, err := scheduleResume(ctx, s, c); err != nil {
+							failed.Add(1)
+							firstErr.CompareAndSwap(nil, &err)
+						}
+					})
+				}
+				close(start)
+				resumeGroup.Wait()
+				close(stop)
+				sampler.Wait()
+			}
+			runtime.ReadMemStats(&after)
+			if n := failed.Load(); n > 0 {
+				b.Fatalf("%d calls failed (first: %v)", n, *firstErr.Load())
+			}
+
+			b.ReportMetric(float64(after.NumGC-before.NumGC)/float64(b.N), "gc/burst")
+			b.ReportMetric(float64(peakHeap)/(1<<20), "peak-heap-MiB")
+		})
 	}
 }

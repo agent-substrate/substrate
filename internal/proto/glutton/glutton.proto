@@ -87,7 +87,7 @@ enum WriteMode {
 
   // Write on top of the existing data at a per-key cursor that advances
   // past each write and wraps at the end, so repeated writes walk the
-  // whole array instead of re-dirtying the same prefix. RAM only.
+  // whole array or file instead of re-dirtying the same prefix.
   WRITE_MODE_OVERWRITE_ROTATE = 2;
 }
 
@@ -139,6 +139,12 @@ message WriteDiskRequest {
   int32 size = 2;
 
   WriteMode write_mode = 3;
+
+  // Optional starting byte offset for WRITE_MODE_OVERWRITE_ROTATE. When set,
+  // the write starts at offset % file_size (wrapping at EOF) instead of using
+  // glutton's in-memory per-key cursor, so rotation survives cold-boot resumes
+  // (SNAPSHOT_FIDELITY_VOLUMES).
+  optional int64 offset = 4;
 }
 
 message WriteDiskResponse {

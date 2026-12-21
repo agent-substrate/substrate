@@ -25,15 +25,40 @@ def add_durdir_arguments(parser: LocustArgumentParser) -> None:
         "--durdir-file-size-bytes",
         type=int,
         default=8388608,
-        help="Size of the test file written and read during the DurDir benchmark (default: 8388608 = 8 MiB)",
+        help="Size of each test file written and read during the DurDir benchmark (default: 8388608 = 8 MiB)",
+    )
+    group.add_argument(
+        "--durdir-read-bytes",
+        type=int,
+        default=0,
+        help="Bytes read each cycle after bootstrap in multi-file mode, rounded up to whole files (default: 0 = read all files; requires --durdir-num-files > 1)",
+    )
+    group.add_argument(
+        "--durdir-churn-bytes",
+        type=int,
+        default=0,
+        help="Bytes overwritten each cycle after bootstrap (default: 0 = rewrite all data; rounded up to whole files in multi-file mode)",
+    )
+    group.add_argument(
+        "--durdir-num-files",
+        type=int,
+        default=1,
+        help="Number of files written and read via /runscript (default: 1 = single-file mode; values > 1 verify file counts and byte totals rather than per-file digests)",
+    )
+    group.add_argument(
+        "--durdir-access-mode",
+        type=str,
+        default="sequential",
+        choices=["sequential", "random"],
+        help="Multi-file access pattern: 'sequential' (default) or 'random' (uniform random file subset with in-place overwrite; requires --durdir-num-files > 1)",
     )
     group.add_argument(
         "--durdir-read-mode",
         type=str,
         default="data",
         choices=["data", "digest"],
-        help="Read mode for DurDir serves: 'data' (default) returns and client-verifies the full payload; "
-        "'digest' returns only size+sha256 for reduced network overhead",
+        help="Read mode for single-file DurDir serves: 'data' (default) returns and client-verifies the full payload; "
+        "'digest' returns only size+sha256 for reduced network overhead (multi-file /runscript mode always streams server-side in digest mode)",
     )
     group.add_argument(
         "--durdir-template",

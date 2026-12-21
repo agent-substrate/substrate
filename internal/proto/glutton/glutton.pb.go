@@ -44,7 +44,7 @@ const (
 	WriteMode_WRITE_MODE_OVERWRITE WriteMode = 1
 	// Write on top of the existing data at a per-key cursor that advances
 	// past each write and wraps at the end, so repeated writes walk the
-	// whole array instead of re-dirtying the same prefix. RAM only.
+	// whole array or file instead of re-dirtying the same prefix.
 	WriteMode_WRITE_MODE_OVERWRITE_ROTATE WriteMode = 2
 )
 
@@ -351,8 +351,13 @@ type WriteDiskRequest struct {
 	// name of the file to be written to
 	Key string `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
 	// size of bytes to be written
-	Size          int32     `protobuf:"varint,2,opt,name=size,proto3" json:"size,omitempty"`
-	WriteMode     WriteMode `protobuf:"varint,3,opt,name=write_mode,json=writeMode,proto3,enum=glutton.WriteMode" json:"write_mode,omitempty"`
+	Size      int32     `protobuf:"varint,2,opt,name=size,proto3" json:"size,omitempty"`
+	WriteMode WriteMode `protobuf:"varint,3,opt,name=write_mode,json=writeMode,proto3,enum=glutton.WriteMode" json:"write_mode,omitempty"`
+	// Optional starting byte offset for WRITE_MODE_OVERWRITE_ROTATE. When set,
+	// the write starts at offset % file_size (wrapping at EOF) instead of using
+	// glutton's in-memory per-key cursor, so rotation survives cold-boot resumes
+	// (SNAPSHOT_FIDELITY_VOLUMES).
+	Offset        *int64 `protobuf:"varint,4,opt,name=offset,proto3,oneof" json:"offset,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -406,6 +411,13 @@ func (x *WriteDiskRequest) GetWriteMode() WriteMode {
 		return x.WriteMode
 	}
 	return WriteMode_WRITE_MODE_TRUNCATE
+}
+
+func (x *WriteDiskRequest) GetOffset() int64 {
+	if x != nil && x.Offset != nil {
+		return *x.Offset
+	}
+	return 0
 }
 
 type WriteDiskResponse struct {
@@ -1908,12 +1920,14 @@ const file_internal_proto_glutton_glutton_proto_rawDesc = "" +
 	"\x04size\x18\x02 \x01(\tR\x04size\"A\n" +
 	"\x0fReadRAMResponse\x12\x12\n" +
 	"\x04size\x18\x01 \x01(\x03R\x04size\x12\x1a\n" +
-	"\bchecksum\x18\x02 \x01(\rR\bchecksum\"k\n" +
+	"\bchecksum\x18\x02 \x01(\rR\bchecksum\"\x93\x01\n" +
 	"\x10WriteDiskRequest\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x05R\x04size\x121\n" +
 	"\n" +
-	"write_mode\x18\x03 \x01(\x0e2\x12.glutton.WriteModeR\twriteMode\"?\n" +
+	"write_mode\x18\x03 \x01(\x0e2\x12.glutton.WriteModeR\twriteMode\x12\x1b\n" +
+	"\x06offset\x18\x04 \x01(\x03H\x00R\x06offset\x88\x01\x01B\t\n" +
+	"\a_offset\"?\n" +
 	"\x11WriteDiskResponse\x12\x12\n" +
 	"\x04size\x18\x01 \x01(\x03R\x04size\x12\x16\n" +
 	"\x06sha256\x18\x02 \x01(\fR\x06sha256\"S\n" +
@@ -2124,6 +2138,7 @@ func file_internal_proto_glutton_glutton_proto_init() {
 	if File_internal_proto_glutton_glutton_proto != nil {
 		return
 	}
+	file_internal_proto_glutton_glutton_proto_msgTypes[4].OneofWrappers = []any{}
 	file_internal_proto_glutton_glutton_proto_msgTypes[19].OneofWrappers = []any{}
 	file_internal_proto_glutton_glutton_proto_msgTypes[22].OneofWrappers = []any{
 		(*Step_Block)(nil),

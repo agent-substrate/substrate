@@ -83,22 +83,40 @@ func TestClassCodecs(t *testing.T) {
 				"min_wait_time": 0.1, "max_wait_time": 0.5,
 				"resume_mode": "implicit", "lifecycle_mode": "sync",
 				"durdir_file_size_bytes": 1048576,
+				"durdir_read_bytes": 131072,
+				"durdir_churn_bytes": 65536,
+				"durdir_num_files": 2048,
+				"durdir_access_mode": "random",
 				"durdir_read_mode": "digest",
 				"durdir_template": "glutton-durdir-data"
 			}`,
 			want: durDirKnobs{
-				WaitTime:  window,
-				Lifecycle: dynconfig.Lifecycle{ResumeMode: dynconfig.ResumeModeImplicit, LifecycleMode: dynconfig.LifecycleModeSync},
-				FileSize:  1048576,
-				ReadMode:  readModeDigest,
-				Template:  "glutton-durdir-data",
+				WaitTime:   window,
+				Lifecycle:  dynconfig.Lifecycle{ResumeMode: dynconfig.ResumeModeImplicit, LifecycleMode: dynconfig.LifecycleModeSync},
+				FileSize:   1048576,
+				ReadSize:   131072,
+				ChurnSize:  65536,
+				NumFiles:   2048,
+				AccessMode: accessModeRandom,
+				ReadMode:   readModeDigest,
+				Template:   "glutton-durdir-data",
 			},
 			invalid: map[string]string{
-				"negative file size":      `{"durdir_file_size_bytes": -100}`,
-				"file size over 2 GiB":    `{"durdir_file_size_bytes": 2147483648}`,
-				"invalid read mode":       `{"durdir_read_mode": "invalid_read"}`,
-				"invalid lifecycle mode":  `{"lifecycle_mode": "invalid_lifecycle"}`,
-				"max wait below min wait": `{"min_wait_time": 2, "max_wait_time": 1}`,
+				"negative file size":                `{"durdir_file_size_bytes": -100}`,
+				"file size over 2 GiB":              `{"durdir_file_size_bytes": 2147483648}`,
+				"negative read size":                `{"durdir_read_bytes": -1}`,
+				"read size with default num files":  `{"durdir_read_bytes": 4096}`,
+				"read size with num files 1":        `{"durdir_num_files": 1, "durdir_read_bytes": 4096}`,
+				"negative churn size":               `{"durdir_churn_bytes": -1}`,
+				"churn size over 2 GiB single-file": `{"durdir_churn_bytes": 2147483648}`,
+				"negative num files":                `{"durdir_num_files": -1}`,
+				"num files over max":                `{"durdir_num_files": 65537}`,
+				"invalid access mode":               `{"durdir_access_mode": "invalid_access"}`,
+				"random access with default files":  `{"durdir_access_mode": "random"}`,
+				"random access with num files 1":    `{"durdir_num_files": 1, "durdir_access_mode": "random"}`,
+				"invalid read mode":                 `{"durdir_read_mode": "invalid_read"}`,
+				"invalid lifecycle mode":            `{"lifecycle_mode": "invalid_lifecycle"}`,
+				"max wait below min wait":           `{"min_wait_time": 2, "max_wait_time": 1}`,
 			},
 		},
 		{
@@ -136,5 +154,39 @@ func TestClassCodecs(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestDurDirCodecLocustDefaultsAndLargeMultiFileBudgets(t *testing.T) {
+	h := dynconfig.NewHolder(durDirCodec)
+
+	// Locust's /boomer-config serves every registered flag with its default value.
+	locustDefaults := `{
+		"durdir_file_size_bytes": 8388608,
+		"durdir_read_bytes": 0,
+		"durdir_churn_bytes": 0,
+		"durdir_num_files": 1,
+		"durdir_access_mode": "sequential",
+		"durdir_read_mode": "data",
+		"durdir_template": "glutton-durdir-data"
+	}`
+	if _, _, err := h.Apply([]byte(locustDefaults)); err != nil {
+		t.Fatalf("Apply(locustDefaults): %v", err)
+	}
+
+	// Multi-file read and churn budgets may exceed 2 GiB because individual
+	// WriteDiskRequests only send FileSize (which remains capped at 2 GiB).
+	largeBudgets := `{
+		"durdir_file_size_bytes": 268435456,
+		"durdir_num_files": 32,
+		"durdir_read_bytes": 4294967296,
+		"durdir_churn_bytes": 4294967296
+	}`
+	if _, _, err := h.Apply([]byte(largeBudgets)); err != nil {
+		t.Fatalf("Apply(largeBudgets): %v", err)
+	}
+	got := dynconfig.Get[durDirKnobs](h)
+	if got.ReadSize != 4294967296 || got.ChurnSize != 4294967296 {
+		t.Errorf("got ReadSize=%d ChurnSize=%d, want 4294967296 each", got.ReadSize, got.ChurnSize)
 	}
 }

@@ -471,14 +471,19 @@ func (GoldenSnapshotMode) EnumDescriptor() ([]byte, []int) {
 	return file_api_ateapi_v1_ateapi_proto_rawDescGZIP(), []int{7}
 }
 
-// ActorMetadataField selects one identity field of the actor.
+// ActorMetadataField selects one metadata field of the actor.
 type ActorMetadataField int32
 
 const (
 	ActorMetadataField_ACTOR_METADATA_FIELD_UNSPECIFIED ActorMetadataField = 0
 	ActorMetadataField_ACTOR_METADATA_FIELD_NAME        ActorMetadataField = 1
 	ActorMetadataField_ACTOR_METADATA_FIELD_ATESPACE    ActorMetadataField = 2
-	ActorMetadataField_ACTOR_METADATA_FIELD_UID         ActorMetadataField = 3 // Keep this in sync with ActorMetadataItem.field's maximum.
+	ActorMetadataField_ACTOR_METADATA_FIELD_UID         ActorMetadataField = 3
+	// ACTOR_METADATA_FIELD_ACTIVATION_UID identifies the current run or restore
+	// of the actor. It changes on every run and restore, so the actor must
+	// re-read it at time of use. Requires the ActorActivationUIDMetadata preview
+	// gate.
+	ActorMetadataField_ACTOR_METADATA_FIELD_ACTIVATION_UID ActorMetadataField = 4 // Keep this in sync with ActorMetadataItem.field's maximum.
 )
 
 // Enum value maps for ActorMetadataField.
@@ -488,12 +493,14 @@ var (
 		1: "ACTOR_METADATA_FIELD_NAME",
 		2: "ACTOR_METADATA_FIELD_ATESPACE",
 		3: "ACTOR_METADATA_FIELD_UID",
+		4: "ACTOR_METADATA_FIELD_ACTIVATION_UID",
 	}
 	ActorMetadataField_value = map[string]int32{
-		"ACTOR_METADATA_FIELD_UNSPECIFIED": 0,
-		"ACTOR_METADATA_FIELD_NAME":        1,
-		"ACTOR_METADATA_FIELD_ATESPACE":    2,
-		"ACTOR_METADATA_FIELD_UID":         3,
+		"ACTOR_METADATA_FIELD_UNSPECIFIED":    0,
+		"ACTOR_METADATA_FIELD_NAME":           1,
+		"ACTOR_METADATA_FIELD_ATESPACE":       2,
+		"ACTOR_METADATA_FIELD_UID":            3,
+		"ACTOR_METADATA_FIELD_ACTIVATION_UID": 4,
 	}
 )
 
@@ -5518,8 +5525,8 @@ func (x *SystemInfoDataSource) GetTrustBundle() *TrustBundleDataSource {
 	return nil
 }
 
-// ActorMetadataDataSource projects the actor's identity fields to files, one
-// per item.
+// ActorMetadataDataSource projects fields of the actor's metadata to files,
+// one per item.
 type ActorMetadataDataSource struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// items must not project the same field twice, and item paths must be
@@ -5573,13 +5580,14 @@ func (x *ActorMetadataDataSource) GetItems() []*ActorMetadataItem {
 	return nil
 }
 
-// ActorMetadataItem projects one actor identity field to a file at path,
+// ActorMetadataItem projects one actor metadata field to a file at path,
 // a clean relative Unix path from the root of the volume.
 type ActorMetadataItem struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// +k8s:required
 	// +k8s:minimum=1
-	// +k8s:maximum=3 # keep this in sync with the ActorMetadataField enum
+	// +k8s:maximum=4 # keep this in sync with the ActorMetadataField enum
+	// +k8s:customValidation # ACTIVATION_UID requires the ActorActivationUIDMetadata preview gate
 	Field ActorMetadataField `protobuf:"varint,1,opt,name=field,proto3,enum=substrate.ateapi.v1.ActorMetadataField" json:"field,omitempty"`
 	// path must be a clean relative Unix path: at most 16 '/'-separated
 	// segments, none of them empty, '.' or '..', and no NUL byte.
@@ -8990,7 +8998,7 @@ type ListOptions struct {
 	// Omit or leave empty for the first request.
 	//
 	// +k8s:optional
-	// +k8s:maxLength=256
+	// +k8s:maxLength=512
 	PageToken     string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -13817,12 +13825,13 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x12GoldenSnapshotMode\x12$\n" +
 	" GOLDEN_SNAPSHOT_MODE_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cGOLDEN_SNAPSHOT_MODE_ENABLED\x10\x01\x12!\n" +
-	"\x1dGOLDEN_SNAPSHOT_MODE_DISABLED\x10\x02*\x9a\x01\n" +
+	"\x1dGOLDEN_SNAPSHOT_MODE_DISABLED\x10\x02*\xc3\x01\n" +
 	"\x12ActorMetadataField\x12$\n" +
 	" ACTOR_METADATA_FIELD_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19ACTOR_METADATA_FIELD_NAME\x10\x01\x12!\n" +
 	"\x1dACTOR_METADATA_FIELD_ATESPACE\x10\x02\x12\x1c\n" +
-	"\x18ACTOR_METADATA_FIELD_UID\x10\x03*t\n" +
+	"\x18ACTOR_METADATA_FIELD_UID\x10\x03\x12'\n" +
+	"#ACTOR_METADATA_FIELD_ACTIVATION_UID\x10\x04*t\n" +
 	"\x0eDurabilityMode\x12\x1f\n" +
 	"\x1bDURABILITY_MODE_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bDURABILITY_MODE_SYNCHRONOUS\x10\x01\x12 \n" +

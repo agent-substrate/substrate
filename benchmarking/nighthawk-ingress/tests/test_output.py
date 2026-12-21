@@ -283,5 +283,40 @@ def test_write_status_configmap_creates_configmap_and_handles_auth():
         output_mod.write_status_configmap("job-4", "{}")
 
 
+@pytest.mark.parametrize(
+    ("stats_jsonl", "want_stats"),
+    [
+        pytest.param(None, False, id="omitted"),
+        pytest.param('{"metric": "nighthawk_testing"}\n', True, id="small"),
+        pytest.param("", True, id="empty"),
+        pytest.param(
+            "é" * ((1_048_576 - len(b"{}")) // 2) + "a" * ((1_048_576 - len(b"{}")) % 2),
+            True,
+            id="exact-limit",
+        ),
+        pytest.param(
+            "é" * ((1_048_576 - len(b"{}")) // 2) + "a" * ((1_048_576 - len(b"{}")) % 2 + 1),
+            False,
+            id="over-limit",
+        ),
+    ],
+)
+def test_write_status_configmap_stats_jsonl_limit(capsys, stats_jsonl, want_stats):
+    v1 = mock.Mock()
+    with (
+        mock.patch.object(output_mod.config, "load_incluster_config"),
+        mock.patch.object(output_mod.client, "CoreV1Api", return_value=v1),
+    ):
+        output_mod.write_status_configmap("job-1", "{}", stats_jsonl)
+    body = v1.create_namespaced_config_map.call_args.args[1]
+    assert body.data["status.json"] == "{}"
+    if want_stats:
+        assert body.data["stats.jsonl"] == stats_jsonl
+    else:
+        assert body.data == {"status.json": "{}"}
+        if stats_jsonl is not None:
+            assert str(len(stats_jsonl.encode("utf-8"))) in capsys.readouterr().out
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__]))

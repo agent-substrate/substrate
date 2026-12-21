@@ -418,9 +418,7 @@ func newTestPersistence(t *testing.T) store.Interface {
 // newDanglingDialer returns a dialer whose informer cache has no pods, so
 // DialForAteletOnNode always returns ErrNoAteletOnNode.
 func newDanglingDialer() *AteletDialer {
-	empty := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{
-		byNode: func(obj any) ([]string, error) { return nil, nil },
-	})
+	empty := cache.NewIndexer(cache.MetaNamespaceKeyFunc, ateletPodIndexers())
 	return NewAteletDialer(empty, installdefaults.AteletSPIFFEID(installdefaults.SystemNamespace), "", "")
 }
 

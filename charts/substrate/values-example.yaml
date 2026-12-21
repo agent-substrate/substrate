@@ -1,0 +1,113 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# An example values file for the substrate chart. Helm does not load it.
+#
+# Copy the parts you need into your own file, such as values-prod.yaml, replace
+# the placeholders, and install with -f values-prod.yaml. Do not copy
+# values.yaml: a copied default stays pinned when a later chart release changes
+# it. See values.yaml and the README for every value.
+
+# --- Required -----------------------------------------------------------------
+
+image:
+  # The release tag of the images, such as v1.1.0. A published chart pulls the
+  # images of its own release, so leave this out when you install from
+  # oci://ghcr.io/agent-substrate/substrate/charts/substrate.
+  tag: v1.1.0
+
+ateApi:
+  # The bucket for snapshots, as gs://<bucket>/<prefix>. The S3 backend also
+  # uses gs:// URIs.
+  snapshotLocation: gs://my-bucket/substrate/
+
+objectStorePlugin:
+  # On GCS, the Google service account for actor-scoped snapshot transfers.
+  # Remove it when you use the S3 backend below.
+  transferServiceAccount: substrate-transfer@my-project.iam.gserviceaccount.com
+
+# The Secrets that hold the PostgreSQL connection strings, in the release
+# namespace. Create them before you install. See "PostgreSQL setup" in the
+# README.
+postgres:
+  readWriteConnectionStringSecretRef:
+    name: substrate-postgres-readwrite
+    key: readWriteConnectionString
+  ownerConnectionStringSecretRef:
+    name: substrate-postgres-owner
+    key: ownerConnectionString
+
+# --- Optional -----------------------------------------------------------------
+
+# The S3 backend. The Secret's keys become environment variables of the
+# object-store plugin.
+# objectStorePlugin:
+#   extraEnv:
+#   - name: ATE_STORAGE_BACKEND
+#     value: s3
+#   - name: AWS_REGION
+#     value: us-east-1
+#   credentialsSecret: substrate-object-store
+#   transferServiceAccount: ""
+
+# The data plane of the router and the egress gateway: envoy or agentgateway.
+# atenetDataPlane: agentgateway
+
+# Let the bootstrap Job create the key pools and the ate-api-authentication
+# ConfigMap when they do not exist. Leave them off when ate-setup or another
+# tool creates them.
+# bootstrap:
+#   createKeyPools: true
+#   createAuthConfig: true
+
+# The JWT providers that ate-api-server trusts, in its own format. Set this, or
+# ateApi.authentication.issuer, in place of bootstrap.createAuthConfig.
+# ateApi:
+#   authentication:
+#     jwtProviders:
+#     - name: kubernetes
+#       issuer: https://kubernetes.default.svc.cluster.local
+#       audiences: [api.ate-system.svc]
+#       certificateAuthorityFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+#       discoveryTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+
+# Workload identity that reads ServiceAccount annotations, such as EKS IAM
+# roles for service accounts. Each component takes serviceAccount.annotations.
+# ateApi:
+#   serviceAccount:
+#     annotations:
+#       eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/substrate-api
+# atelet:
+#   serviceAccount:
+#     annotations:
+#       eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/substrate-atelet
+
+# Node placement. Each component takes nodeSelector.
+# atelet:
+#   nodeSelector:
+#     substrate.example.com/sandbox: "true"
+
+# A mirror registry and its pull secrets, for air-gapped clusters.
+# global:
+#   imageRegistry: registry.example.com
+#   imagePullSecrets:
+#   - name: registry-credentials
+
+# Leave out the chart's NetworkPolicies or the SandboxConfig admission policy,
+# when the cluster has its own.
+# networkPolicies:
+#   enabled: false
+# sandboxConfigs:
+#   validation:
+#     enabled: false

@@ -14,7 +14,7 @@
 
 # Per-test Job manifest. Rendered by orchestrator.py at runtime; placeholders
 # (${JOB_NAME}, ${IMAGE}, ${TEST_FILE}, ${DURATION}, ${USERS}, ${TAG},
-# ${NAME}, ${DEST}, ${RUN_TS}) are substituted before kubectl apply.
+# ${NAME}, ${RUN_TS}) are substituted before kubectl apply.
 
 apiVersion: v1
 kind: Namespace
@@ -53,6 +53,11 @@ rules:
   resources: ["nodes"]
   # list only: the runner reads whole collections, never a single object.
   verbs: ["list"]
+# The microvm SandboxConfig names the guest assets in trial_summary.
+- apiGroups: ["ate.dev"]
+  resources: ["sandboxconfigs"]
+  resourceNames: ["microvm"]
+  verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -241,8 +246,6 @@ spec:
         - "${TAG}"
         - "--name"
         - "${NAME}"
-        - "--dest"
-        - "${DEST}"
         - "--run-ts"
         - "${RUN_TS}"
         - "--status-configmap"

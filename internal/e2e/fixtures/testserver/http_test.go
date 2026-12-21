@@ -16,6 +16,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -23,12 +24,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -145,12 +148,48 @@ func TestHTTPSTestResponseUsesHTTP11AndVerifiedIdentity(t *testing.T) {
 	}
 }
 
+type logWatcher struct {
+	target string
+	once   sync.Once
+	seen   chan struct{}
+
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func newLogWatcher(target string) *logWatcher {
+	return &logWatcher{target: target, seen: make(chan struct{})}
+}
+
+func (w *logWatcher) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	n, err := w.buf.Write(p)
+	matched := strings.Contains(w.buf.String(), w.target)
+	w.mu.Unlock()
+	if matched {
+		w.once.Do(func() { close(w.seen) })
+	}
+	return n, err
+}
+
+func (w *logWatcher) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
 func TestHTTPHandlerFetch(t *testing.T) {
 	server := startOriginServer(t, newHTTPHandler(""), "", "")
 	client := &http.Client{Timeout: 2 * time.Second}
 
-	t.Run("waits for full POST body before responding 200", func(t *testing.T) {
+	t.Run("logs receipt before body EOF and waits for full POST body before responding 200", func(t *testing.T) {
+		logs := newLogWatcher("testserver http: received POST /fetch")
+		prevOut := log.Writer()
+		log.SetOutput(logs)
+		t.Cleanup(func() { log.SetOutput(prevOut) })
+
 		pr, pw := io.Pipe()
+		defer pw.Close()
 		req, err := http.NewRequest(http.MethodPost, server.httpURL+"/fetch", pr)
 		if err != nil {
 			t.Fatal(err)
@@ -169,6 +208,13 @@ func TestHTTPHandlerFetch(t *testing.T) {
 		if _, err := pw.Write([]byte("part1")); err != nil {
 			t.Fatal(err)
 		}
+
+		select {
+		case <-logs.seen:
+		case <-time.After(time.Second):
+			t.Fatalf("POST /fetch did not log receipt before body EOF; logs: %q", logs.String())
+		}
+
 		select {
 		case res := <-done:
 			t.Fatalf("POST /fetch responded before body EOF: resp=%v, err=%v", res.resp, res.err)

@@ -189,42 +189,65 @@ type bundleRoundTripper func(*http.Request) (*http.Response, error)
 
 func (f bundleRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestWaitJobComplete(t *testing.T) {
-	shortPollInterval(t)
+func TestWaitJobsComplete(t *testing.T) {
+	const selector = "app=rustfs-bucket-init"
 	jobsResource := schema.GroupResource{Group: "batch", Resource: "jobs"}
+	job := func(name string, conds ...batchv1.JobCondition) *batchv1.Job {
+		return &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ate-system", Name: name, Labels: map[string]string{"app": "rustfs-bucket-init"}},
+			Status:     batchv1.JobStatus{Conditions: conds},
+		}
+	}
+	complete := batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}
 
 	t.Run("retries transient error until JobComplete", func(t *testing.T) {
 		kc := kubefake.NewSimpleClientset()
 		calls := 0
-		kc.PrependReactor("get", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) {
+		kc.PrependReactor("list", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) {
 			calls++
 			if calls == 1 {
 				return true, nil, apierrors.NewServiceUnavailable("apiserver is starting")
 			}
-			return true, &batchv1.Job{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "ate-system", Name: "rustfs-bucket-init"},
-				Status: batchv1.JobStatus{
-					Conditions: []batchv1.JobCondition{
-						{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
-					},
-				},
-			}, nil
+			return true, &batchv1.JobList{Items: []batchv1.Job{*job("rustfs-bucket-init-1a2b3c4d", complete)}}, nil
 		})
 		c := &Client{Typed: kc}
-		if err := c.WaitJobComplete(t.Context(), "ate-system", "rustfs-bucket-init", time.Minute); err != nil {
-			t.Fatalf("WaitJobComplete() = %v, want nil", err)
+		if err := c.WaitJobsComplete(t.Context(), "ate-system", selector, time.Minute); err != nil {
+			t.Fatalf("WaitJobsComplete() = %v, want nil", err)
 		}
 		if calls != 2 {
-			t.Errorf("Get called %d times, want 2", calls)
+			t.Errorf("List called %d times, want 2", calls)
 		}
 	})
 
-	t.Run("aborts immediately on NotFound", func(t *testing.T) {
-		kc := kubefake.NewSimpleClientset()
+	t.Run("finds the Job by label whatever its name", func(t *testing.T) {
+		kc := kubefake.NewSimpleClientset(job("rustfs-bucket-init-1a2b3c4d", complete))
 		c := &Client{Typed: kc}
-		err := c.WaitJobComplete(t.Context(), "ate-system", "rustfs-bucket-init", time.Minute)
+		if err := c.WaitJobsComplete(t.Context(), "ate-system", selector, time.Minute); err != nil {
+			t.Fatalf("WaitJobsComplete() = %v, want nil", err)
+		}
+	})
+
+	t.Run("skips a Job that is being deleted", func(t *testing.T) {
+		old := job("rustfs-bucket-init-old")
+		old.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+		kc := kubefake.NewSimpleClientset()
+		kc.PrependReactor("list", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, &batchv1.JobList{Items: []batchv1.Job{*old, *job("rustfs-bucket-init-new", complete)}}, nil
+		})
+		c := &Client{Typed: kc}
+		if err := c.WaitJobsComplete(t.Context(), "ate-system", selector, time.Minute); err != nil {
+			t.Fatalf("WaitJobsComplete() = %v, want nil", err)
+		}
+	})
+
+	t.Run("aborts immediately when no Job matches", func(t *testing.T) {
+		kc := kubefake.NewSimpleClientset(&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ate-system", Name: "other"},
+		})
+		c := &Client{Typed: kc}
+		err := c.WaitJobsComplete(t.Context(), "ate-system", selector, time.Minute)
 		if !apierrors.IsNotFound(err) {
-			t.Fatalf("WaitJobComplete() = %v, want wrapped NotFound error", err)
+			t.Fatalf("WaitJobsComplete() = %v, want wrapped NotFound error", err)
 		}
 		if got := len(kc.Actions()); got != 1 {
 			t.Errorf("got %d API actions, want 1", got)
@@ -232,18 +255,12 @@ func TestWaitJobComplete(t *testing.T) {
 	})
 
 	t.Run("aborts immediately when JobFailed is True", func(t *testing.T) {
-		kc := kubefake.NewSimpleClientset(&batchv1.Job{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "ate-system", Name: "rustfs-bucket-init"},
-			Status: batchv1.JobStatus{
-				Conditions: []batchv1.JobCondition{
-					{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Message: "BackoffLimitExceeded"},
-				},
-			},
-		})
+		kc := kubefake.NewSimpleClientset(job("rustfs-bucket-init-1a2b3c4d",
+			batchv1.JobCondition{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Message: "BackoffLimitExceeded"}))
 		c := &Client{Typed: kc}
-		err := c.WaitJobComplete(t.Context(), "ate-system", "rustfs-bucket-init", time.Minute)
+		err := c.WaitJobsComplete(t.Context(), "ate-system", selector, time.Minute)
 		if err == nil || !strings.Contains(err.Error(), "BackoffLimitExceeded") {
-			t.Fatalf("WaitJobComplete() = %v, want BackoffLimitExceeded error", err)
+			t.Fatalf("WaitJobsComplete() = %v, want BackoffLimitExceeded error", err)
 		}
 		if got := len(kc.Actions()); got != 1 {
 			t.Errorf("got %d API actions, want 1", got)
@@ -253,17 +270,63 @@ func TestWaitJobComplete(t *testing.T) {
 	t.Run("aborts immediately on permanent API error", func(t *testing.T) {
 		kc := kubefake.NewSimpleClientset()
 		calls := 0
-		kc.PrependReactor("get", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) {
+		kc.PrependReactor("list", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) {
 			calls++
-			return true, nil, apierrors.NewForbidden(jobsResource, "rustfs-bucket-init", errors.New("nope"))
+			return true, nil, apierrors.NewForbidden(jobsResource, "", errors.New("nope"))
 		})
 		c := &Client{Typed: kc}
-		err := c.WaitJobComplete(t.Context(), "ate-system", "rustfs-bucket-init", time.Minute)
+		err := c.WaitJobsComplete(t.Context(), "ate-system", selector, time.Minute)
 		if !apierrors.IsForbidden(err) {
-			t.Fatalf("WaitJobComplete() = %v, want wrapped Forbidden error", err)
+			t.Fatalf("WaitJobsComplete() = %v, want wrapped Forbidden error", err)
 		}
 		if calls != 1 {
-			t.Errorf("Get called %d times, want 1", calls)
+			t.Errorf("List called %d times, want 1", calls)
+		}
+	})
+}
+
+func TestWaitJobComplete(t *testing.T) {
+	complete := batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}
+
+	t.Run("succeeds when JobComplete is True", func(t *testing.T) {
+		clientset := kubefake.NewSimpleClientset(&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ate-system", Name: "rustfs-bucket-init"},
+			Status:     batchv1.JobStatus{Conditions: []batchv1.JobCondition{complete}},
+		})
+		client := &Client{Typed: clientset}
+		if err := client.WaitJobComplete(t.Context(), "ate-system", "rustfs-bucket-init", time.Minute); err != nil {
+			t.Fatalf("WaitJobComplete() = %v, want nil", err)
+		}
+	})
+
+	t.Run("aborts immediately when Job is missing", func(t *testing.T) {
+		clientset := kubefake.NewSimpleClientset()
+		client := &Client{Typed: clientset}
+		err := client.WaitJobComplete(t.Context(), "ate-system", "rustfs-bucket-init", time.Minute)
+		if !apierrors.IsNotFound(err) {
+			t.Fatalf("WaitJobComplete() = %v, want wrapped NotFound error", err)
+		}
+		if got := len(clientset.Actions()); got != 1 {
+			t.Errorf("got %d API actions, want 1", got)
+		}
+	})
+
+	t.Run("aborts immediately when JobFailed is True", func(t *testing.T) {
+		clientset := kubefake.NewSimpleClientset(&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ate-system", Name: "rustfs-bucket-init"},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{
+					{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Message: "BackoffLimitExceeded"},
+				},
+			},
+		})
+		client := &Client{Typed: clientset}
+		err := client.WaitJobComplete(t.Context(), "ate-system", "rustfs-bucket-init", time.Minute)
+		if err == nil || !strings.Contains(err.Error(), "BackoffLimitExceeded") {
+			t.Fatalf("WaitJobComplete() = %v, want BackoffLimitExceeded error", err)
+		}
+		if got := len(clientset.Actions()); got != 1 {
+			t.Errorf("got %d API actions, want 1", got)
 		}
 	})
 }

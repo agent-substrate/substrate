@@ -214,6 +214,12 @@ func (e *Env) PublishReleaseImages(ctx context.Context, w io.Writer, opts Publis
 		}
 	}
 
+	if len(images.ReleaseDockerfileImages()) > 0 {
+		if err := images.CheckBuildx(ctx); err != nil {
+			return err
+		}
+	}
+
 	runner, err := e.koRunner()
 	if err != nil {
 		return err

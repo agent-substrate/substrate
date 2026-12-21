@@ -165,12 +165,12 @@ subs = {
     "IMAGE": os.environ["IMAGE"],
     "TAG": os.environ["TAG"],
     "NAME": test["name"],
-    "DEST": os.environ["DEST"],
     "ATE_ATEAPI_CLIENT_AUTH": os.environ.get("ATE_ATEAPI_CLIENT_AUTH", "cert"),
     **nighthawk_ingress.job_subs(test),
 }
 tmpl = nighthawk_ingress.job_tmpl("benchmarking/automation/manifests")
-print(orchestrator.render_template(tmpl, subs))
+extra_args = ["--dest", os.environ["DEST"]]
+print(orchestrator.render_template(tmpl, subs, extra_args))
 EOF
 
 # --- wait, streaming the runner's own log lines --------------------------------

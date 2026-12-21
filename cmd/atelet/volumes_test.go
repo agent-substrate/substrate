@@ -38,6 +38,8 @@ type mountCall struct {
 	attributes       map[string]string
 	volumeMountGroup string
 	mountOptions     []string
+	// targetExisted records whether the target existed when the plugin was called.
+	targetExisted bool
 }
 
 type fakeWorkerPlugin struct {
@@ -51,19 +53,31 @@ type fakeWorkerPlugin struct {
 }
 
 func (f *fakeWorkerPlugin) MountVolume(ctx context.Context, req volume.MountVolumeRequest) error {
+	_, statErr := os.Lstat(req.TargetPath)
 	f.mountCalls = append(f.mountCalls, mountCall{
 		volumeID:         req.VolumeID,
 		targetPath:       req.TargetPath,
 		attributes:       req.VolumeContext,
 		volumeMountGroup: req.VolumeMountGroup,
 		mountOptions:     req.MountOptions,
+		targetExisted:    !errors.Is(statErr, os.ErrNotExist),
 	})
+	// Check simulated failures before creating the target so a failing
+	// publish does not create the directory as a side effect.
 	if f.mountErrs != nil {
 		if err, ok := f.mountErrs[req.VolumeID]; ok {
 			return err
 		}
 	}
-	return f.mountErr
+	if f.mountErr != nil {
+		return f.mountErr
+	}
+	// Simulate the driver creating target_path. Ignoring ErrExist: republishing
+	// onto a leftover mount point must succeed.
+	if err := os.Mkdir(req.TargetPath, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("simulated driver failed to create target %q: %w", req.TargetPath, err)
+	}
+	return nil
 }
 
 func (f *fakeWorkerPlugin) UnmountVolume(ctx context.Context, volumeID string, targetPath string) error {
@@ -81,6 +95,15 @@ func (f *fakeWorkerPlugin) SupportsVolumeMountGroup() bool {
 }
 
 var _ volume.VolumePluginWorkerPlane = (*fakeWorkerPlugin)(nil)
+
+// setupMountDirs creates the actor directories Run and Restore create before
+// publishing: the CO makes the parent volumes/ dir, the driver makes target_path.
+func setupMountDirs(t *testing.T, actorUID string) {
+	t.Helper()
+	if err := actordirs.New(nil).ResetActorDirsKeepingVolumes(t.Context(), actorUID); err != nil {
+		t.Fatalf("ResetActorDirsKeepingVolumes(%q): %v", actorUID, err)
+	}
+}
 
 func TestUnmountExternalVolumes(t *testing.T) {
 	ctx := context.Background()
@@ -187,8 +210,9 @@ func TestMountExternalVolumes(t *testing.T) {
 		DurableDir: &ateletpb.DurableDirVolumeSource{},
 	}
 
-	t.Run("success mounts external volumes and creates mount directory", func(t *testing.T) {
+	t.Run("success mounts external volumes without pre-creating mount directories", func(t *testing.T) {
 		useTempNodeDirs(t)
+		setupMountDirs(t, actorUID)
 
 		fake := &fakeWorkerPlugin{}
 		s := &Atelet{
@@ -209,6 +233,7 @@ func TestMountExternalVolumes(t *testing.T) {
 		expectedPath1 := ateletpath.ExternalVolumeHostPath(actorUID, "vol-1")
 		expectedPath2 := ateletpath.ExternalVolumeHostPath(actorUID, "vol-2")
 
+		// The plugin (simulated storage provider) created the targets.
 		for _, path := range []string{expectedPath1, expectedPath2} {
 			info, err := os.Stat(path)
 			if err != nil {
@@ -216,9 +241,6 @@ func TestMountExternalVolumes(t *testing.T) {
 			}
 			if !info.IsDir() {
 				t.Errorf("%q is not a directory", path)
-			}
-			if perm := info.Mode().Perm(); perm != 0o750 {
-				t.Errorf("perm for %q = %o, want 750", path, perm)
 			}
 		}
 
@@ -237,6 +259,7 @@ func TestMountExternalVolumes(t *testing.T) {
 		for _, supported := range []bool{false, true} {
 			t.Run(fmt.Sprintf("VOLUME_MOUNT_GROUP=%t", supported), func(t *testing.T) {
 				useTempNodeDirs(t)
+				setupMountDirs(t, actorUID)
 				fake := &fakeWorkerPlugin{supportsVolumeMountGroup: supported}
 				s := &Atelet{
 					volumePlugins: map[string]volume.VolumePluginWorkerPlane{
@@ -250,9 +273,9 @@ func TestMountExternalVolumes(t *testing.T) {
 
 				// A driver with VOLUME_MOUNT_GROUP gets the group and the
 				// directory is left alone. Otherwise atelet sets the group.
-				wantMountGroup, wantMode := "", os.ModeSetgid|0o770
+				wantMountGroup, wantMode := "", os.ModeSetgid|0o775
 				if supported {
-					wantMountGroup, wantMode = fmt.Sprint(gid), 0o750
+					wantMountGroup, wantMode = fmt.Sprint(gid), 0o755
 				}
 				if got := fake.mountCalls[0].volumeMountGroup; got != wantMountGroup {
 					t.Errorf("vol-1 volumeMountGroup = %q, want %q", got, wantMountGroup)
@@ -260,7 +283,7 @@ func TestMountExternalVolumes(t *testing.T) {
 				if got := fake.mountCalls[1].volumeMountGroup; got != "" {
 					t.Errorf("vol-2 volumeMountGroup = %q, want empty", got)
 				}
-				for name, want := range map[string]os.FileMode{"vol-1": wantMode, "vol-2": 0o750} {
+				for name, want := range map[string]os.FileMode{"vol-1": wantMode, "vol-2": 0o755} {
 					info, err := os.Stat(ateletpath.ExternalVolumeHostPath(actorUID, name))
 					if err != nil {
 						t.Fatal(err)
@@ -278,6 +301,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			t.Skip("root may set any group, so chgrp can't be made to fail")
 		}
 		useTempNodeDirs(t)
+		setupMountDirs(t, actorUID)
 		fake := &fakeWorkerPlugin{}
 		s := &Atelet{
 			volumePlugins: map[string]volume.VolumePluginWorkerPlane{
@@ -296,9 +320,10 @@ func TestMountExternalVolumes(t *testing.T) {
 
 	t.Run("target directory already exists is handled cleanly", func(t *testing.T) {
 		useTempNodeDirs(t)
+		setupMountDirs(t, actorUID)
 
 		expectedPath := ateletpath.ExternalVolumeHostPath(actorUID, "vol-1")
-		if err := os.MkdirAll(expectedPath, 0o750); err != nil {
+		if err := os.Mkdir(expectedPath, 0o750); err != nil {
 			t.Fatalf("pre-creating mount point: %v", err)
 		}
 
@@ -316,10 +341,16 @@ func TestMountExternalVolumes(t *testing.T) {
 		if len(fake.mountCalls) != 1 || fake.mountCalls[0].targetPath != expectedPath {
 			t.Errorf("mountCalls = %v, want 1 call for %q", fake.mountCalls, expectedPath)
 		}
+		// Republishing onto a leftover mount point (e.g. after a failed
+		// attempt) sees the target already there and does not fail.
+		if !fake.mountCalls[0].targetExisted {
+			t.Errorf("targetExisted for %q = false, want true", expectedPath)
+		}
 	})
 
 	t.Run("plugin lookup failure returns error", func(t *testing.T) {
 		useTempNodeDirs(t)
+		setupMountDirs(t, actorUID)
 
 		unknownVol := &ateletpb.Volume{
 			Name: "vol-unknown",
@@ -344,6 +375,7 @@ func TestMountExternalVolumes(t *testing.T) {
 
 	t.Run("plugin mount failure returns error", func(t *testing.T) {
 		useTempNodeDirs(t)
+		setupMountDirs(t, actorUID)
 
 		fake := &fakeWorkerPlugin{
 			mountErr: errors.New("mount operation failed: device or resource busy"),
@@ -365,6 +397,7 @@ func TestMountExternalVolumes(t *testing.T) {
 
 	t.Run("multi-volume partial failure aborts on first failure", func(t *testing.T) {
 		useTempNodeDirs(t)
+		setupMountDirs(t, actorUID)
 
 		fake := &fakeWorkerPlugin{
 			mountErr: errors.New("cannot mount volume"),
@@ -386,6 +419,7 @@ func TestMountExternalVolumes(t *testing.T) {
 
 	t.Run("multi-volume partial failure does not roll back already mounted volume", func(t *testing.T) {
 		useTempNodeDirs(t)
+		setupMountDirs(t, actorUID)
 
 		expectedPath1 := ateletpath.ExternalVolumeHostPath(actorUID, "vol-1")
 		expectedPath2 := ateletpath.ExternalVolumeHostPath(actorUID, "vol-2")
@@ -427,14 +461,15 @@ func TestMountExternalVolumes(t *testing.T) {
 			t.Errorf("stat vol-1 mount path %q: %v", expectedPath1, err)
 		}
 
-		// Verify host mount directory for vol-2 was also created prior to MountVolume call.
-		if _, err := os.Stat(expectedPath2); err != nil {
-			t.Errorf("stat vol-2 mount path %q: %v", expectedPath2, err)
+		// The failing publish for vol-2 did not create its mount target.
+		if _, err := os.Stat(expectedPath2); !os.IsNotExist(err) {
+			t.Errorf("stat vol-2 mount path %q: want not-exist, got %v", expectedPath2, err)
 		}
 	})
 
 	t.Run("forwards mount options to plugin", func(t *testing.T) {
 		useTempNodeDirs(t)
+		setupMountDirs(t, actorUID)
 
 		volWithOpts := &ateletpb.Volume{
 			Name: "vol-opts",
@@ -490,6 +525,7 @@ func TestVolumeHostDirectoryCleanup(t *testing.T) {
 
 	t.Run("unmountExternalVolumes preserves host mount directories", func(t *testing.T) {
 		useTempNodeDirs(t)
+		setupMountDirs(t, actorUID)
 
 		fake := &fakeWorkerPlugin{}
 		s := &Atelet{
@@ -524,6 +560,7 @@ func TestVolumeHostDirectoryCleanup(t *testing.T) {
 
 	t.Run("ResetActorDirs removes empty unmounted volume host directories", func(t *testing.T) {
 		useTempNodeDirs(t)
+		setupMountDirs(t, actorUID)
 
 		fake := &fakeWorkerPlugin{}
 		s := &Atelet{
@@ -572,6 +609,7 @@ func TestVolumeHostDirectoryCleanup(t *testing.T) {
 
 	t.Run("ResetActorDirs preserves non-empty volume directories and returns error", func(t *testing.T) {
 		useTempNodeDirs(t)
+		setupMountDirs(t, actorUID)
 
 		fake := &fakeWorkerPlugin{}
 		s := &Atelet{

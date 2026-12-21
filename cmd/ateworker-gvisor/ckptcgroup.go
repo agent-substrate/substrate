@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"go.ate.dev/substrate/internal/ocispec"
@@ -35,14 +36,18 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// During checkpoint, moving the sentry from <uid>-_sandbox into a sibling
-// <uid>-_ckpt cgroup (memory.max = "max", cpu.max copied from <uid>-_sandbox)
-// prevents newly written pages.img cache from evicting clean pages or
-// throttling the sentry under the actor's memory.high. Removing <uid>-_ckpt
-// after sandbox teardown reparents the cache to the worker scope for fast
-// local Resume, and dropActorCheckpointCacheAsync unlinks non-preserved files
-// in the restore dir or evicts preserved checkpoint page cache via
-// POSIX_FADV_DONTNEED once background restore page loading completes.
+// Checkpointing writes about as much page cache as the sandbox holds. The new
+// pages.img file would evict clean pages or throttle the sentry if it were
+// charged to <uid>-_sandbox under the actor's memory limit.
+// checkpointIsolated either raises the leaf's memory.high for the checkpoint,
+// or moves the sentry into a sibling <uid>-_ckpt cgroup with
+// memory.max = "max" and cpu.max copied from <uid>-_sandbox.
+//
+// The cgroup that holds the cache is removed after sandbox teardown, the leaf
+// by `runsc delete` or <uid>-_ckpt. That leaves the cache charged to the
+// worker scope for fast local Resume. dropActorCheckpointCacheAsync unlinks
+// non-preserved files in the restore dir or evicts preserved checkpoint page
+// cache via POSIX_FADV_DONTNEED once background restore page loading completes.
 
 const (
 	// checkpointCgroupSuffix uses a leading underscore like _sandbox so it cannot
@@ -101,11 +106,12 @@ func isolateCheckpointCache(root string, actorDirs *ateworkerpb.ActorDirs, actor
 // writeExisting writes a cgroup interface file without creating it, so a node
 // that did not delegate the controller has nothing written.
 func writeExisting(path, value string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
+	// No O_TRUNC here to avoid write-locking the kernel's kernfs_iattr_rwsem.
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
 		return err
 	}
-	_, err = f.WriteString(value)
+	_, err = f.WriteString(value + "\n")
 	return errors.Join(err, f.Close())
 }
 
@@ -132,6 +138,20 @@ func cgroupHasPID(dir string, pid int) bool {
 
 // movePID is a var so tests can model cgroup2 PID migration on a temp dir.
 var movePID = writeCgroupPID
+
+// slowCheckpointReason is a possible reason that checkpoints have to take
+// the slow, high-contention path.
+type slowCheckpointReason struct {
+	text   string
+	warned sync.Once
+}
+
+var (
+	slowNotHosted    = &slowCheckpointReason{text: "the worker does not host the actor"}
+	slowMemoryMax    = &slowCheckpointReason{text: "the sandbox leaf may have a memory.max"}
+	slowUsageUnknown = &slowCheckpointReason{text: "the sandbox leaf's memory usage is unknown"}
+	slowLiftFailed   = &slowCheckpointReason{text: "raising the sandbox leaf's memory.high failed"}
+)
 
 func writeCgroupPID(dir string, pid int) error {
 	if err := os.WriteFile(filepath.Join(dir, "cgroup.procs"), []byte(strconv.Itoa(pid)), 0o644); err != nil {
@@ -168,19 +188,108 @@ func (c *checkpointCgroup) remove() error {
 	return nil
 }
 
-// checkpointIsolated isolates the sentry into a sibling cgroup, runs
-// checkpoint, and tears down the workload
-// before removing the sibling cgroup so its page cache reparents cleanly. If
-// checkpoint fails, it moves the sentry back into its sandbox leaf (or terminates
-// the workload if that rollback fails).
+// truncateSnapshot truncates the files of a failed checkpoint in dir.
+// This frees their page cache (dirty pages included), without writing it out
+// to disk.
+func truncateSnapshot(ctx context.Context, dir string) {
+	files, err := listSnapshotFiles(dir)
+	for _, f := range files {
+		if terr := os.Truncate(filepath.Join(dir, f), 0); !errors.Is(terr, fs.ErrNotExist) {
+			err = errors.Join(err, terr)
+		}
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.WarnContext(ctx, "Failed to truncate the files of a failed checkpoint",
+			slog.String("dir", dir), slog.Any("err", err))
+	}
+}
+
+// checkpointIsolated checkpoints the workload and tears it down, without
+// letting the snapshot's page cache count against the actor's memory limit.
+//
+// It does that by raising the sandbox cgroup's memory.high until the
+// checkpoint is done. When it can't (see slowCheckpointReason), it moves the
+// sentry into a temporary <uid>-_ckpt cgroup instead, which is slow.
+//
+// If the checkpoint fails, the sandbox keeps running under its usual limit.
+//
+// cacheHigh and leafUsed come from checkpointCacheLimit.
+// waitExit waits for the sandbox to exit and reports whether it did.
 func checkpointIsolated(
 	ctx context.Context,
 	cgroupRoot, actorUID string,
-	cacheHigh int64,
+	cacheHigh, leafUsed int64,
 	actorDirs *ateworkerpb.ActorDirs,
+	hosted *hostedActor,
+	waitExit func() bool,
 	checkpoint func(context.Context) error,
 	terminate func() error,
 ) error {
+	var slowReason *slowCheckpointReason
+	var liftErr error
+	switch {
+	case hosted == nil:
+		slowReason = slowNotHosted
+	case hosted.memoryHigh == "":
+		slowReason = slowMemoryMax
+	case cacheHigh != 0 && leafUsed == 0:
+		slowReason = slowUsageUnknown
+	default:
+		leafDir := filepath.Join(cgroupRoot, ocispec.GVisorCgroupLeaf(actorUID, ocispec.SandboxID))
+		high := filepath.Join(leafDir, "memory.high")
+		limit := "max"
+		if cacheHigh != 0 {
+			limit = strconv.FormatInt(leafUsed+cacheHigh, 10)
+		}
+		var err error
+		if limit != hosted.memoryHigh {
+			err = writeExisting(high, limit)
+		}
+		if err == nil {
+			hosted.leaf.freezeReading()
+			err = checkpoint(ctx)
+			if err == nil && terminate() == nil {
+				// runsc delete removed the leaf, and the actor is unhosted
+				hosted.leaf.thawReading()
+				return nil
+			}
+			exited := false
+			if errors.Is(err, errSandboxSaving) {
+				// The limit put back below would throttle the rest of the save.
+				slog.InfoContext(ctx, "Waiting for the sandbox to exit after a failed checkpoint",
+					slog.String("actorUID", actorUID))
+				exited = waitExit()
+			}
+			if err != nil {
+				// If checkpointing fails, clear the page cache taken by the
+				// checkpoint files, otherwise their page cache usage would
+				// throttle the sandbox, and stay in the pod after the caller
+				// returns what it borrowed for it.
+				truncateSnapshot(ctx, actorDirs.GetCheckpointDir())
+			}
+			if exited {
+				// The readings stay frozen.
+				return err
+			}
+			// The leaf may still be there. Its limit goes back before
+			// readings resume.
+			if rerr := writeExisting(high, hosted.memoryHigh); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+				slog.WarnContext(ctx, "Failed to put the sandbox memory.high back after a failed checkpoint",
+					slog.String("actorUID", actorUID), slog.Any("err", rerr))
+			}
+			hosted.leaf.thawReading()
+			return err
+		}
+		slowReason, liftErr = slowLiftFailed, err
+	}
+	// Log at warn-level the first time, then debug-level.
+	level := slog.LevelDebug
+	slowReason.warned.Do(func() { level = slog.LevelWarn })
+	attrs := []slog.Attr{slog.String("actorUID", actorUID), slog.String("reason", slowReason.text)}
+	if liftErr != nil {
+		attrs = append(attrs, slog.Any("err", liftErr))
+	}
+	slog.LogAttrs(ctx, level, "Slow checkpoint: moving the sentry to a checkpoint cgroup", attrs...)
 	ckptCgroup, err := isolateCheckpointCache(cgroupRoot, actorDirs, actorUID, cacheHigh)
 	if err != nil {
 		slog.WarnContext(ctx, "Checkpointing without page cache isolation",

@@ -289,10 +289,10 @@ of the 1-user run's medians.
         - {name: ref_wall_ms, cel: "round(percentile(one_user.lines.filter(t, !t.failed).map(t, t.wall_ms), 50.0), 3)"}
         - {name: trials, cel: "stats.lines.filter(l, l.metric == 'trial_summary')"}
         - {name: cores, cel: "trials[size(trials) - 1].measurements.allocatable_cores"}
-        - {name: run_async, cel: "stats.lines.exists(l, has(l.metric) && l.metric == 'grpc_SuspendActorAsync')"}
-        - {name: run_sync, cel: "stats.lines.exists(l, has(l.metric) && l.metric == 'grpc_SuspendActor')"}
-        - {name: one_async, cel: "one_user_stats.lines.exists(l, has(l.metric) && l.metric == 'grpc_SuspendActorAsync')"}
-        - {name: one_sync, cel: "one_user_stats.lines.exists(l, has(l.metric) && l.metric == 'grpc_SuspendActor')"}
+        - {name: run_async, cel: "stats.lines.exists(l, has(l.metric) && l.metric in ['grpc_SuspendActorAsync', 'grpc_SuspendActorAsyncFirstSuspend'])"}
+        - {name: run_sync, cel: "stats.lines.exists(l, has(l.metric) && l.metric in ['grpc_SuspendActor', 'grpc_SuspendActorFirstSuspend'])"}
+        - {name: one_async, cel: "one_user_stats.lines.exists(l, has(l.metric) && l.metric in ['grpc_SuspendActorAsync', 'grpc_SuspendActorAsyncFirstSuspend'])"}
+        - {name: one_sync, cel: "one_user_stats.lines.exists(l, has(l.metric) && l.metric in ['grpc_SuspendActor', 'grpc_SuspendActorFirstSuspend'])"}
         - {name: run_mode, cel: "run_async && run_sync ? 'mixed' : (run_async ? 'async' : (run_sync ? 'sync' : ''))"}
         - {name: one_mode, cel: "one_async && one_sync ? 'mixed' : (one_async ? 'async' : (one_sync ? 'sync' : ''))"}
         - {name: good, cel: "done.filter(t, !t.failed && t.resume_max_ms <= 1500.0 && t.ttfe_max_ms <= 1000.0 && t.cel_ms <= 1.5 * ref_cel_ms && t.wall_ms <= 1.5 * ref_wall_ms)"}
@@ -411,6 +411,6 @@ if any had a config error). `--tests-file` needs PyYAML.
 ## Tests
 
 ```sh
-hack/verify/benchmarking-python.sh   # as CI runs them; or, with requirements.txt installed:
+hack/test-benchmarking-python.sh   # as CI runs them; or, with requirements.txt installed:
 cd benchmarking/evaluate && python3 -m unittest discover -s unit_tests
 ```

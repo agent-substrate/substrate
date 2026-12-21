@@ -66,6 +66,10 @@ type GateInfo struct {
 // Gates should always be named in UpperCamelCase.  Please keep this list
 // sorted alphabetically by value.
 const (
+	// GateActorActivationUIDMetadata controls whether an ActorTemplate may
+	// project ACTOR_METADATA_FIELD_ACTIVATION_UID.
+	GateActorActivationUIDMetadata Gate = "ActorActivationUIDMetadata"
+
 	// GateActorIPv6 controls whether IPv6 is added to actor networks.
 	GateActorIPv6 Gate = "ActorIPv6"
 
@@ -103,6 +107,14 @@ const All = "ALL"
 // hack/update/codegen.sh after changing this map to update
 // docs/reference/preview-gates.md.
 var realGates = map[Gate]GateInfo{
+	GateActorActivationUIDMetadata: {
+		IntroducedIn: "v1.2",
+		ClientOptIn:  true,
+		Description:  "Lets a systemInfo volume's `actorMetadata` data source project `ACTOR_METADATA_FIELD_ACTIVATION_UID`, which identifies the actor's current run or restore.",
+		Docs: []DocLink{
+			{Title: "SystemInfo Volumes", Path: "api-guide.md#systeminfo-volumes"},
+		},
+	},
 	GateActorIPv6: {
 		IntroducedIn: "v1.1",
 		Description: "Adds IPv6 to actor networks on workers whose Pods have an IPv6 address (required on IPv6-only clusters). " +
