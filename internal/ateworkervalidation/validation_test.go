@@ -466,6 +466,18 @@ func TestValidateContainer(t *testing.T) {
 		obj:  valid(func(c *ateworkerpb.Container) { c.ImageVolumeMounts = []*ateworkerpb.VolumeMount{nil} }),
 		want: field.ErrorList{field.Required(field.NewPath("image_volume_mounts").Index(0), "")},
 	}, {
+		name: "capacity_bytes on an external mount",
+		obj:  valid(func(c *ateworkerpb.Container) { c.ExternalVolumeMounts[0].CapacityBytes = 1 << 30 }),
+		want: field.ErrorList{field.Forbidden(field.NewPath("external_volume_mounts").Index(0).Child("capacity_bytes"), "")},
+	}, {
+		name: "capacity_bytes on a system-info mount",
+		obj:  valid(func(c *ateworkerpb.Container) { c.SystemInfoVolumeMounts[0].CapacityBytes = 1 << 30 }),
+		want: field.ErrorList{field.Forbidden(field.NewPath("system_info_volume_mounts").Index(0).Child("capacity_bytes"), "")},
+	}, {
+		name: "capacity_bytes on an image mount",
+		obj:  valid(func(c *ateworkerpb.Container) { c.ImageVolumeMounts[0].CapacityBytes = 1 << 30 }),
+		want: field.ErrorList{field.Forbidden(field.NewPath("image_volume_mounts").Index(0).Child("capacity_bytes"), "")},
+	}, {
 		name: "valid: no mounts",
 		obj: valid(func(c *ateworkerpb.Container) {
 			c.DurableDirVolumeMounts, c.ExternalVolumeMounts, c.SystemInfoVolumeMounts, c.ImageVolumeMounts = nil, nil, nil, nil

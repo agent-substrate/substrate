@@ -60,6 +60,14 @@ Retires actor directories and superseded local snapshots into per-mount `.trash`
 - Version: introduced in v1.2 (off by default).
 - Docs: [Observability](../guides/observability.md)
 
+### `DurableDirCapacityLimit`
+
+Lets an ActorTemplate cap a durableDir volume with capacity_bytes. gVisor enforces the limit with the durable-dir tmpfs size option; the microVM sandbox class rejects a limit until its durable-dir storage is block-backed.
+
+- Enable: `--preview=DurableDirCapacityLimit` on the server and client opt-in (`kubectl ate --preview` or `Ate-Preview-Allowed: true`).
+- Version: introduced in v1.2 (off by default).
+- Docs: [ActorTemplate](api-guide.md#2-actortemplate-the-workload-blueprint)
+
 ### `EgressClientCertificates`
 
 Enables HTTPS upstream client certificates and certificate-bound actor JWTs (`tls_effects`, `MintActorCertificate`, and `client_certificate_sha256` on `MintActorJwt`).

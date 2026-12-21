@@ -46,6 +46,7 @@ import (
 	"strings"
 
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/kata"
+	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/ocispec"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/tarutil"
@@ -72,7 +73,7 @@ func validateDurableVolumeCapacities(containers []*ateworkerpb.Container) error 
 	for _, c := range containers {
 		for _, m := range c.GetDurableDirVolumeMounts() {
 			if m.GetCapacityBytes() > 0 {
-				return fmt.Errorf("durable-dir volume %q has a capacity limit, which the microVM sandbox class does not enforce yet", m.GetName())
+				return apierror.InvalidArgument("durable-dir volume %q has a capacity limit, which the microVM sandbox class does not enforce yet", m.GetName())
 			}
 		}
 	}

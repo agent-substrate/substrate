@@ -80,6 +80,11 @@ const (
 	// startup so rollbacks from a release with AsyncTrash enabled reclaim disk.
 	GateAsyncTrash Gate = "AsyncTrash"
 
+	// GateDurableDirCapacityLimit controls whether a durableDir volume may
+	// declare a capacity_bytes limit. gVisor enforces it; the microVM sandbox
+	// class rejects a limit until its durable-dir storage is block-backed.
+	GateDurableDirCapacityLimit Gate = "DurableDirCapacityLimit"
+
 	// GateEgressClientCertificates controls HTTPS egress client authentication.
 	GateEgressClientCertificates Gate = "EgressClientCertificates"
 
@@ -129,6 +134,14 @@ var realGates = map[Gate]GateInfo{
 			"Even when disabled, `atelet` sweeps leftover `.trash` entries in the background at startup for rollback safety.",
 		Docs: []DocLink{
 			{Title: "Observability", Path: "../guides/observability.md"},
+		},
+	},
+	GateDurableDirCapacityLimit: {
+		IntroducedIn: "v1.2",
+		ClientOptIn:  true,
+		Description:  "Lets an ActorTemplate cap a durableDir volume with capacity_bytes. gVisor enforces the limit with the durable-dir tmpfs size option; the microVM sandbox class rejects a limit until its durable-dir storage is block-backed.",
+		Docs: []DocLink{
+			{Title: "ActorTemplate", Path: "api-guide.md#2-actortemplate-the-workload-blueprint"},
 		},
 	},
 	GateEgressClientCertificates: {

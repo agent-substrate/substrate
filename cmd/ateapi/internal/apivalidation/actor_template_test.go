@@ -951,6 +951,22 @@ func TestValidateActorTemplate(t *testing.T) {
 			tmpl.Volumes = []*ateapi.Volume{{Name: "scratch", DurableDir: &ateapi.DurableDirVolumeSource{}}}
 		},
 	}, {
+		name: "durable_dir capacity requires preview",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Volumes = []*ateapi.Volume{{Name: "scratch", DurableDir: &ateapi.DurableDirVolumeSource{CapacityBytes: 1 << 30}}}
+		},
+		want:            field.ErrorList{field.Forbidden(field.NewPath("volumes").Index(0).Child("durable_dir", "capacity_bytes"), "")},
+		wantWithPreview: map[string]field.ErrorList{"DurableDirCapacityLimit": nil},
+	}, {
+		name: "negative durable_dir capacity",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Volumes = []*ateapi.Volume{{Name: "scratch", DurableDir: &ateapi.DurableDirVolumeSource{CapacityBytes: -1}}}
+		},
+		want: field.ErrorList{field.Forbidden(field.NewPath("volumes").Index(0).Child("durable_dir", "capacity_bytes"), "")},
+		wantWithPreview: map[string]field.ErrorList{"DurableDirCapacityLimit": {
+			field.Invalid(field.NewPath("volumes").Index(0).Child("durable_dir", "capacity_bytes"), nil, "").WithOrigin("minimum"),
+		}},
+	}, {
 		name: "too many volumes",
 		mutate: func(tmpl *ateapi.ActorTemplate) {
 			for i := 0; i < 33; i++ {

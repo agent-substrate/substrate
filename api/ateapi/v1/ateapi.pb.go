@@ -4959,6 +4959,7 @@ type DurableDirVolumeSource struct {
 	// capacity_bytes is the maximum number of bytes the volume may store.
 	// 0 means unlimited.
 	//
+	// +k8s:ifDisabled(DurableDirCapacityLimit)=+k8s:forbidden
 	// +k8s:optional
 	// +k8s:minimum=0
 	CapacityBytes int64 `protobuf:"varint,1,opt,name=capacity_bytes,json=capacityBytes,proto3" json:"capacity_bytes,omitempty"`
@@ -13378,9 +13379,11 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x14ExternalVolumeSource\x12G\n" +
 	"\btemplate\x18\x01 \x01(\v2+.substrate.ateapi.v1.ExternalVolumeTemplateR\btemplate\"1\n" +
 	"\x11ImageVolumeSource\x12\x1c\n" +
-	"\treference\x18\x01 \x01(\tR\treference\"?\n" +
-	"\x16DurableDirVolumeSource\x12%\n" +
-	"\x0ecapacity_bytes\x18\x01 \x01(\x03R\rcapacityBytes\"\xad\x01\n" +
+	"\treference\x18\x01 \x01(\tR\treference\"`\n" +
+	"\x16DurableDirVolumeSource\x12F\n" +
+	"\x0ecapacity_bytes\x18\x01 \x01(\x03B\x1f\x82\xb5\x18\x1b\n" +
+	"\x19\n" +
+	"\x17DurableDirCapacityLimitR\rcapacityBytes\"\xad\x01\n" +
 	"\x16ExternalVolumeTemplate\x12%\n" +
 	"\x0ecapacity_bytes\x18\x01 \x01(\x03R\rcapacityBytes\x12R\n" +
 	"\x15external_volume_class\x18\x03 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\x13externalVolumeClassJ\x04\b\x02\x10\x03R\x12storage_class_name\"\xb6\x01\n" +

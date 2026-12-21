@@ -681,6 +681,10 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 	if err := ateworkervalidation.ValidateRunWorkloadRequest(ctx, req); err != nil {
 		return nil, err
 	}
+	durableVols, err := durableVolumes(req.GetSpec())
+	if err != nil {
+		return nil, err
+	}
 	epoch, err := s.epoch.Require()
 	if err != nil {
 		return nil, err
@@ -724,10 +728,6 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 	}
 	// Publish attribution before boot so stats can include startup usage.
 	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes)
-	if err != nil {
-		return nil, err
-	}
-	durableVols, err := durableVolumes(req.GetSpec())
 	if err != nil {
 		return nil, err
 	}
@@ -1108,6 +1108,10 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	if err := ateworkervalidation.ValidateRestoreWorkloadRequest(ctx, req); err != nil {
 		return nil, err
 	}
+	durableVols, err := durableVolumes(req.GetSpec())
+	if err != nil {
+		return nil, err
+	}
 	epoch, err := s.epoch.Require()
 	if err != nil {
 		return nil, err
@@ -1175,10 +1179,6 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	}
 	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes)
 	timing.netSetup = lap(&tLast)
-	if err != nil {
-		return nil, err
-	}
-	durableVols, err := durableVolumes(req.GetSpec())
 	if err != nil {
 		return nil, err
 	}
