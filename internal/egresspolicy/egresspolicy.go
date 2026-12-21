@@ -273,6 +273,25 @@ func (p *Policy) Rules() []Rule {
 	return out
 }
 
+// TCPHostnames returns the hostnames of the tcp rules, sorted and without
+// repeats. A DNS query for one of them is allowed, like a name Rules matches.
+func (p *Policy) TCPHostnames() []string {
+	if p == nil {
+		return nil
+	}
+	var names []string
+	for _, rule := range p.rules {
+		if rule.protocol != protocolTCP {
+			continue
+		}
+		for _, pattern := range rule.patterns {
+			names = append(names, pattern.String())
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 // EvaluateConnect decides a tunnel when it opens, on the name and port in the
 // CONNECT, before any bytes. Every rule is ranked on them, and the tunnel is
 // allowed only when a tcp rule is the single best match; the gateway then

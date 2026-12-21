@@ -286,6 +286,12 @@ func TestCompileTCPRule(t *testing.T) {
 	if rules := compiled.Rules(); len(rules) != 0 {
 		t.Errorf("Rules() = %v, want none from a tcp rule", rules)
 	}
+	if got, want := compiled.TCPHostnames(), []string{"db.example.com", "ssh.example.com"}; !slices.Equal(got, want) {
+		t.Errorf("TCPHostnames() = %v, want %v", got, want)
+	}
+	if got := (*Policy)(nil).TCPHostnames(); got != nil {
+		t.Errorf("nil Policy.TCPHostnames() = %v, want none", got)
+	}
 }
 
 func TestCompileReportsAndDropsInvalidEntries(t *testing.T) {

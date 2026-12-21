@@ -509,6 +509,13 @@ func validateResolved(cfg *Config, r *Resolved) error {
 				Why: "an additional ext_proc filter requires dataplane " + RouterEnvoy}
 		}
 	}
+	// Of the bundled egress gateways, only Envoy answers DNS queries. A
+	// gateway the install does not deploy is not ate-setup's to check.
+	if cfg.DoHToPEP && cfg.Router != RouterEnvoy && !cfg.NoAtenetEgress {
+		dohToPEP, _ := r.Value("atenet.egress.dohToPEP")
+		return &ConflictError{A: dohToPEP, B: dataplane,
+			Why: "atenet-egress answers DNS queries only with dataplane " + RouterEnvoy}
+	}
 	// Check the raw value. A value with no name, such as "/ca.crt", parses to
 	// an empty ConfigMap, which cfg cannot tell from unset.
 	if r.String("atenet.egress.upstreamCABundleConfigMap") != "" {

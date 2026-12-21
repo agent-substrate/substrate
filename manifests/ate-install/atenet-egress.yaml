@@ -178,6 +178,24 @@ data:
                 flush_log_on_tunnel_successfully_established: true
               access_log:
               - name: envoy.access_loggers.stdout
+                # An actor sends far more DNS queries than CONNECTs, so log a
+                # DNS request only when it fails. The ate_egress.dns_* counters
+                # count the rest. access_log.min_status is the runtime key the
+                # MITM chain's log uses: setting it to 0 logs every DNS request.
+                filter:
+                  or_filter:
+                    filters:
+                    - header_filter:
+                        header:
+                          name: ":path"
+                          string_match: {prefix: "/dns-query"}
+                          invert_match: true
+                          # A CONNECT has no :path.
+                          treat_missing_header_as_empty: true
+                    - status_code_filter:
+                        comparison:
+                          op: GE
+                          value: {default_value: 400, runtime_key: access_log.min_status}
                 typed_config:
                   "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
                   log_format:
@@ -261,11 +279,28 @@ data:
                       text_format_source:
                         inline_string: "%REQ(:AUTHORITY)%"
                       omit_empty_values: true
+              # Actor DNS (--doh-to-pep): atunnel sends
+              # each DNS query as GET /dns-query (RFC 8484) on this listener.
+              # This stage answers it from the actor's policy in the module's
+              # store when the entry is within cache_ttl, so ext_proc is not
+              # called. Otherwise, and for every other request, it continues.
+              # Must stay before ext_proc. --egress-pep-cache-ttl patches this
+              # filter_config together with envoy_substrate_egress_pep's.
+              - name: envoy.filters.http.dynamic_modules
+                typed_config:
+                  "@type": type.googleapis.com/envoy.extensions.filters.http.dynamic_modules.v3.DynamicModuleFilter
+                  dynamic_module_config:
+                    name: envoy_substrate_egress_policy
+                  filter_name: envoy_substrate_egress_doh
+                  filter_config:
+                    "@type": type.googleapis.com/google.protobuf.StringValue
+                    value: '{"stage":"lookup","cache_ttl":"5s"}'
               # The CONNECT leg. The sidecar authenticates the actor from its
               # certificate (see cmd/atenet/internal/router/egress) and returns
               # the full egress policy in dev.ate.policy.egress, the dialed port
               # in dev.ate.egress, and (when a tcp rule wins) dial=name and host.
-              # Fails closed if the router is down.
+              # Fails closed if the router is down. For a DNS query the first
+              # stage above did not answer, it returns the policy alone.
               - name: envoy.filters.http.ext_proc
                 typed_config:
                   "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
@@ -313,6 +348,19 @@ data:
                   dynamic_module_config:
                     name: envoy_substrate_egress_policy
                   filter_name: envoy_substrate_egress_policy_store
+              # Actor DNS, second stage: a DNS query that reached ext_proc is
+              # answered here from the policy the store filter just stored for
+              # the stream. Nothing below this filter sees a DNS query. Must
+              # stay after envoy_substrate_egress_policy_store.
+              - name: envoy.filters.http.dynamic_modules
+                typed_config:
+                  "@type": type.googleapis.com/envoy.extensions.filters.http.dynamic_modules.v3.DynamicModuleFilter
+                  dynamic_module_config:
+                    name: envoy_substrate_egress_policy
+                  filter_name: envoy_substrate_egress_doh
+                  filter_config:
+                    "@type": type.googleapis.com/google.protobuf.StringValue
+                    value: '{"stage":"answer"}'
               # The CONNECT leg's answers, copied into filter state shared with
               # the inner listener. Must stay after ext_proc.
               - name: envoy.filters.http.set_filter_state

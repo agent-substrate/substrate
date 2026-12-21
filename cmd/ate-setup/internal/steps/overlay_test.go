@@ -1741,6 +1741,39 @@ func TestPatchAtenetEgressPEPCacheTTL(t *testing.T) {
 	}
 }
 
+// The DoH lookup stage reads the same store entries as the PEP filter, so the
+// one setting must reach both.
+func TestPatchAtenetEgressPEPCacheTTLPatchesDNSLookup(t *testing.T) {
+	base, err := os.ReadFile((&config.Config{Root: repoRoot(t)}).Manifest("atenet-egress.yaml"))
+	if err != nil {
+		t.Fatalf("reading atenet-egress.yaml: %v", err)
+	}
+	for _, tc := range []struct {
+		name      string
+		ttl       time.Duration
+		wantValue string
+	}{
+		{name: "default 5s", ttl: config.DefaultEgressPEPCacheTTL, wantValue: `{"stage":"lookup","cache_ttl":"5s"}`},
+		{name: "zero disables cache", ttl: 0, wantValue: `{"stage":"lookup","cache_ttl":"0s"}`},
+		{name: "custom 15s", ttl: 15 * time.Second, wantValue: `{"stage":"lookup","cache_ttl":"15s"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			patched, err := patchAtenetEgressPEPCacheTTL(base, tc.ttl)
+			if err != nil {
+				t.Fatalf("patchAtenetEgressPEPCacheTTL(%v) error = %v", tc.ttl, err)
+			}
+			wantLine := fmt.Sprintf(`value: '%s'`, tc.wantValue)
+			if got := strings.Count(string(patched), wantLine); got != 1 {
+				t.Errorf("patched manifest has %d lines %q, want 1", got, wantLine)
+			}
+			// The answer stage has no cache setting to patch.
+			if !strings.Contains(string(patched), `value: '{"stage":"answer"}'`) {
+				t.Errorf("patched manifest lost the answer stage's filter_config")
+			}
+		})
+	}
+}
+
 func TestApplyAtenetEgressRestartsOnPEPCacheTTL(t *testing.T) {
 	const digest = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
 	src := images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}

@@ -79,6 +79,21 @@ name (`xds.filter_chain_name`) tells the handler which leg it is on:
 | `egress_cleartext` | HTTP the actor sent in the clear | `Host`, method, headers, the dialed port | **every request**, the `http` rules |
 | `egress_tls_mitm` | TLS the gateway terminated | same as cleartext, plus the connection's SNI | cached effect-free `https` rules locally in `envoy_substrate_egress_pep`, or via `ext_proc` on cache miss, upgrades, `has_effects`, or SNI/`:authority` mismatch |
 
+The `egress` chain also receives actor DNS queries when workers run with
+`--doh-to-pep`: atunnel sends each as `GET /dns-query`
+(RFC 8484) on the actor's connection. Envoy's `envoy_substrate_egress_doh`
+filter answers a query itself while it holds a fresh policy for the actor.
+Otherwise the sidecar is called and `handleDNSQuery` (`egress/dns.go`)
+authenticates the actor as for a CONNECT and returns its policy, which Envoy
+stores and then decides the query with. The policy lists the hostnames of the
+`tcp` rules in `tcp_hostnames`, on every leg that returns it, so that a policy
+stored for a CONNECT also answers the DNS queries that follow. The sidecar does not parse the DNS
+message or resolve anything. An actor with no policy gets an empty policy, not
+the `403` a CONNECT gets, so that Envoy can cache the refusal. A bad
+certificate is `403`, a policy that cannot be fetched is `503`, and any method
+but `GET` is `405`. See the module's
+[README](../../../dataplane/envoy/dynamic-modules/egress-policy/README.md#actor-dns-envoy_substrate_egress_doh).
+
 A request leg decides the request on its `Host`, a DNS name or an IP literal,
 and the port the actor dialed: the `http` rules on the cleartext chain, the
 `https` rules on the MITM chain, the most specific match winning as the API

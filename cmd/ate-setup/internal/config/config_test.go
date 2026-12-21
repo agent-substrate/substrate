@@ -1547,6 +1547,15 @@ func TestLoadDNSEgressPolicy(t *testing.T) {
 			t.Errorf("Load() error = %v, want a ConflictError naming --doh-to-pep", err)
 		}
 	})
+	// Of the bundled egress gateways, only Envoy answers DNS queries.
+	t.Run("doh-to-pep with the agentgateway egress", func(t *testing.T) {
+		loadEnv(t)
+		_, err := Load(Options{Router: RouterAgentgateway, DoHToPEP: true})
+		var conflict *ConflictError
+		if !errors.As(err, &conflict) || !strings.Contains(err.Error(), "doh-to-pep") {
+			t.Errorf("Load() error = %v, want a ConflictError naming --doh-to-pep", err)
+		}
+	})
 	// The install's own PEP answers the queries.
 	t.Run("enforce-in-pep without atenet-egress", func(t *testing.T) {
 		loadEnv(t)

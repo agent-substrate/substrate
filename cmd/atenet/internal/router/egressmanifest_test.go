@@ -155,10 +155,28 @@ or_filter:
       use_independent_randomness: true
 `
 
+// wantConnectLogFilter is the filter on the CONNECT access log: it passes
+// every request that is not a DNS query, and the DNS queries that failed.
+const wantConnectLogFilter = `
+or_filter:
+  filters:
+  - header_filter:
+      header:
+        name: ":path"
+        string_match: {prefix: "/dns-query"}
+        invert_match: true
+        treat_missing_header_as_empty: true
+  - status_code_filter:
+      comparison:
+        op: GE
+        value: {default_value: 400, runtime_key: access_log.min_status}
+`
+
 // Every actor request lands in the mitm or cleartext access log, so both keep
 // failures and a sample of the rest behind runtime keys an operator can flip.
-// No other filter chain's access log may filter, since each is the only record
-// of its events.
+// The CONNECT log also carries the actor's DNS queries and drops only the ones
+// that succeeded. No other filter chain's access log may filter, since each is
+// the only record of its events.
 func TestEgressManifestsSampleThePerRequestAccessLogs(t *testing.T) {
 	t.Parallel()
 	var want node
@@ -189,13 +207,28 @@ func TestEgressManifestsSampleThePerRequestAccessLogs(t *testing.T) {
 			}
 		})
 	}
+	t.Run("connect", func(t *testing.T) {
+		t.Parallel()
+		var want node
+		if err := yaml.Unmarshal([]byte(wantConnectLogFilter), &want); err != nil {
+			t.Fatalf("parsing wantConnectLogFilter: %v", err)
+		}
+		if len(logs["connect"]) == 0 {
+			t.Fatal("no CONNECT access log; the manifest changed shape and this test is checking nothing")
+		}
+		for _, al := range logs["connect"] {
+			if diff := cmp.Diff(want, child(al, "filter")); diff != "" {
+				t.Errorf("CONNECT access log filter mismatch (-want +got):\n%s", diff)
+			}
+		}
+	})
 	for leg, als := range logs {
-		if slices.Contains(sampledLegs, leg) {
+		if slices.Contains(sampledLegs, leg) || leg == "connect" {
 			continue
 		}
 		for _, al := range als {
 			if _, ok := al["filter"]; ok {
-				t.Errorf("access log %q has a filter; only %v may", leg, sampledLegs)
+				t.Errorf("access log %q has a filter; only %v and connect may", leg, sampledLegs)
 			}
 		}
 	}
