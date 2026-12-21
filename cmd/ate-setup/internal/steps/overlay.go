@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,6 +37,7 @@ import (
 	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/kustomize"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/log"
+	"go.ate.dev/substrate/internal/egresspolicy"
 )
 
 const (
@@ -180,6 +182,9 @@ func (e *Env) renderSystemManifests(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	if manifest, err = e.setAgentgatewayIngressAllowedSPIFFEIDs(manifest); err != nil {
+		return nil, err
+	}
+	if manifest, err = patchAteControllerDNSEgress(manifest, e.Cfg.DNSEgressPolicy, e.Cfg.DoHToPEP); err != nil {
 		return nil, err
 	}
 	// Drop a skipped gateway before the image steps below, so that the
@@ -402,6 +407,30 @@ func patchAtenetEgressPEPCacheTTL(raw []byte, ttl time.Duration) ([]byte, error)
 	}
 	replacement := fmt.Sprintf(`value: '{"cache_ttl":"%ds"}'`, int64(ttl/time.Second))
 	return bytes.Replace(raw, marker, []byte(replacement), 1), nil
+}
+
+// ateControllerDNSEgressPolicyArg matches ate-controller's --dns-egress-policy
+// argument in its manifest, with the line's indentation.
+var ateControllerDNSEgressPolicyArg = regexp.MustCompile(`(?m)^([ \t]*)- --dns-egress-policy=` + egresspolicy.DNSEgressPolicyEnforceInAtunnel + `\n`)
+
+// patchAteControllerDNSEgress sets ate-controller's --dns-egress-policy
+// argument to mode when it differs from the manifest's, and adds --doh-to-pep
+// after it when dohToPEP is set. An empty mode keeps the manifest's.
+func patchAteControllerDNSEgress(raw []byte, mode string, dohToPEP bool) ([]byte, error) {
+	if mode == "" {
+		mode = egresspolicy.DNSEgressPolicyEnforceInAtunnel
+	}
+	if mode == egresspolicy.DNSEgressPolicyEnforceInAtunnel && !dohToPEP {
+		return raw, nil
+	}
+	if count := len(ateControllerDNSEgressPolicyArg.FindAll(raw, -1)); count != 1 {
+		return nil, fmt.Errorf("expected 1 --dns-egress-policy argument in the ate-controller manifest, found %d", count)
+	}
+	args := "${1}- --dns-egress-policy=" + mode + "\n"
+	if dohToPEP {
+		args += "${1}- --doh-to-pep\n"
+	}
+	return ateControllerDNSEgressPolicyArg.ReplaceAll(raw, []byte(args)), nil
 }
 
 // patchAtenetEgressEnvoyConcurrency appends --concurrency <concurrency> to the

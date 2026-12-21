@@ -1651,6 +1651,69 @@ func TestDockerfileImagePrebuiltNotPublished(t *testing.T) {
 	}
 }
 
+func TestPatchAteControllerDNSEgress(t *testing.T) {
+	base, err := os.ReadFile((&config.Config{Root: repoRoot(t)}).Manifest("ate-controller.yaml"))
+	if err != nil {
+		t.Fatalf("reading ate-controller.yaml: %v", err)
+	}
+	const manifestArg = "        - --dns-egress-policy=enforce-in-atunnel\n"
+
+	for _, mode := range []string{"", "enforce-in-atunnel"} {
+		patched, err := patchAteControllerDNSEgress(base, mode, false)
+		if err != nil {
+			t.Fatalf("patchAteControllerDNSEgress(%q, false) error = %v", mode, err)
+		}
+		if string(patched) != string(base) {
+			t.Errorf("mode %q changed the manifest, want it untouched", mode)
+		}
+	}
+
+	for _, tc := range []struct {
+		mode     string
+		dohToPEP bool
+		want     string
+	}{
+		{"another-mode", false, "        - --dns-egress-policy=another-mode\n"},
+		{"another-mode", true, "        - --dns-egress-policy=another-mode\n        - --doh-to-pep\n"},
+		{"", true, manifestArg + "        - --doh-to-pep\n"},
+	} {
+		patched, err := patchAteControllerDNSEgress(base, tc.mode, tc.dohToPEP)
+		if err != nil {
+			t.Fatalf("patchAteControllerDNSEgress(%q, %v) error = %v", tc.mode, tc.dohToPEP, err)
+		}
+		if want := strings.Replace(string(base), manifestArg, tc.want, 1); string(patched) != want {
+			t.Errorf("patchAteControllerDNSEgress(%q, %v): the arguments are not %q", tc.mode, tc.dohToPEP, tc.want)
+		}
+	}
+
+	// A manifest without the argument must fail, not install the default.
+	without := strings.Replace(string(base), manifestArg, "", 1)
+	if _, err := patchAteControllerDNSEgress([]byte(without), "", true); err == nil {
+		t.Error("patching a manifest with no --dns-egress-policy argument succeeded, want an error")
+	}
+}
+
+// The full install renders ate-controller from the system bundle, not from
+// ate-controller.yaml alone.
+func TestRenderSystemManifestsDNSEgress(t *testing.T) {
+	src := images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}
+	resolver := images.NewPrebuilt(src, func(context.Context, string) (string, error) {
+		return "sha256:" + strings.Repeat("2", 64), nil
+	})
+	for _, kind := range []bool{false, true} {
+		cfg := &config.Config{Root: repoRoot(t), Router: config.RouterEnvoy, Images: src, Kind: kind, DNSEgressPolicy: "another-mode", DoHToPEP: true}
+		manifest, err := (&Env{Cfg: cfg, resolver: resolver}).renderSystemManifests(t.Context())
+		if err != nil {
+			t.Fatalf("renderSystemManifests(kind=%v) error = %v", kind, err)
+		}
+		for _, arg := range []string{"- --dns-egress-policy=another-mode\n", "- --doh-to-pep\n"} {
+			if got := strings.Count(string(manifest), arg); got != 1 {
+				t.Errorf("kind=%v: rendered bundle has %q %d times, want 1", kind, arg, got)
+			}
+		}
+	}
+}
+
 func TestPatchAtenetEgressPEPCacheTTL(t *testing.T) {
 	base, err := os.ReadFile((&config.Config{Root: repoRoot(t)}).Manifest("atenet-egress.yaml"))
 	if err != nil {

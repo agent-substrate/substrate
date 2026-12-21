@@ -24,6 +24,7 @@ import (
 
 	"github.com/spf13/pflag"
 
+	"go.ate.dev/substrate/internal/egresspolicy"
 	"go.ate.dev/substrate/internal/installdefaults"
 )
 
@@ -168,6 +169,20 @@ var Registry = []Setting{
 		Flag: "experimental-additional-egress-extproc-service", Kind: KindString,
 		Usage: "Run an additional ext_proc authorization filter served by NS/SVC:PORT " +
 			"(requires --atenet-dataplane=envoy)",
+	},
+	{
+		Key: "atenet.egress.dnsPolicy", Env: "ATE_DNS_EGRESS_POLICY", Flag: "dns-egress-policy",
+		Kind: KindString, Default: egresspolicy.DNSEgressPolicyEnforceInAtunnel,
+		Usage: "Where an actor's DNS queries are checked against its EgressPolicy: " +
+			egresspolicy.DNSEgressPolicyEnforceInAtunnel + " (the sandbox's DNS relay) or " +
+			egresspolicy.DNSEgressPolicyEnforceInPEP + " (the egress PEP; requires --doh-to-pep). " +
+			"Passed to ate-controller as --dns-egress-policy",
+	},
+	{
+		Key: "atenet.egress.dohToPEP", Env: "ATE_DOH_TO_PEP", Flag: "doh-to-pep",
+		Kind: KindBool, Default: "false",
+		Usage: "Send the actor DNS queries that leave a worker to the actor's egress PEP as DNS over HTTPS. " +
+			"Passed to ate-controller as --doh-to-pep",
 	},
 	{
 		Key: "atenet.egress.pepCacheTTL", Env: "ATE_EGRESS_PEP_CACHE_TTL",

@@ -78,6 +78,9 @@ type Config struct {
 	EgressTrustBundle string
 	// DNSEgressPolicy selects the DNS egress policy enforcement mode.
 	DNSEgressPolicy string
+	// DoHToPEP sends the actor DNS queries that leave the worker to the
+	// actor's egress PEP as DNS over HTTPS.
+	DoHToPEP bool
 }
 
 // RegisterFlags registers the atunnel flags on fs and returns the Config they
@@ -94,7 +97,8 @@ func RegisterFlags(fs FlagSet) *Config {
 	fs.StringVar(&c.BrokerIdentity, "atunnel-broker-identity", installdefaults.AteletSPIFFEID(installdefaults.SystemNamespace), "SPIFFE identity the node-local atelet must present on the credential broker connection. Override when atelet runs outside the default namespace.")
 	fs.StringVar(&c.EgressListenAddress, "atunnel-egress-listen-address", "0.0.0.0:15001", "Address for transparently intercepted actor egress TCP")
 	fs.StringVar(&c.EgressTrustBundle, "atunnel-egress-trust-bundle", "/run/servicedns.podcert.ate.dev/trust-bundle.pem", "Service DNS trust bundle for the remote egress gateway")
-	fs.StringVar(&c.DNSEgressPolicy, "dns-egress-policy", "", "DNS egress policy enforcement mode (must be "+egresspolicy.DNSEgressPolicyEnforceInAtunnel+")")
+	fs.StringVar(&c.DNSEgressPolicy, "dns-egress-policy", "", "DNS egress policy enforcement mode ("+egresspolicy.DNSEgressPolicyModes+")")
+	fs.BoolVar(&c.DoHToPEP, "doh-to-pep", false, "Send the actor DNS queries that leave the worker to the actor's egress PEP as DNS over HTTPS. Required by --dns-egress-policy="+egresspolicy.DNSEgressPolicyEnforceInPEP+".")
 	return c
 }
 
@@ -130,7 +134,7 @@ type Tunnel struct {
 // nothing listens for it here. The DNS relay and egress report their metrics
 // on meter.
 func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter, gates *preview.Gates) (*Tunnel, error) {
-	if err := egresspolicy.ValidateDNSEgressPolicy(cfg.DNSEgressPolicy); err != nil {
+	if err := egresspolicy.ValidateDNSEgress(cfg.DNSEgressPolicy, cfg.DoHToPEP); err != nil {
 		return nil, err
 	}
 	upstreamURL, err := url.Parse(upstream)

@@ -118,7 +118,7 @@ const (
 // Deployment managed by a WorkerPool. Only fields owned by this controller
 // are declared here. otel and pprof are propagated to the worker container
 // (see workerContainerEnv).
-func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, pprof WorkerPprofSettings, systemNamespace, ateletServiceAccount, routerServiceAccount, dnsEgressPolicy string, previewGates []string) *appsv1ac.DeploymentApplyConfiguration {
+func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, pprof WorkerPprofSettings, systemNamespace, ateletServiceAccount, routerServiceAccount, dnsEgressPolicy string, dohToPEP bool, previewGates []string) *appsv1ac.DeploymentApplyConfiguration {
 	labels := map[string]string{}
 	annotations := map[string]string{}
 	if wp.Spec.Template != nil {
@@ -162,6 +162,11 @@ func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, p
 		"--atunnel-egress-trust-bundle="+atunnelEgressTrustMountPath+"/trust-bundle.pem",
 		"--dns-egress-policy="+dnsEgressPolicy,
 	)
+	// Omitted when off, as --atunnel-broker-identity is above: a worker image
+	// that predates the flag exits on it.
+	if dohToPEP {
+		args = append(args, "--doh-to-pep")
+	}
 
 	// worker gets preview features when the controller has them. Sort the
 	// gates so the arg is stable and avoids needless rollouts.

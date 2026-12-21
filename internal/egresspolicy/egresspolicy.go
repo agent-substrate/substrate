@@ -576,14 +576,38 @@ func lowerASCII(s string) string {
 // enforces an Actor's EgressPolicy on DNS queries in the worker DNS relay.
 const DNSEgressPolicyEnforceInAtunnel = "enforce-in-atunnel"
 
+// DNSEgressPolicyEnforceInPEP is the --dns-egress-policy mode in which the
+// worker DNS relay applies no policy and the Actor's egress PEP decides
+// whether a name may be resolved. It requires --doh-to-pep, which is what
+// sends the queries to the PEP.
+const DNSEgressPolicyEnforceInPEP = "enforce-in-pep"
+
+// DNSEgressPolicyModes describes the accepted --dns-egress-policy values, for
+// flag help text.
+const DNSEgressPolicyModes = DNSEgressPolicyEnforceInAtunnel + " or " + DNSEgressPolicyEnforceInPEP
+
 // ValidateDNSEgressPolicy checks the --dns-egress-policy flag value.
 func ValidateDNSEgressPolicy(mode string) error {
 	switch mode {
 	case "":
 		return errors.New("--dns-egress-policy is required")
-	case DNSEgressPolicyEnforceInAtunnel:
+	case DNSEgressPolicyEnforceInAtunnel, DNSEgressPolicyEnforceInPEP:
 		return nil
 	default:
-		return fmt.Errorf("unsupported --dns-egress-policy %q (must be %q)", mode, DNSEgressPolicyEnforceInAtunnel)
+		return fmt.Errorf("unsupported --dns-egress-policy %q (must be %s)", mode, DNSEgressPolicyModes)
 	}
+}
+
+// ValidateDNSEgress checks the --dns-egress-policy and --doh-to-pep flag
+// values together. dohToPEP sends the DNS queries that leave the worker to
+// the Actor's egress PEP as DNS over HTTPS (RFC 8484). A PEP that never
+// receives the queries cannot enforce a policy on them.
+func ValidateDNSEgress(mode string, dohToPEP bool) error {
+	if err := ValidateDNSEgressPolicy(mode); err != nil {
+		return err
+	}
+	if mode == DNSEgressPolicyEnforceInPEP && !dohToPEP {
+		return fmt.Errorf("--dns-egress-policy=%s requires --doh-to-pep", DNSEgressPolicyEnforceInPEP)
+	}
+	return nil
 }

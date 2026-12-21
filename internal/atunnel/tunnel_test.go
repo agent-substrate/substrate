@@ -344,6 +344,10 @@ func TestStartErrors(t *testing.T) {
 			edit:    func(_ *testing.T, cfg *Config) { cfg.DNSEgressPolicy = "invalid" },
 			wantErr: true,
 		},
+		"enforce-in-pep without doh-to-pep": {
+			edit:    func(_ *testing.T, cfg *Config) { cfg.DNSEgressPolicy = egresspolicy.DNSEgressPolicyEnforceInPEP },
+			wantErr: true,
+		},
 		"no resolvers": {
 			edit: func(t *testing.T, _ *Config) {
 				empty := filepath.Join(t.TempDir(), "resolv.conf")
