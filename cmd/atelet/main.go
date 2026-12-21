@@ -119,6 +119,7 @@ var (
 
 	localhostRegistryReplacement = pflag.String("localhost-registry-replacement", "", "The replacement registry endpoint for localhost and/or loopback IP addresses, useful for local development. for example kind-registry:5000")
 	imageCacheDir                = pflag.String("image-cache-dir", ateletpath.ImageCacheDir, "Directory for the node-local OCI image layer cache. Must be on the volume shared with the worker pods (the cached layers are their overlay lowerdirs), and on a disk sized for both capacity and IOPS: unpack throughput is gated by the volume's IOPS.")
+	imagePullTimeout             = pflag.Duration("image-pull-timeout", 10*time.Minute, "Bound on one OCI image pull and unpack in the node-local image cache. Pulls run detached from the requests waiting on them, so this is the only bound on how long one can run.")
 
 	showVersion  = pflag.Bool("version", false, "Print version and exit.")
 	logLevelFlag = pflag.String("log-level", "info", "Minimum log level: debug, info, warn, or error.")
@@ -176,6 +177,9 @@ func main() {
 	}
 	if err := validateSnapshotWorkerFlags(); err != nil {
 		serverboot.Fatal(ctx, "Invalid snapshot worker flags", err)
+	}
+	if err := validateImagePullTimeout(); err != nil {
+		serverboot.Fatal(ctx, "Invalid --image-pull-timeout", err)
 	}
 
 	// Kept separate from ctx so in-flight work (e.g. a Checkpoint/Restore
@@ -297,6 +301,7 @@ func main() {
 		imagecache.WithLocalhostRegistryReplacement(*localhostRegistryReplacement),
 		imagecache.WithActorsDir(nodepath.ActorsDir),
 		imagecache.WithMinAge(*imageCacheMinAge),
+		imagecache.WithPullTimeout(*imagePullTimeout),
 		imagecache.WithMeter(otel.Meter("atelet")),
 	)
 	if err != nil {
@@ -691,6 +696,15 @@ func validateSnapshotWorkerFlags() error {
 	}
 	if *snapshotReportWorkers < 1 {
 		return fmt.Errorf("--snapshot-report-workers %d must be >= 1", *snapshotReportWorkers)
+	}
+	return nil
+}
+
+// validateImagePullTimeout checks --image-pull-timeout: it must be positive
+// because image pulls run detached from caller contexts.
+func validateImagePullTimeout() error {
+	if *imagePullTimeout <= 0 {
+		return fmt.Errorf("--image-pull-timeout %v must be > 0", *imagePullTimeout)
 	}
 	return nil
 }

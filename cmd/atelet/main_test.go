@@ -80,6 +80,38 @@ func TestPortFlagDefault(t *testing.T) {
 	}
 }
 
+func TestValidateImagePullTimeout(t *testing.T) {
+	orig := *imagePullTimeout
+	t.Cleanup(func() { *imagePullTimeout = orig })
+
+	f := pflag.Lookup("image-pull-timeout")
+	if f == nil {
+		t.Fatal("no --image-pull-timeout flag registered")
+	}
+	if want := (10 * time.Minute).String(); f.DefValue != want {
+		t.Errorf("--image-pull-timeout default = %q, want %q", f.DefValue, want)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		wantErr bool
+	}{
+		{"default 10m", 10 * time.Minute, false},
+		{"extended 25m", 25 * time.Minute, false},
+		{"minimal positive", time.Millisecond, false},
+		{"zero", 0, true},
+		{"negative", -time.Minute, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			*imagePullTimeout = tc.timeout
+			if err := validateImagePullTimeout(); (err != nil) != tc.wantErr {
+				t.Errorf("--image-pull-timeout=%v: err = %v, wantErr %v", tc.timeout, err, tc.wantErr)
+			}
+		})
+	}
+}
+
 // The snapshot delay flags must be positive, the upload timeout must not be
 // negative (0 turns it off), and the upload delay must not exceed the detach
 // delay, which the defaults satisfy too.

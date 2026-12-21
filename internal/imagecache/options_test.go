@@ -16,6 +16,7 @@ package imagecache
 
 import (
 	"testing"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -27,6 +28,7 @@ func TestOptionsApply(t *testing.T) {
 		WithKeychain(kc),
 		WithLocalhostRegistryReplacement("kind-registry:5000"),
 		WithPlatform(v1.Platform{OS: "linux", Architecture: "amd64"}),
+		WithPullTimeout(25*time.Minute),
 	)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -39,5 +41,8 @@ func TestOptionsApply(t *testing.T) {
 	}
 	if s.platform == nil || s.platform.Architecture != "amd64" || s.platform.OS != "linux" {
 		t.Errorf("WithPlatform not applied: %+v", s.platform)
+	}
+	if s.pullTimeout != 25*time.Minute {
+		t.Errorf("WithPullTimeout not applied: %v", s.pullTimeout)
 	}
 }
