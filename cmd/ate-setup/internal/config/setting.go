@@ -217,7 +217,7 @@ var Registry = []Setting{
 			"certificates. The podidentity signer issues spiffe://cluster.local/ns/<namespace>/sa/<service-account>",
 	},
 	{
-		Key: "ateapi.authz.ingressRouterExtraSPIFFEIDs", Env: "ATE_INGRESS_ROUTER_EXTRA_SPIFFE_IDS",
+		Key: "ateapi.authz.ingressRouterExtraSPIFFEIDs", Env: ingressRouterExtraSPIFFEIDsEnv,
 		Flag: "ingress-router-extra-spiffe-ids", Kind: KindString,
 		Usage: "Comma-separated SPIFFE IDs that hold ate-api-server's ingress_router role next to atenet-router. " +
 			"The role resumes actors and lists them across all atespaces",
