@@ -141,6 +141,12 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 
 	attribution := p.actorAttribution()
 	s.actorLogger.EmitLifecycleLog(ctx, "Actor restoring", attribution)
+	// Restored before the network serves, so kept state is in place from the
+	// actor's first connection.
+	if err := s.tunnel.Restore(attribution, restoreDir); err != nil {
+		return nil, err
+	}
+	p.restoreDir = restoreDir
 
 	if err := s.endPreviousActivation(ctx, attribution.UID, req.GetActorDirs()); err != nil {
 		return nil, err

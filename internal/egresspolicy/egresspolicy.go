@@ -16,7 +16,8 @@
 // destination. ateapi validates patterns with the same parser the gateway
 // matches with, so the two cannot drift.
 //
-// Requests are decided here; the dataplane receives the full compiled policy via Rules().
+// Requests and tunnels a tcp rule relays are decided here; the dataplane
+// receives the compiled policy without its tcp rules via Rules().
 //
 // The package is pure: no I/O, no logging.
 package egresspolicy
@@ -80,6 +81,7 @@ const (
 	protocolHTTP protocol = iota + 1
 	protocolHTTPS
 	protocolTLSPassthrough
+	protocolTCP
 )
 
 type compiledRule struct {
@@ -128,12 +130,20 @@ func Compile(policy *ateapi.EgressPolicy) (*Policy, []error) {
 			cr.protocol = protocolTLSPassthrough
 			member = "tls_passthrough"
 			raw, ports = rule.GetTlsPassthrough().GetHostnames(), rule.GetTlsPassthrough().GetPorts()
+		case rule.GetTcp() != nil:
+			cr.protocol = protocolTCP
+			member = "tcp"
+			raw, ports = rule.GetTcp().GetHostnames(), rule.GetTcp().GetPorts()
 		default:
 			compiled.rules = append(compiled.rules, cr)
 			continue
 		}
+		var parseOpts []HostnamePatternOption
+		if cr.protocol == protocolTCP {
+			parseOpts = []HostnamePatternOption{WithoutWildcards()}
+		}
 		for _, entry := range raw {
-			pattern, err := ParseHostnamePattern(entry)
+			pattern, err := ParseHostnamePattern(entry, parseOpts...)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("rules[%d].%s.hostnames: %w", i, member, err))
 				continue
@@ -247,9 +257,10 @@ func buildDataplaneRules(compiled []compiledRule) []Rule {
 	return rules
 }
 
-// Rules returns all compiled rules across protocols and ports, sorted
+// Rules returns the compiled rules across protocols and ports, sorted
 // according to the API tie-breaking rules. The returned slice is always
-// non-nil and independent of the Policy.
+// non-nil and independent of the Policy. tcp rules are left out: only
+// EvaluateConnect decides them.
 func (p *Policy) Rules() []Rule {
 	if p == nil || len(p.dataplaneRules) == 0 {
 		return []Rule{}
@@ -262,10 +273,44 @@ func (p *Policy) Rules() []Rule {
 	return out
 }
 
+// EvaluateConnect decides a tunnel when it opens, on the name and port in the
+// CONNECT, before any bytes. Every rule is ranked on them, and the tunnel is
+// allowed only when a tcp rule is the single best match; the gateway then
+// relays it to the name. Otherwise it is decided on what it sends, its SNI or
+// its requests. A destination named by an IP never matches a tcp rule.
+func (p *Policy) EvaluateConnect(dest Destination) Decision {
+	none := Decision{RuleIndex: -1}
+	if dest.Hostname == "" || dest.Port == 0 {
+		return none
+	}
+	best, bestRank, tied := -1, matchRank{}, false
+	for i, rule := range p.rules {
+		if !rule.matchesPort(dest.Port) {
+			continue
+		}
+		name, ok := rule.matchName(dest)
+		if !ok {
+			continue
+		}
+		rank := matchRank{name: name, port: rule.portRank()}
+		switch {
+		case best == -1 || rank.beats(bestRank):
+			best, bestRank, tied = i, rank, false
+		case !bestRank.beats(rank):
+			tied = true
+		}
+	}
+	// Admission rejects ties; should one slip through, the tunnel is sniffed.
+	if best == -1 || tied || p.rules[best].protocol != protocolTCP {
+		return none
+	}
+	return Decision{Allowed: true, RuleIndex: best}
+}
+
 // EvaluateRequest decides one request the gateway can read, on the name or
 // address in its authority and the port the actor dialed. decrypted selects
 // the https rules, for a request the gateway terminated TLS for; otherwise
-// the http rules apply. A tls_passthrough rule never decides a request.
+// the http rules apply. A tls_passthrough or tcp rule never decides a request.
 func (p *Policy) EvaluateRequest(dest Destination, decrypted bool) Decision {
 	want := protocolHTTP
 	if decrypted {
@@ -343,21 +388,44 @@ type HostnamePattern struct {
 	dotSuffix string
 }
 
+// HostnamePatternOption configures ParseHostnamePattern.
+type HostnamePatternOption func(*hostnamePatternOptions)
+
+type hostnamePatternOptions struct {
+	withoutWildcards bool
+}
+
+// WithoutWildcards makes ParseHostnamePattern reject "*" and "*.example.com".
+func WithoutWildcards() HostnamePatternOption {
+	return func(o *hostnamePatternOptions) {
+		o.withoutWildcards = true
+	}
+}
+
 // ParseHostnamePattern parses a host or SNI pattern. A pattern is a lowercase
 // DNS-1123 subdomain, optionally prefixed with "*." to match exactly one
 // non-empty leftmost label, or "*" alone to match every name. IP literals,
 // ports, URLs, trailing dots, and any other placement of "*" are rejected.
-func ParseHostnamePattern(raw string) (HostnamePattern, error) {
+func ParseHostnamePattern(raw string, opts ...HostnamePatternOption) (HostnamePattern, error) {
+	var cfg hostnamePatternOptions
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	var pattern HostnamePattern
 	if raw == "*" {
-		return HostnamePattern{any: true}, nil
+		pattern = HostnamePattern{any: true}
+	} else {
+		name, wildcard := strings.CutPrefix(raw, "*.")
+		if !isHostname(name) {
+			return HostnamePattern{}, fmt.Errorf("%q is not a valid hostname pattern", raw)
+		}
+		pattern = HostnamePattern{name: name, wildcard: wildcard}
+		if wildcard {
+			pattern.dotSuffix = "." + name
+		}
 	}
-	name, wildcard := strings.CutPrefix(raw, "*.")
-	if !isHostname(name) {
-		return HostnamePattern{}, fmt.Errorf("%q is not a valid hostname pattern", raw)
-	}
-	pattern := HostnamePattern{name: name, wildcard: wildcard}
-	if wildcard {
-		pattern.dotSuffix = "." + name
+	if cfg.withoutWildcards && pattern.rank() != rankExact {
+		return HostnamePattern{}, fmt.Errorf("%q is a wildcard; exact hostnames only", raw)
 	}
 	return pattern, nil
 }

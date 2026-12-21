@@ -125,7 +125,7 @@ func (s *AteWorkerService) hostActor(ctx context.Context, attribution resources.
 		EgressPort: s.tunnel.EgressPort,
 		DNSPolicy:  s.tunnel.ActorEgressPolicy(attribution),
 		Families:   s.families,
-	}, s.tunnel.Egress, s.tunnel.DNSRelay)
+	}, s.tunnel.BindSandbox(attribution))
 	if err != nil {
 		evict()
 		return nil, fmt.Errorf("while setting up the sandbox network: %w", err)

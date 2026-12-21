@@ -126,6 +126,19 @@ envoy.yaml: |
             forward_client_cert_details: SANITIZE_SET
             set_current_client_cert_details:
               chain: true
+            # Tells a denied address (resolved_address_filter below) apart
+            # from a name that failed to resolve. Both are 503 otherwise.
+            local_reply_config: &address_denied_reply
+              mappers:
+              - filter:
+                  extension_filter:
+                    name: envoy.access_loggers.extension_filters.cel
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.filters.cel.v3.ExpressionFilter
+                      expression: "response.code_details.contains('address_denied')"
+                status_code: 403
+                body:
+                  inline_string: "egress gateway does not connect to loopback, link-local or metadata addresses\n"
             # Emit the access log as soon as the CONNECT tunnel is established
             # (atunnel keeps the tunnel open, so the default log-on-close would
             # not fire during the demo).
@@ -137,13 +150,34 @@ envoy.yaml: |
                 "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
                 log_format:
                   text_format_source:
-                    inline_string: "[egress] authority=%REQ(:AUTHORITY)% peer_san=%DOWNSTREAM_PEER_URI_SAN% peer_serial=%DOWNSTREAM_PEER_SERIAL% protocol=%PROTOCOL% code=%RESPONSE_CODE% flags=%RESPONSE_FLAGS% up_bytes=%BYTES_RECEIVED% down_bytes=%BYTES_SENT%\n"
+                    inline_string: "[egress] authority=%REQ(:AUTHORITY)% peer_san=%DOWNSTREAM_PEER_URI_SAN% peer_serial=%DOWNSTREAM_PEER_SERIAL% protocol=%PROTOCOL% code=%RESPONSE_CODE% flags=%RESPONSE_FLAGS% up_bytes=%BYTES_RECEIVED% down_bytes=%BYTES_SENT% cluster=%UPSTREAM_CLUSTER% upstream=%UPSTREAM_HOST%\n"
             route_config:
               name: connect_route
               virtual_hosts:
               - name: connect
                 domains: ["*"]
                 routes:
+                # A winning tcp rule relays the tunnel unread to the answered
+                # name on the dialed port without waiting for client bytes.
+                - match:
+                    connect_matcher: {}
+                    dynamic_metadata:
+                    - filter: dev.ate.egress
+                      path: [{ key: dial }]
+                      value: { string_match: { exact: name } }
+                    - filter: dev.ate.egress
+                      path: [{ key: host }]
+                      value: { present_match: true }
+                  route:
+                    cluster: egress_forward_proxy_tcp
+                    timeout: 0s
+                    # Matches tcp_proxy's default so idle DB pools and SSH
+                    # sessions are not cut at the HCM's 5-minute default.
+                    idle_timeout: 3600s
+                    upgrade_configs:
+                    - upgrade_type: CONNECT
+                      connect_config: {}
+                # Every other tunnel is decided on what it sends.
                 - match: { connect_matcher: {} }
                   route:
                     # the tunnel is handed to the MITM
@@ -183,8 +217,8 @@ envoy.yaml: |
                     # Without this an absent SAN renders as "-", which is a
                     # non-empty string and fails open at whatever reads it.
                     omit_empty_values: true
-                # The IP:port the actor dialed, for the request legs to match a
-                # rule's ports against: a port in a request's Host is not it.
+                # The CONNECT authority, for the request legs to match a rule's
+                # ports against its port: a port in a request's Host is not it.
                 - object_key: dev.ate.connect.authority
                   factory_key: envoy.hashable_string
                   # This will further partition connection pool per destination port, preventing
@@ -197,8 +231,9 @@ envoy.yaml: |
                     omit_empty_values: true
             # The CONNECT leg. The sidecar authenticates the actor from its
             # certificate (see cmd/atenet/internal/router/egress) and returns
-            # the full egress policy in dev.ate.policy.egress and the dialed port
-            # in dev.ate.egress. Fails closed if the router is down.
+            # the full egress policy in dev.ate.policy.egress, the dialed port
+            # in dev.ate.egress, and (when a tcp rule wins) dial=name and host.
+            # Fails closed if the router is down.
             - name: envoy.filters.http.ext_proc
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
@@ -228,8 +263,8 @@ envoy.yaml: |
                   response_body_mode: NONE
                   request_trailer_mode: SKIP
                   response_trailer_mode: SKIP
-                # This leg authenticates and never rewrites; the sidecar may
-                # not touch routing or Envoy's own headers here.
+                # The sidecar picks the tcp route via metadata and never
+                # rewrites headers or Envoy's system headers here.
                 mutation_rules:
                   disallow_system: true
                   disallow_is_error: true
@@ -253,9 +288,9 @@ envoy.yaml: |
                 "@type": type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config
                 on_request_headers:
                 # The port the actor dialed, under the key Envoy's dynamic
-                # forward proxy reads, so the passthrough chain dials the
-                # resolved SNI on that port. The address the actor dialed is
-                # never carried.
+                # forward proxy reads, so the tcp route and passthrough chain
+                # dial on that port. The address the actor dialed is never
+                # carried.
                 - object_key: envoy.upstream.dynamic_port
                   skip_if_empty: true
                   shared_with_upstream: ONCE
@@ -285,6 +320,80 @@ envoy.yaml: |
                     text_format_source:
                       inline_string: "%FILTER_STATE(dev.ate.policy.egress.hash.not_shared:PLAIN)%"
                     omit_empty_values: true
+                # Name a winning tcp rule allows. Kept off mitm_listener so
+                # the passthrough chain still dials the SNI.
+                - object_key: envoy.upstream.dynamic_host
+                  skip_if_empty: true
+                  format_string:
+                    text_format_source:
+                      inline_string: "%DYNAMIC_METADATA(dev.ate.egress:host)%"
+                    omit_empty_values: true
+            # Resolves the answered name for the tcp route; a no-op on
+            # mitm_internal, which is not a forward proxy cluster.
+            - name: envoy.filters.http.dynamic_forward_proxy
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig
+                allow_dynamic_host_from_filter_state: true
+                # Every forward proxy filter and cluster below uses this
+                # cache through the alias, and Envoy rejects two different
+                # configs under one cache name.
+                dns_cache_config: &egress_dns_cache
+                  name: egress_dns_cache
+                  # V4_ONLY resolves nothing on an IPv6-only cluster. ALL
+                  # returns both families and enables Happy Eyeballs, so
+                  # neither family is stranded.
+                  dns_lookup_family: ALL
+                  # Without dns_failure_refresh_rate, Envoy caches lookups
+                  # that end in a resolver error (such as a timeout or
+                  # SERVFAIL) for dns_refresh_rate (60s), turning a single
+                  # DNS timeout into a minute of 503 responses. NXDOMAIN and
+                  # NODATA complete with empty records in c-ares and still
+                  # use dns_refresh_rate (60s).
+                  #
+                  # Envoy floors both failure backoff and successful-lookup
+                  # TTLs at dns_min_refresh_rate (default 5s). Setting it to
+                  # 1s keeps the 1s-to-5s failure backoff from clamping to 5s.
+                  # Successful lookups with a TTL of 5s or higher (including
+                  # CoreDNS's 5s kubernetes plugin default and kubeadm's 30s
+                  # service TTL) keep their own TTL. Only active names with
+                  # TTLs under 5s refresh more often, bounded by Envoy's
+                  # default max_hosts (1024) and host_ttl (5m).
+                  dns_min_refresh_rate: 1s
+                  dns_failure_refresh_rate:
+                    base_interval: 1s
+                    max_interval: 5s
+                  # The gateway never dials these, even for a "*" rule or a
+                  # name that resolves to them: loopback (this pod's admin
+                  # and ext_proc ports), link-local, unspecified, and the
+                  # cloud metadata servers. The filter also applies to IP
+                  # literals. A name that resolves only to these fails with
+                  # 503 (dns_resolution_failure{address_denied}).
+                  resolved_address_filter:
+                    ranges:
+                    - { address_prefix: 0.0.0.0, prefix_len: 8 }
+                    - { address_prefix: 127.0.0.0, prefix_len: 8 }
+                    - { address_prefix: 169.254.0.0, prefix_len: 16 }
+                    - { address_prefix: "::", prefix_len: 128 }
+                    - { address_prefix: "::1", prefix_len: 128 }
+                    - { address_prefix: "fe80::", prefix_len: 10 }
+                    # IPv4-mapped forms of the ranges above.
+                    - { address_prefix: "::ffff:0.0.0.0", prefix_len: 104 }
+                    - { address_prefix: "::ffff:127.0.0.0", prefix_len: 104 }
+                    - { address_prefix: "::ffff:169.254.0.0", prefix_len: 112 }
+                    # NAT64 well-known prefix (RFC 6052) forms of the ranges above.
+                    # 64:ff9b::169.254.0.0/112 (64:ff9b::a9fe:0/112) covers GKE's DNS64 metadata address.
+                    - { address_prefix: "64:ff9b::0.0.0.0", prefix_len: 104 }
+                    - { address_prefix: "64:ff9b::127.0.0.0", prefix_len: 104 }
+                    - { address_prefix: "64:ff9b::169.254.0.0", prefix_len: 112 }
+                    # IPv6 metadata servers.
+                    # GCE: https://cloud.google.com/compute/docs/metadata/querying-metadata
+                    - { address_prefix: "fd20:ce::254", prefix_len: 128 }
+                    # GKE gke-metadata-server listener.
+                    - { address_prefix: "fd20:ce::252", prefix_len: 128 }
+                    # AWS: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html
+                    - { address_prefix: "fd00:ec2::254", prefix_len: 128 }
+                    # EKS Pod Identity: https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html
+                    - { address_prefix: "fd00:ec2::23", prefix_len: 128 }
             - name: envoy.filters.http.router
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
@@ -294,11 +403,10 @@ envoy.yaml: |
     # through the mitm_internal cluster's envoy_internal_address, so it
     # cannot be dialled from outside this pod.
     #
-    # It exists because the CONNECT authority is an IP:port (atunnel takes it
-    # from SO_ORIGINAL_DST and rejects hostnames), so the destination
-    # hostname is visible only inside the tunnel. This leg terminates the
-    # tunnelled TLS with a leaf sdsmint mints for the SNI, reads the real
-    # Host, and re-originates.
+    # It handles every tunnel that no tcp rule relayed, deciding on the
+    # hostname inside the tunnel (SNI or Host) rather than the CONNECT
+    # authority. This leg terminates the tunnelled TLS with a leaf sdsmint
+    # mints for the SNI, reads the real Host, and re-originates.
     #
     # The egress-policy module (cmd/dataplane/envoy/dynamic-modules/egress-policy)
     # writes the chain name to dev.ate.egress.filter_chain: TLS matching an
@@ -418,19 +526,7 @@ envoy.yaml: |
             - upgrade_type: websocket
             # Disable stream_idle_timeout as there is already an overall timeout in the outer tunnel in the HCM.
             stream_idle_timeout: 0s
-            # Tells a denied address (resolved_address_filter below) apart
-            # from a name that failed to resolve. Both are 503 otherwise.
-            local_reply_config: &address_denied_reply
-              mappers:
-              - filter:
-                  extension_filter:
-                    name: envoy.access_loggers.extension_filters.cel
-                    typed_config:
-                      "@type": type.googleapis.com/envoy.extensions.access_loggers.filters.cel.v3.ExpressionFilter
-                      expression: "response.code_details.contains('address_denied')"
-                status_code: 403
-                body:
-                  inline_string: "egress gateway does not connect to loopback, link-local or metadata addresses\n"
+            local_reply_config: *address_denied_reply
             # This is the leg that knows where the traffic actually went.
             # REQUESTED_SERVER_NAME is the SNI the leaf was minted for and it
             # should equal the authority, which is what the routes resolve
@@ -690,66 +786,7 @@ envoy.yaml: |
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig
                 allow_dynamic_host_from_filter_state: true
-                # Every forward proxy filter and cluster below uses this
-                # cache through the alias, and Envoy rejects two different
-                # configs under one cache name.
-                dns_cache_config: &egress_dns_cache
-                  name: egress_dns_cache
-                  # V4_ONLY resolves nothing on an IPv6-only cluster. ALL
-                  # returns both families and enables Happy Eyeballs, so
-                  # neither family is stranded.
-                  dns_lookup_family: ALL
-                  # Without dns_failure_refresh_rate, Envoy caches lookups
-                  # that end in a resolver error (such as a timeout or
-                  # SERVFAIL) for dns_refresh_rate (60s), turning a single
-                  # DNS timeout into a minute of 503 responses. NXDOMAIN and
-                  # NODATA complete with empty records in c-ares and still
-                  # use dns_refresh_rate (60s).
-                  #
-                  # Envoy floors both failure backoff and successful-lookup
-                  # TTLs at dns_min_refresh_rate (default 5s). Setting it to
-                  # 1s keeps the 1s-to-5s failure backoff from clamping to 5s.
-                  # Successful lookups with a TTL of 5s or higher (including
-                  # CoreDNS's 5s kubernetes plugin default and kubeadm's 30s
-                  # service TTL) keep their own TTL. Only active names with
-                  # TTLs under 5s refresh more often, bounded by Envoy's
-                  # default max_hosts (1024) and host_ttl (5m).
-                  dns_min_refresh_rate: 1s
-                  dns_failure_refresh_rate:
-                    base_interval: 1s
-                    max_interval: 5s
-                  # The gateway never dials these, even for a "*" rule or a
-                  # name that resolves to them: loopback (this pod's admin
-                  # and ext_proc ports), link-local, unspecified, and the
-                  # cloud metadata servers. The filter also applies to IP
-                  # literals. A name that resolves only to these fails with
-                  # 503 (dns_resolution_failure{address_denied}).
-                  resolved_address_filter:
-                    ranges:
-                    - { address_prefix: 0.0.0.0, prefix_len: 8 }
-                    - { address_prefix: 127.0.0.0, prefix_len: 8 }
-                    - { address_prefix: 169.254.0.0, prefix_len: 16 }
-                    - { address_prefix: "::", prefix_len: 128 }
-                    - { address_prefix: "::1", prefix_len: 128 }
-                    - { address_prefix: "fe80::", prefix_len: 10 }
-                    # IPv4-mapped forms of the ranges above.
-                    - { address_prefix: "::ffff:0.0.0.0", prefix_len: 104 }
-                    - { address_prefix: "::ffff:127.0.0.0", prefix_len: 104 }
-                    - { address_prefix: "::ffff:169.254.0.0", prefix_len: 112 }
-                    # NAT64 well-known prefix (RFC 6052) forms of the ranges above.
-                    # 64:ff9b::169.254.0.0/112 (64:ff9b::a9fe:0/112) covers GKE's DNS64 metadata address.
-                    - { address_prefix: "64:ff9b::0.0.0.0", prefix_len: 104 }
-                    - { address_prefix: "64:ff9b::127.0.0.0", prefix_len: 104 }
-                    - { address_prefix: "64:ff9b::169.254.0.0", prefix_len: 112 }
-                    # IPv6 metadata servers.
-                    # GCE: https://cloud.google.com/compute/docs/metadata/querying-metadata
-                    - { address_prefix: "fd20:ce::254", prefix_len: 128 }
-                    # GKE gke-metadata-server listener.
-                    - { address_prefix: "fd20:ce::252", prefix_len: 128 }
-                    # AWS: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html
-                    - { address_prefix: "fd00:ec2::254", prefix_len: 128 }
-                    # EKS Pod Identity: https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html
-                    - { address_prefix: "fd00:ec2::23", prefix_len: 128 }
+                dns_cache_config: *egress_dns_cache
             - name: envoy.filters.http.router
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
@@ -1446,9 +1483,35 @@ envoy.yaml: |
 
     # The passthrough chain's upstream: the MITM leg's forward proxy on the
     # same DNS cache, with no transport socket (the bytes are the actor's own
-    # TLS) and no HTTP options. Only egress_passthrough may dial it; nothing
-    # else authorizes a raw dial by name.
+    # TLS) and no HTTP options. Only egress_passthrough may dial it; the only
+    # other raw by-name dial is egress_forward_proxy_tcp below.
     - name: egress_forward_proxy_passthrough
+      lb_policy: CLUSTER_PROVIDED
+      connect_timeout: 5s
+      # TCP_NOTSENT_LOWAT, as on egress_forward_proxy.
+      upstream_bind_config:
+        socket_options:
+        - description: TCP_NOTSENT_LOWAT
+          level: 6   # IPPROTO_TCP
+          name: 25   # TCP_NOTSENT_LOWAT
+          int_value: 16384
+          state: STATE_PREBIND
+      # Sized like egress_forward_proxy, for the same reason.
+      circuit_breakers:
+        thresholds:
+        - priority: DEFAULT
+          max_connections: 65536
+          max_pending_requests: 65536
+          max_requests: 65536
+      cluster_type:
+        name: envoy.clusters.dynamic_forward_proxy
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig
+          dns_cache_config: *egress_dns_cache
+
+    # Raw TCP relay for a winning tcp rule on the shared DNS cache and
+    # address filter. Only the CONNECT chain's tcp route may dial it.
+    - name: egress_forward_proxy_tcp
       lb_policy: CLUSTER_PROVIDED
       connect_timeout: 5s
       # TCP_NOTSENT_LOWAT, as on egress_forward_proxy.

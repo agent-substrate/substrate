@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
@@ -38,6 +39,7 @@ import (
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/linuxsys"
 	"go.ate.dev/substrate/internal/nodepath"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
@@ -50,6 +52,7 @@ var resolvConfPath = "/etc/resolv.conf"
 // FlagSet is the registration surface that flag.FlagSet and pflag.FlagSet share.
 type FlagSet interface {
 	StringVar(p *string, name, value, usage string)
+	BoolVar(p *bool, name string, value bool, usage string)
 }
 
 // Config is the atunnel setup a worker takes from its flags.
@@ -114,12 +117,19 @@ type Tunnel struct {
 	cfg Config
 	// atelet fetches egress policies. Every actor shares its one connection.
 	atelet ateletpb.WorkerSupportClient
+	// dnsCorrelation is whether the EgressTCPHostnameRules preview gate is on.
+	dnsCorrelation bool
+
+	// correlations holds each hosted actor's fake address map, keyed by actor UID.
+	correlationsMu sync.Mutex
+	correlations   map[string]*actorCorrelation
 }
 
 // Start builds the DNS relay and starts serving actor ingress, which proxies
 // to upstream inside each sandbox. Egress binds only in sandbox namespaces, so
-// nothing listens for it here. The DNS relay reports its metrics on meter.
-func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter) (*Tunnel, error) {
+// nothing listens for it here. The DNS relay and egress report their metrics
+// on meter.
+func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter, gates *preview.Gates) (*Tunnel, error) {
 	if err := egresspolicy.ValidateDNSEgressPolicy(cfg.DNSEgressPolicy); err != nil {
 		return nil, err
 	}
@@ -155,7 +165,7 @@ func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter)
 	}
 
 	// Egress
-	egressProxy, err := egress.New(linuxsys.TCPOriginalDestination, egress.WithConfigureAcceptedSock(func(conn net.Conn) error {
+	egressProxy, err := egress.New(linuxsys.TCPOriginalDestination, egress.WithMeter(meter), egress.WithConfigureAcceptedSock(func(conn net.Conn) error {
 		return linuxsys.SetTCPNotSentLowat(conn, tcpNotSentLowat)
 	}))
 	if err != nil {
@@ -175,12 +185,13 @@ func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter)
 	context.AfterFunc(ctx, func() { _ = ateletConn.Close() })
 
 	return &Tunnel{
-			Ingress:    ingressServer,
-			Egress:     egressProxy,
-			EgressPort: egressPort,
-			DNSRelay:   dnsRelay,
-			cfg:        cfg,
-			atelet:     ateletpb.NewWorkerSupportClient(ateletConn)},
+			Ingress:        ingressServer,
+			Egress:         egressProxy,
+			EgressPort:     egressPort,
+			DNSRelay:       dnsRelay,
+			cfg:            cfg,
+			atelet:         ateletpb.NewWorkerSupportClient(ateletConn),
+			dnsCorrelation: gates != nil && gates.IsEnabled(preview.GateEgressTCPHostnameRules)},
 		nil
 }
 
@@ -305,6 +316,7 @@ func (t *Tunnel) ActivateIngress(actor resources.ActorAttribution, dial ingress.
 // before the actor network is torn down. It attempts both directions even if
 // one fails.
 func (t *Tunnel) Deactivate(ctx context.Context, actor resources.ActorAttribution) error {
+	t.discardUnboundRestore(actor.UID)
 	err := errors.Join(
 		t.Ingress.Deactivate(ctx, actor.Ref.Atespace, actor.Ref.Name, actor.UID),
 		t.Egress.Deactivate(ctx, actor.UID),

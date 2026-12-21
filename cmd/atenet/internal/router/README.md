@@ -27,10 +27,12 @@ Router has several responsibilities:
   gateway's ext_proc handler re-verifies the actor's client certificate against
   the actor-identity CA, reads the actor from its SPIFFE URI SAN, and checks
   with the ATE API that the actor exists and is running.
-* Authorizes egress against the actor's `EgressPolicy`: every request the
-  gateway can read is decided on its `Host` and the port the actor dialed,
-  the most specific rule winning; TLS it does not terminate is decided by SNI
-  at the ClientHello. An actor with no policy gets no tunnel. See
+* Authorizes egress against the actor's `EgressPolicy`: a correlated `name:port`
+  whose best match is a `tcp` rule is relayed unread at CONNECT (Envoy
+  dataplane only; agentgateway does not apply `tcp` rules yet); every other
+  request the gateway can read is decided on its `Host` and the port the actor
+  dialed, the most specific rule winning; TLS it does not terminate is decided
+  by SNI at the ClientHello. An actor with no policy gets no tunnel. See
   [egress legs](#egress-legs).
 * Serves arbitrary-port ingress: a client reaches a port on the actor other
   than its default (80) by sending an HTTP CONNECT to
@@ -73,8 +75,8 @@ name (`xds.filter_chain_name`) tells the handler which leg it is on:
 
 | Leg (filter chain) | Where | Sees | Decides |
 | --- | --- | --- | --- |
-| `egress` | outer CONNECT | actor certificate, the `IP:port` the actor dialed | per TCP connection: identity, and that the actor has a policy with rules |
-| `egress_cleartext` | HTTP the actor sent in the clear | `Host`, method, headers, the dialed `IP:port` | **every request**, the `http` rules |
+| `egress` | outer CONNECT | actor certificate, the `IP:port` the actor dialed or the `name:port` atunnel correlated it to | per TCP connection: identity, that the actor has a policy with rules, and `tcp` rules (a `name:port` a `tcp` rule wins is relayed unread from this chain without entering `mitm_listener`) |
+| `egress_cleartext` | HTTP the actor sent in the clear | `Host`, method, headers, the dialed port | **every request**, the `http` rules |
 | `egress_tls_mitm` | TLS the gateway terminated | same as cleartext, plus the connection's SNI | cached effect-free `https` rules locally in `envoy_substrate_egress_pep`, or via `ext_proc` on cache miss, upgrades, `has_effects`, or SNI/`:authority` mismatch |
 
 A request leg decides the request on its `Host`, a DNS name or an IP literal,
@@ -95,18 +97,29 @@ the request legs match `ports` against it; a dataplane that does not share it
 gets no port enforcement.
 
 The CONNECT leg decides per connection: it refuses an actor without a policy
-with rules. For the rest it hashes the full compiled policy across all protocols
-and ports, stores it in the thread-local store under that hash and by actor
-identity, and hands the inner listener the port the actor dialed as
-`envoy.upstream.dynamic_port` and the hash as `dev.ate.policy.egress.hash`. At
-the ClientHello the egress-policy module reads the hash and the dialed port from
-`dev.ate.connect.authority`, fetches the policy from the thread-local store, and
-picks the chain: `egress_tls_mitm` under an `https` rule for that port,
-`egress_passthrough` under a `tls_passthrough` rule for that port, and `denied`,
-which matches no chain and closes the connection, when neither covers the SNI
-and dialed port. The passthrough chain resolves the SNI and relays the bytes to
-it on the dialed port; the address the actor dialed plays no part (see
+with rules. For the rest it hashes the compiled policy across protocols and
+ports, without its `tcp` rules, stores it in the thread-local store under that
+hash and by actor identity, and hands the inner listener the port the actor
+dialed as `envoy.upstream.dynamic_port` and the hash as
+`dev.ate.policy.egress.hash`. At the ClientHello the egress-policy module reads
+the hash and the dialed port from `dev.ate.connect.authority`, fetches the
+policy from the thread-local store, and picks the chain: `egress_tls_mitm`
+under an `https` rule for that port, `egress_passthrough` under a
+`tls_passthrough` rule for that port, and `denied`, which matches no chain and
+closes the connection, when neither covers the SNI and dialed port. The
+passthrough chain resolves the SNI and relays the bytes to it on the dialed
+port; the address the actor dialed plays no part (see
 `docs/guides/egress-traffic.md`).
+
+When the CONNECT authority carries a hostname (not an IP literal), the CONNECT
+leg also ranks every rule in the policy on that name and dialed port; only this
+leg decides `tcp` rules. If a `tcp` rule wins, the handler answers
+`dev.ate.egress:dial=name` and `dev.ate.egress:host=<name>` and clears the
+route cache; the outer CONNECT chain resolves that name through the shared
+`egress_dns_cache` (with its address filter) and relays the bytes unread via
+`egress_forward_proxy_tcp`, never entering `mitm_listener`. This relay path is
+implemented on the Envoy dataplane only (agentgateway does not apply `tcp`
+rules yet).
 
 Identity on the request legs is `dev.ate.actor.identity`, the actor's SPIFFE
 ID that the outer chain set from the verified peer certificate and shares with
@@ -153,13 +166,13 @@ keys only the router's generated Envoy config reads, which stay in `xds.go`.
 | `dev.ate.target.actor` | ingress | carries the actor routing target across CONNECT re-entry |
 | `dev.ate.connect.authority` | ingress, egress | carries the outer CONNECT authority across re-entry: target-port selection on ingress, the dialed port the request legs match `ports` against on egress |
 | `dev.ate.actor.identity` | egress | carries the authenticated actor identity to the policy ext_proc, the logs and additional ext_proc services |
-| `dev.ate.policy.egress` | egress | dynamic metadata: the full compiled policy across protocols and ports, which the egress-policy module interns by hash and caches by actor identity |
+| `dev.ate.policy.egress` | egress | dynamic metadata: the compiled policy across protocols and ports, without `tcp` rules, which the egress-policy module interns by hash and caches by actor identity |
 | `dev.ate.policy.egress.hash` | egress | filter state: the hash the inner listener looks that policy up by |
-| `dev.ate.egress:dialed_port` | egress | dynamic metadata: the CONNECT leg's answer, the port the passthrough chain dials the resolved SNI on |
+| `dev.ate.egress:dialed_port` | egress | dynamic metadata: the CONNECT leg's answer, the port the tcp route and passthrough chain dial on |
 | `dev.ate.egress:actor_uid` | egress | dynamic metadata: the CONNECT leg's answer, the actor UID the worker certificate carries |
 | `dev.ate.actor.uid` | egress | filter state: that UID, which the MITM leg mints the actor's client certificate for |
-| `dev.ate.egress:dial` | egress | dynamic metadata: a request leg's answer, `name`, which picks the route |
-| `dev.ate.egress:host` | egress | dynamic metadata: the name the request was decided on, which the forward proxy dials on the port the actor dialed |
+| `dev.ate.egress:dial` | egress | dynamic metadata: `name`, which picks the route on the request legs and on the CONNECT leg when a `tcp` rule wins |
+| `dev.ate.egress:host` | egress | dynamic metadata: the name decided on (request `Host` or CONNECT hostname for a winning `tcp` rule), dialed on the port the actor dialed |
 | `dev.ate.egress.filter_chain` | egress | filter state: the egress-policy module's verdict, which selects the inner filter chain |
 | `dev.ate.extproc.direction` | egress | selects the egress handler for dataplanes without Envoy filter chains |
 | `dev.ate.tunnel.{key,worker,actor,port}` | ingress | filter state: the routing decision carried into `actor_connect` (declared in `xds.go`) |

@@ -83,6 +83,11 @@ const (
 	// GateEgressClientCertificates controls HTTPS egress client authentication.
 	GateEgressClientCertificates Gate = "EgressClientCertificates"
 
+	// GateEgressTCPHostnameRules controls tcp egress rules matched by hostname.
+	// This is implemented by correlating DNS names with fake addresses in the
+	// worker so connections are tunneled to the egress gateway by name.
+	GateEgressTCPHostnameRules Gate = "EgressTCPHostnameRules"
+
 	// GateExternalVolumes controls whether external volumes are supported.
 	GateExternalVolumes Gate = "ExternalVolumes"
 
@@ -138,6 +143,14 @@ var realGates = map[Gate]GateInfo{
 		Docs: []DocLink{
 			{Title: "MintActorCertificate", Path: "api-guide.md#mintactorcertificate"},
 			{Title: "Actor JWTs", Path: "../guides/actor-jwts.md"},
+		},
+	},
+	GateEgressTCPHostnameRules: {
+		IntroducedIn: "v1.1",
+		ClientOptIn:  true,
+		Description:  "Enables `tcp` egress rules matched by hostname. This is implemented by correlating DNS names with fake addresses in the worker so connections are tunneled to the egress gateway by name.",
+		Docs: []DocLink{
+			{Title: "DNS Correlation", Path: "../guides/dns-correlation.md"},
 		},
 	},
 	GateExternalVolumes: {

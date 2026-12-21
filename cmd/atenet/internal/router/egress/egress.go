@@ -163,7 +163,8 @@ func (h *Handler) HandleRequestHeaders(ctx context.Context, md *extproc.RequestM
 // the identity.
 //
 // It returns the full compiled policy and the dialed port for the
-// passthrough chain. Actors without policy rules are refused here.
+// passthrough chain. When a tcp rule wins on the CONNECT name, it also
+// returns that name to relay to. Actors without policy rules are refused here.
 func (h *Handler) handleConnect(ctx context.Context, md *extproc.RequestMetadata, leg string) (extproc.Result, error) {
 	// Sanity check that we were called on the Egress listener filter chain with
 	// a CONNECT.
@@ -197,11 +198,12 @@ func (h *Handler) handleConnect(ctx context.Context, md *extproc.RequestMetadata
 
 	ref := resources.ActorRef{Atespace: actorRef.Atespace, Name: actorRef.Name}
 
-	// atunnel always sends the address the actor's kernel dialed, never a
-	// name. Refuse a name here, where there is still a response to do it with.
+	// The host may be an IP or a DNS name. Envoy dials it only when a tcp rule
+	// wins on the name; otherwise the legs inside the tunnel dial the SNI or
+	// the Host they decided on, on this port.
 	dest, err := egresspolicy.NormalizeAuthority(md.Host)
-	if err != nil || !dest.IP.IsValid() || dest.Port == 0 {
-		slog.WarnContext(ctx, "egress denied: CONNECT authority is not an IP:port", slog.Any("actor", ref), slog.String("leg", leg), slog.String("authority", md.Host), slog.Any("err", err))
+	if err != nil || dest.Port == 0 {
+		slog.WarnContext(ctx, "egress denied: invalid CONNECT authority", slog.Any("actor", ref), slog.String("leg", leg), slog.String("authority", md.Host), slog.Any("err", err))
 		return extproc.Result{}, extproc.NewReqError(envoy_type.StatusCode_Forbidden, deniedBody)
 	}
 
@@ -216,7 +218,23 @@ func (h *Handler) handleConnect(ctx context.Context, md *extproc.RequestMetadata
 	if err != nil {
 		return extproc.Result{}, err
 	}
-	slog.InfoContext(ctx, "egress tunnel opened: requests inside it are decided one by one",
+	// HandleRequestHeaders also accepts an empty chain name for non-Envoy
+	// ext_proc callers, which do not have Envoy's relay route.
+	if decision := policy.EvaluateConnect(dest); decision.Allowed && leg == extproc.EgressFilterChainName {
+		slog.InfoContext(ctx, "egress tunnel opened for a tcp rule",
+			slog.Any("actor", ref), slog.String("leg", leg), slog.String("destination", md.Host), slog.Int("rule", decision.RuleIndex))
+		answer := dynamicMetadata.GetFields()[extproc.EgressMetadataNamespace].GetStructValue().GetFields()
+		answer[extproc.EgressDialKey] = structpb.NewStringValue(extproc.EgressDialName)
+		answer[extproc.EgressDialHostKey] = structpb.NewStringValue(dest.Hostname)
+		res := allow()
+		// Envoy picked the route before this answer; it re-picks only on a
+		// clear that comes with a header mutation, even an empty one.
+		res.Response.Response.ClearRouteCache = true
+		res.Response.Response.HeaderMutation = &extprocv3.HeaderMutation{}
+		res.DynamicMetadata = dynamicMetadata
+		return res, nil
+	}
+	slog.InfoContext(ctx, "egress tunnel opened",
 		slog.Any("actor", ref), slog.String("leg", leg), slog.String("destination", md.Host), slog.Int("policyRules", len(rules)))
 	res := allow()
 	res.DynamicMetadata = dynamicMetadata

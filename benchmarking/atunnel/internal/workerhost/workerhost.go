@@ -78,7 +78,7 @@ type actor struct {
 // Start starts atunnel from cfg, as a worker's main does, and hosts actors
 // actors whose egress tunnels to gatewayAddress.
 func Start(ctx context.Context, cfg atunnel.Config, actors int, gatewayAddress string) (*Host, error) {
-	t, err := atunnel.Start(ctx, cfg, actornet.ActorHTTPUpstream, noop.Meter{})
+	t, err := atunnel.Start(ctx, cfg, actornet.ActorHTTPUpstream, noop.Meter{}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +112,7 @@ func (h *Host) host(ctx context.Context, attribution resources.ActorAttribution,
 		Veth:       true,
 		EgressPort: h.tunnel.EgressPort,
 		DNSPolicy:  h.tunnel.ActorEgressPolicy(attribution),
-	}, h.tunnel.Egress, h.tunnel.DNSRelay)
+	}, h.tunnel.BindSandbox(attribution))
 	if err != nil {
 		return err
 	}

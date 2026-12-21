@@ -425,7 +425,7 @@ mod tests {
     ]);
 
     // Dialed port 443 does not match rule restricted to 8443, and missing/invalid authority defers.
-    for dialed in [None, Some(&b"93.184.216.34:443"[..]), Some(&b"example.com:8443"[..])] {
+    for dialed in [None, Some(&b"93.184.216.34:443"[..]), Some(&b"example.com"[..])] {
       let mut mock_filter = MockEnvoyHttpFilter::new();
       expect_no_connect_or_upgrade(&mut mock_filter);
       mock_filter
@@ -459,25 +459,28 @@ mod tests {
       );
     }
 
-    // Matching dialed port 8443 on IPv6 CONNECT authority skips ext_proc.
-    let mut allowed_mock = MockEnvoyHttpFilter::new();
-    expect_sni_authority_and_dialed(
-      &mut allowed_mock,
-      b"example.com",
-      b"example.com",
-      b"[2001:db8::1]:8443",
-    );
-    allowed_mock
-      .expect_set_filter_state_bytes()
-      .withf(|key, value| key == ATE_POLICY_EGRESS_SKIP_CALLOUT && value == b"true")
-      .times(1)
-      .returning(|_, _| true);
-    allowed_mock.expect_set_dynamic_metadata_string().times(2).returning(|_, _, _| {});
-    allowed_mock.expect_clear_route_cache().times(1).returning(|| {});
-    assert_eq!(
-      filter.enforce_egress_policy(&mut allowed_mock, &policy),
-      EnforcementOutcome::AllowedLocally
-    );
+    // Matching dialed port 8443 on an IPv6 or named CONNECT authority skips ext_proc.
+    for dialed in [&b"[2001:db8::1]:8443"[..], b"example.com:8443"] {
+      let mut allowed_mock = MockEnvoyHttpFilter::new();
+      expect_sni_authority_and_dialed(&mut allowed_mock, b"example.com", b"example.com", dialed);
+      allowed_mock
+        .expect_set_filter_state_bytes()
+        .withf(|key, value| key == ATE_POLICY_EGRESS_SKIP_CALLOUT && value == b"true")
+        .times(1)
+        .returning(|_, _| true);
+      allowed_mock
+        .expect_set_dynamic_metadata_string()
+        .times(2)
+        .returning(|_, _, _| {});
+      allowed_mock
+        .expect_clear_route_cache()
+        .times(1)
+        .returning(|| {});
+      assert_eq!(
+        filter.enforce_egress_policy(&mut allowed_mock, &policy),
+        EnforcementOutcome::AllowedLocally
+      );
+    }
   }
 
   #[test]

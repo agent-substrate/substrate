@@ -331,6 +331,9 @@ type actorBootParams struct {
 	// from it instead of starting from a pristine dir. A ROOTFS restore sets it
 	// to the restore dir.
 	rootfsUpperSnapshotDir string
+	// restoreDir, when set, names the snapshot directory RestoreWorkload loaded
+	// atunnel state from, so a cold-boot retry can reload it before re-hosting.
+	restoreDir string
 }
 
 func (p actorBootParams) attribution() resources.ActorAttribution {
@@ -380,6 +383,11 @@ func (s *AteWorkerService) coldBootActorRetrying(ctx context.Context, p actorBoo
 			slog.String("id", p.actorUID), slog.Int("attempt", attempt), slog.Any("err", err))
 		// The failed attempt deactivated egress, which retires the listener
 		// bound to it, so the network is rebuilt. The actor keeps its slot.
+		if p.restoreDir != "" {
+			if err := s.tunnel.Restore(p.attribution(), p.restoreDir); err != nil {
+				return err
+			}
+		}
 		if _, err := s.hostActor(ctx, p.attribution(), false, p.size.MemoryBytes); err != nil {
 			return err
 		}

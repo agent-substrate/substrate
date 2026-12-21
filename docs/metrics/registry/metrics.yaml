@@ -700,6 +700,56 @@ groups:
                 policy and holds no earlier copy. The relay answers NXDOMAIN.
                 Thus the actor sees the same error as for a name that does not
                 exist.
+      - id: ate.dns.address_family
+        stability: development
+        brief: The address family requested by the DNS query, not the transport used to send it.
+        type:
+          members:
+            - id: ipv4
+              stability: development
+              value: ipv4
+              brief: An A query.
+            - id: ipv6
+              stability: development
+              value: ipv6
+              brief: An AAAA query.
+      - id: ate.dns.lookup.outcome
+        stability: development
+        brief: The result of looking up a fake address for a hostname.
+        type:
+          members:
+            - id: existing
+              stability: development
+              value: existing
+              brief: The map already held an address for this name and family.
+            - id: allocated
+              stability: development
+              value: allocated
+              brief: The map assigned a new address without evicting a name.
+            - id: evicted
+              stability: development
+              value: evicted
+              brief: The map evicted another name to make room for this one.
+            - id: exhausted
+              stability: development
+              value: exhausted
+              brief: The pool had no unused addresses left. The relay returned the upstream answer.
+      - id: ate.dns.correlation
+        stability: development
+        brief: Whether atunnel found a name for the fake address that the actor connected to.
+        type:
+          members:
+            - id: hit
+              stability: development
+              value: hit
+              brief: atunnel found the name and tunnels the connection as CONNECT name:port, so a tcp rule can match it.
+            - id: miss
+              stability: development
+              value: miss
+              brief: >
+                The address belongs to no name, for example because the map
+                dropped the name or a crash lost it. atunnel tunnels the
+                connection as CONNECT IP:port, so no tcp rule matches it.
 
   - id: registry.ate.stats
     type: attribute_group
@@ -2000,6 +2050,53 @@ groups:
         cuj: Actors cannot resolve external names. Does an egress policy deny them?
     attributes:
       - ref: ate.dns.decision
+        requirement_level: required
+
+  - id: metric.ate.dns.correlation.lookups
+    type: metric
+    metric_name: ate.dns.correlation.lookups
+    instrument: counter
+    unit: "{lookup}"
+    stability: development
+    brief: Number of fake address lookups by address family and outcome.
+    note: >
+      The relay counts one lookup per upstream answer eligible for DNS correlation.
+      An eviction still returns a fake address. Exhaustion counts each fallback to
+      a real answer, not the number of actors or pools that ran out.
+    annotations:
+      substrate:
+        emitted_by: [ateworker-gvisor, ateworker-microvm]
+        golden_signals: [traffic, errors]
+        code_anchor: internal/atunnel/dns/metrics.go
+        cuj: Did the actor lose DNS correlation because the map evicted a name or the address pool ran out?
+    attributes:
+      - ref: ate.dns.address_family
+        requirement_level: required
+      - ref: ate.dns.lookup.outcome
+        requirement_level: required
+
+  - id: metric.ate.dns.correlation.connections
+    type: metric
+    metric_name: ate.dns.correlation.connections
+    instrument: counter
+    unit: "{connection}"
+    stability: development
+    brief: The number of actor connections to a fake DNS address, by whether atunnel still had a name for it.
+    note: >
+      Only workers with the EgressTCPHostnameRules preview gate count it, and
+      only connections to 198.18.0.0/15 or 2001:2::/48. A miss reaches the
+      gateway without its name. TLS and HTTP still work, but a server-first
+      protocol such as SSH or a database waits about 5 seconds and closes. A rise
+      of miss means that clients hold addresses longer than the map keeps their
+      names. The worker logs each one with the actor.
+    annotations:
+      substrate:
+        emitted_by: [ateworker-gvisor, ateworker-microvm]
+        golden_signals: [traffic, errors]
+        code_anchor: internal/atunnel/egress/metrics.go
+        cuj: An actor's SSH or database connection hangs and closes. Did it lose the name of its fake address?
+    attributes:
+      - ref: ate.dns.correlation
         requirement_level: required
 
   # ---------------------------------------------------------------------------
