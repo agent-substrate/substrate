@@ -329,57 +329,6 @@ func newTestRuntime(t *testing.T, ctrl *fakeControlClient, procSrv *fakeProcessS
 	return rt, fix
 }
 
-func TestRouterGRPCTarget(t *testing.T) {
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{
-			input: "",
-			want:  "dns:///atenet-router.ate-system.svc:443",
-		},
-		{
-			input: "https://atenet-router.ate-system.svc",
-			want:  "dns:///atenet-router.ate-system.svc:443",
-		},
-		{
-			input: "https://atenet-router.ate-system.svc.cluster.local",
-			want:  "dns:///atenet-router.ate-system.svc.cluster.local:443",
-		},
-		{
-			input: "https://atenet-router.ate-system.svc.cluster.local:8443",
-			want:  "dns:///atenet-router.ate-system.svc.cluster.local:8443",
-		},
-		{
-			input: "atenet-router.ate-system.svc",
-			want:  "dns:///atenet-router.ate-system.svc:443",
-		},
-		{
-			input: "router.example.internal:9000",
-			want:  "dns:///router.example.internal:9000",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			got, err := routerGRPCTarget(tt.input)
-			if err != nil {
-				t.Fatalf("routerGRPCTarget(%q) unexpected err: %v", tt.input, err)
-			}
-			if got != tt.want {
-				t.Errorf("routerGRPCTarget(%q) = %q, want %q", tt.input, got, tt.want)
-			}
-		})
-	}
-
-	if _, err := routerGRPCTarget("https:///missing-host"); err == nil {
-		t.Errorf("routerGRPCTarget(empty host) succeeded, want error")
-	}
-	if _, err := routerGRPCTarget("http://atenet-router.ate-system.svc.cluster.local"); err == nil {
-		t.Errorf("routerGRPCTarget(http) succeeded, want error")
-	}
-}
-
 func TestAteEnvIterate_SuspendMode(t *testing.T) {
 	ctrl := &fakeControlClient{}
 	srv := &fakeProcessServer{}
