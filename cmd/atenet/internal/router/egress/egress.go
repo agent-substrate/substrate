@@ -64,9 +64,6 @@ const (
 	//
 	// This is the only channel that can carry a whole certificate to ext_proc
 	// so the gateway can verify the chain, key usages, and worker SPIFFE URI.
-	//
-	// TODO(identity): Audit that this cannot be stomped by a header sent by the
-	// actor.
 	forwardedClientCertHeader = "x-forwarded-client-cert"
 	// xfccChainKey is the x-forwarded-client-cert key holding the URL-encoded
 	// PEM of the full presented chain, leaf first.
