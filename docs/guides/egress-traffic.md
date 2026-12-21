@@ -42,6 +42,27 @@ policy, or for a hostname not allowed by any rule, are answered `NXDOMAIN`.
 A policy created, updated, or deleted while the actor runs applies to its DNS
 within about 5 seconds.
 
+Two controller flags, passed on to the workers, change who makes that decision
+and who resolves the name:
+
+- `--dns-egress-policy` says where the policy is enforced: `enforce-in-atunnel`
+  (default) in the sandbox's DNS relay, or `enforce-in-pep` in the egress
+  gateway.
+- `--doh-to-pep` sends the queries that leave the worker to the egress gateway
+  as DNS over HTTPS, see [DNS to the Egress PEP](dns-to-egress-pep.md).
+  Without it they go to the worker pod's resolvers.
+
+| `--dns-egress-policy` | `--doh-to-pep` | Who decides | Who resolves an allowed name |
+| --- | --- | --- | --- |
+| `enforce-in-atunnel` | off | the DNS relay (default) | the worker pod's resolvers |
+| `enforce-in-atunnel` | on | the DNS relay, then the gateway on what the relay let through | the gateway's resolvers |
+| `enforce-in-pep` | on | the gateway. The relay holds no policy | the gateway's resolvers |
+| `enforce-in-pep` | off | rejected: the gateway would never receive a query | |
+
+The actor sees the same answers in every combination. Where the gateway
+decides, a policy change applies within the gateway's two policy caches, about
+15 seconds with the defaults.
+
 > [!NOTE]
 > The actor sees a denied name as an ordinary resolver failure, such as
 > `wget: bad address 'api.github.com'` or `curl: (6) Could not resolve host`.
@@ -164,10 +185,21 @@ An HTTP rule alone MUST NOT authorize TLS. Missing or invalid SNI MUST also clos
 the connection without completing TLS. Unsupported protocols MAY close the
 connection without an HTTP response.
 
-DNS authorization happens before the PEP and is independent of the protocol and
-port being dialed. Removing every rule for a hostname can prevent resolution
+DNS authorization happens before a connection reaches the PEP and is
+independent of the protocol and port being dialed. Removing every rule for a hostname can prevent resolution
 before the connection reaches the PEP; that refusal does not promise an HTTP
 status or a particular resolver error string.
+
+### DNS queries
+
+With `--doh-to-pep` atunnel sends actor DNS queries to the PEP, each as an
+RFC 8484 `GET /dns-query` request on the actor's mTLS connection, next to its
+CONNECT requests. The PEP answers `200` with a DNS response: the answer for a
+name it allows, `NXDOMAIN` for a name it refuses. atunnel answers the actor
+`SERVFAIL` for anything else, and when no response arrives in 5 seconds.
+
+[DNS to the Egress PEP](dns-to-egress-pep.md) has the full contract, including
+the response header a PEP sets for [DNS correlation](dns-correlation.md).
 
 ### Trust boundary
 

@@ -37,6 +37,14 @@ matched by a `tcp` egress rule:
 `agentgateway` dataplane accepts `CONNECT name:port` but does not apply `tcp`
 rules yet.
 
+With `--doh-to-pep` the egress gateway resolves the name in step 1, in place
+of the worker pod's resolvers, and the relay replaces the gateway's answer.
+With `--dns-egress-policy=enforce-in-pep` the gateway also tells the relay
+which names a `tcp` rule matches, see
+[DNS to the Egress PEP](dns-to-egress-pep.md#with-dns-correlation). A `tcp` rule added while the
+actor runs then reaches its lookups within the gateway's policy caches, about
+15 seconds with the defaults. Until then the name keeps its real answer.
+
 ## Enabling
 
 Run Substrate with `--preview=EgressTCPHostnameRules` (ate-setup's `preview`
