@@ -108,6 +108,16 @@ class ParseArgsTest(unittest.TestCase):
         self.assertEqual(args.context, "BuildPrep")
         self.assertEqual(args.alarm_bells, [os.path.abspath("./my_bells.py"), "pkg.bells"])
 
+    def test_stats_query_flag(self):
+        self.assertIsNone(self.parse("--repo", "r").stats_query)
+        query = 'select(.metric == "trial_summary")'
+        self.assertEqual(
+            self.parse("--repo", "r", "--stats-query", query).stats_query,
+            query,
+        )
+        self.assertRejected("--repo", "r", "--stats-query", "")
+        self.assertRejected("--repo", "r", "--stats-query", "   ")
+
 
 ENV = (
     "export PROJECT_ID=p\n"
@@ -771,6 +781,7 @@ class NighthawkEgressTest(unittest.TestCase):
                     substrate_dir=None,
                     dest="gs://b/p",
                     out=None,
+                    stats_query=None,
                     target_cluster_dir=tmp,
                     env_file=None,
                     manifests_dir=tmp,
@@ -1423,7 +1434,7 @@ class CheckWorkloadsTest(unittest.TestCase):
             with open(tests_path, "w") as f:
                 yaml.safe_dump({"tests": [entry]}, f)
             args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
-                                      dest="gs://b/p", out=None, target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
+                                      dest="gs://b/p", out=None, stats_query=None, target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
                                       junit_output=None, context=None, alarm_bells=[])
             with (
                 mock.patch("orchestrator.parse_args", return_value=args),
@@ -1479,7 +1490,7 @@ class TeardownFailureTest(unittest.TestCase):
             with open(tests_path, "w") as f:
                 yaml.safe_dump({"tests": [entry("first"), entry("second")]}, f)
             args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
-                                      dest="gs://b/p", out=None, target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
+                                      dest="gs://b/p", out=None, stats_query=None, target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
                                       junit_output=os.path.join(tmp, "junit.xml"), context=None, alarm_bells=[])
             with (
                 mock.patch("orchestrator.parse_args", return_value=args),
@@ -1584,7 +1595,7 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
             with open(tests_path, "w") as f:
                 yaml.safe_dump({"tests": [entry]}, f)
             args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
-                                      dest="gs://b/p", out=None, target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
+                                      dest="gs://b/p", out=None, stats_query=None, target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
                                       junit_output=os.path.join(tmp, "junit.xml"), context=None, alarm_bells=[])
             with (
                 mock.patch("orchestrator.parse_args", return_value=args),
@@ -1720,6 +1731,7 @@ class AlertingIntegrationTest(unittest.TestCase):
         run_test_side_effect=None,
         out_dir=None,
         dest="gs://b/p",
+        stats_query=None,
         write_run_output_side_effect=None,
         deploy_substrate_side_effect=None,
     ):
@@ -1746,6 +1758,7 @@ class AlertingIntegrationTest(unittest.TestCase):
                 substrate_dir=None,
                 dest=dest,
                 out=out_dir,
+                stats_query=stats_query,
                 target_cluster_dir=tmp,
                 env_file=None,
                 manifests_dir=tmp,
@@ -2189,6 +2202,44 @@ class AlertingIntegrationTest(unittest.TestCase):
         self.assertNotIn("uri:", out)
         self.assertNotIn("stats.jsonl not returned", out)
 
+    def test_main_stats_query_filters_details_with_and_without_dest(self):
+        stats = (
+            '{"metric": "keep", "measurements": {"p99": 42}}\n'
+            '{"metric": "drop", "measurements": {"p99": 99}}\n'
+        )
+        cm = _cm({"alerts": []}, stats_jsonl=stats)
+        query = 'select(.metric == "keep") | {metric, p99: .measurements.p99}'
+
+        for label, dest in (("without dest", None), ("with dest", "gs://b/p")):
+            with self.subTest(label=label):
+                code, _, _, out = self._run_main(cm, out_dir=None, dest=dest, stats_query=query)
+                self.assertEqual(code, 0)
+                details = out.split("=== details ===", 1)[1]
+                self.assertIn('      "metric": "keep",', details)
+                self.assertIn('      "p99": 42', details)
+                self.assertNotIn("drop", details)
+                if dest:
+                    self.assertIn("uri: gs://b/p/runs/t1/", details)
+
+    def test_main_invalid_stats_query_fails_before_docker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tests_path = Path(tmp) / "tests.yaml"
+            tests_path.write_text(yaml.safe_dump({"tests": []}))
+            args = argparse.Namespace(
+                tests=str(tests_path), test_name=[], branch="b", repo="r", substrate_dir=None,
+                dest=None, out=None, stats_query=".[bad", target_cluster_dir=tmp, env_file=None,
+                manifests_dir=tmp, junit_output=None, context=None, alarm_bells=[],
+            )
+            with (
+                mock.patch("orchestrator.parse_args", return_value=args),
+                mock.patch("orchestrator.wait_for_docker") as wait_docker,
+                mock.patch("orchestrator.run_metadata", return_value={}),
+                self.assertRaises(SystemExit) as exit_,
+            ):
+                orchestrator.main()
+            self.assertIn("invalid --stats-query", str(exit_.exception.code))
+            wait_docker.assert_not_called()
+
 
 class NighthawkIngressWorkloadsTest(unittest.TestCase):
     ENTRY = {
@@ -2282,7 +2333,7 @@ class RunPathAndOutDirTest(unittest.TestCase):
                 tests_path.write_text(yaml.safe_dump({"tests": []}))
                 args = argparse.Namespace(
                     tests=str(tests_path), test_name=[], branch="b", repo="r", substrate_dir=None,
-                    dest=None, out=str(bad_out), target_cluster_dir=tmp, env_file=None,
+                    dest=None, out=str(bad_out), stats_query=None, target_cluster_dir=tmp, env_file=None,
                     manifests_dir=tmp, junit_output=None, context=None, alarm_bells=[],
                 )
                 with (
