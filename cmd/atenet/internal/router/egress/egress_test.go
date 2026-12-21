@@ -377,7 +377,7 @@ func TestHandleRequestHeadersAllowsVerifiedActor(t *testing.T) {
 }
 
 // The CONNECT answer carries the actor UID from the worker certificate's
-// WorkerForActorIdentity extension, for the MITM leg to mint a client certificate for.
+// WorkerForActorIdentity extension for the inner legs.
 // A certificate without the extension still opens the tunnel.
 func TestConnectLegAnswersTheActorUID(t *testing.T) {
 	const workerID = "spiffe://substrate-actor.local/worker-for-actor/foo/bar"
@@ -401,7 +401,7 @@ func TestConnectLegAnswersTheActorUID(t *testing.T) {
 				t.Errorf("%s = %q, want %q", extproc.EgressActorUIDKey, got, tc.want)
 			}
 			if _, set := answer[extproc.EgressActorUIDKey]; set && tc.want == "" {
-				t.Errorf("%s is set to an empty value; Envoy would share an empty UID with the MITM leg", extproc.EgressActorUIDKey)
+				t.Errorf("%s is set to an empty value; Envoy would share an empty UID with the inner legs", extproc.EgressActorUIDKey)
 			}
 		})
 	}
@@ -655,6 +655,13 @@ func TestHandleRequestHeadersRejectsBadCertificates(t *testing.T) {
 			name: "WorkerForActorIdentity extension names another actor",
 			xfcc: func(t *testing.T) string {
 				return xfccHeader(ca.issueActorCert(t, "spiffe://substrate-actor.local/worker-for-actor/foo/bar", withWorkerForActorIdentity(t, "foo", "other-actor", testEgressActorUID)))
+			},
+			want: envoy_type.StatusCode_Forbidden,
+		},
+		{
+			name: "WorkerForActorIdentity extension has mismatched actor UID",
+			xfcc: func(t *testing.T) string {
+				return xfccHeader(ca.issueActorCert(t, "spiffe://substrate-actor.local/worker-for-actor/foo/bar", withWorkerForActorIdentity(t, "foo", "bar", "4c73e15c-e122-455f-8138-397f83668bd6")))
 			},
 			want: envoy_type.StatusCode_Forbidden,
 		},

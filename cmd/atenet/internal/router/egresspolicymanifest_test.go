@@ -287,7 +287,7 @@ func extProcOf(chain node) (node, int, []node) {
 func TestEgressManifestsExtProcFilters(t *testing.T) {
 	required := map[string][]string{
 		extproc.EgressFilterChainName:          {extproc.FilterChainNameAttribute},
-		extproc.EgressCleartextFilterChainName: {extproc.FilterChainNameAttribute, extproc.ActorIdentityFilterStateAttribute, extproc.ConnectAuthorityFilterStateAttribute},
+		extproc.EgressCleartextFilterChainName: {extproc.FilterChainNameAttribute, extproc.ActorIdentityFilterStateAttribute, extproc.ActorUIDFilterStateAttribute, extproc.ConnectAuthorityFilterStateAttribute},
 		extproc.EgressTLSMITMFilterChainName:   {extproc.FilterChainNameAttribute, extproc.ActorIdentityFilterStateAttribute, extproc.ActorUIDFilterStateAttribute, extproc.ConnectAuthorityFilterStateAttribute, extproc.RequestedServerNameAttribute},
 	}
 	prefixes := map[string]string{} // stat_prefix -> chain
@@ -816,10 +816,10 @@ func TestEgressManifestsConnectLegHandsThePolicyHashToTheInnerListener(t *testin
 }
 
 // The CONNECT leg copies the actor UID it answers into filter state for the
-// MITM leg, after ext_proc. The test above checks it is hashable: a tunnel
+// inner legs, after ext_proc. The test above checks it is hashable: a tunnel
 // sharing a pool with an actor of the same name and another UID would carry
 // that actor's UID.
-func TestEgressManifestsConnectLegHandsTheActorUIDToTheMITMLeg(t *testing.T) {
+func TestEgressManifestsConnectLegHandsTheActorUIDToTheInnerLegs(t *testing.T) {
 	tree := bootstrapTree(t)
 	writers := filterStateWriters(tree, extproc.ActorUIDFilterStateKey)
 	if len(writers) != 1 {

@@ -191,7 +191,7 @@ func (h *Handler) handleConnect(ctx context.Context, md *extproc.RequestMetadata
 			"egress denied: invalid actor certificate")
 	}
 
-	if err := h.validateActor(ctx, actorRef, md.Host); err != nil {
+	if err := h.validateActor(ctx, actorRef, actorUID, md.Host); err != nil {
 		return extproc.Result{}, err
 	}
 
@@ -303,10 +303,10 @@ func (h *Handler) lookupPolicy(ctx context.Context, leg string, ref resources.Ac
 }
 
 // validateActor checks the actor certified by the certificate against the control
-// plane's current view of that actor: it still exists and it is placed on a
-// worker. A refusal is logged with destination. Every error it returns is
-// already a client-facing ext_proc denial.
-func (h *Handler) validateActor(ctx context.Context, actorRef resources.ActorRef, destination string) error {
+// plane's current view of that actor: it still exists, matches the certificate's
+// UID when one is present, and is placed on a worker. A refusal is logged with
+// destination. Every error it returns is already a client-facing ext_proc denial.
+func (h *Handler) validateActor(ctx context.Context, actorRef resources.ActorRef, actorUID, destination string) error {
 	// Confirm the certified actor still exists.
 	// TODO: this can cause heavy load on ate api server. Change it based on https://github.com/agent-substrate/substrate/issues/592.
 	actor, err := h.apiClient.GetActor(ctx, &ateapi.GetActorRequest{
@@ -314,6 +314,13 @@ func (h *Handler) validateActor(ctx context.Context, actorRef resources.ActorRef
 	})
 	if err != nil {
 		return mapEgressIdentityError(actorRef.Atespace, actorRef.Name, err)
+	}
+	if actorUID != "" && actor.GetMetadata().GetUid() != actorUID {
+		slog.WarnContext(ctx, "egress denied: actor UID does not match current actor",
+			slog.Any("actor", actorRef), slog.String("certActorUID", actorUID),
+			slog.String("currentActorUID", actor.GetMetadata().GetUid()), slog.String("destination", destination))
+		return extproc.NewReqError(envoy_type.StatusCode_Forbidden,
+			"egress denied: actor %q/%q has been replaced", actorRef.Atespace, actorRef.Name)
 	}
 
 	// The actor performing egress must be placed on a worker. RESUMING is

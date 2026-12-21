@@ -2836,6 +2836,14 @@ message MintActorJwtRequest {
   // +k8s:ifDisabled(EgressClientCertificates)=+k8s:forbidden
   bytes client_certificate_sha256 = 4
       [ (field).preview_gate.name = "EgressClientCertificates" ];
+
+  // UID of the actor for this mint request. When set, the request fails with
+  // `ABORTED` if this does not match the current Actor referenced by `actor`
+  // due to Actor name recycling.
+  //
+  // +k8s:optional
+  // +k8s:format=k8s-uuid
+  string actor_uid = 5;
 }
 
 // Response message for MintActorJwt.
