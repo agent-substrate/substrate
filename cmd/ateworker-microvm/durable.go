@@ -65,6 +65,20 @@ func durableTarFile(volumeName string) (string, error) {
 	return "durable-dir-" + volumeName + ".tar", nil
 }
 
+// validateDurableVolumeCapacities rejects a durable-dir capacity limit: the
+// microVM runtime does not enforce one yet, and ignoring it would let the
+// volume fill the node disk.
+func validateDurableVolumeCapacities(containers []*ateworkerpb.Container) error {
+	for _, c := range containers {
+		for _, m := range c.GetDurableDirVolumeMounts() {
+			if m.GetCapacityBytes() > 0 {
+				return fmt.Errorf("durable-dir volume %q has a capacity limit, which the microVM sandbox class does not enforce yet", m.GetName())
+			}
+		}
+	}
+	return nil
+}
+
 // hasDurableVolumes reports whether any container mounts a durable-dir volume.
 func hasDurableVolumes(containers []*ateworkerpb.Container) bool {
 	for _, c := range containers {

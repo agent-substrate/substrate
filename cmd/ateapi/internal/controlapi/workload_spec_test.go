@@ -36,7 +36,7 @@ func TestWorkloadSpecFromActorTemplate(t *testing.T) {
 			template: &ateapi.ActorTemplate{
 				Metadata: &ateapi.ResourceMetadata{Atespace: "agent-ns", Name: "tmpl1"},
 				Volumes: []*ateapi.Volume{
-					{Name: "home", DurableDir: &ateapi.DurableDirVolumeSource{}},
+					{Name: "home", DurableDir: &ateapi.DurableDirVolumeSource{CapacityBytes: 1073741824}},
 				},
 				Containers: []*ateapi.Container{
 					{
@@ -53,7 +53,7 @@ func TestWorkloadSpecFromActorTemplate(t *testing.T) {
 				Volumes: []*ateletpb.Volume{
 					{
 						Name:       "home",
-						DurableDir: &ateletpb.DurableDirVolumeSource{},
+						DurableDir: &ateletpb.DurableDirVolumeSource{CapacityBytes: 1073741824},
 					},
 				},
 				Containers: []*ateletpb.Container{

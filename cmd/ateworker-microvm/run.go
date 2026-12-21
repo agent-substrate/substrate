@@ -244,6 +244,9 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 	if err := ateworkervalidation.ValidateRunWorkloadRequest(ctx, req); err != nil {
 		return nil, err
 	}
+	if err := validateDurableVolumeCapacities(req.GetSpec().GetContainers()); err != nil {
+		return nil, err
+	}
 	epoch, err := s.epoch.Require()
 	if err != nil {
 		return nil, err

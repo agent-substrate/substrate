@@ -45,8 +45,10 @@ func workloadSpecFromActorTemplate(actorTemplate *ateapi.ActorTemplate, volumes 
 		switch {
 		case vol.GetDurableDir() != nil:
 			workloadSpec.Volumes = append(workloadSpec.Volumes, &ateletpb.Volume{
-				Name:       vol.GetName(),
-				DurableDir: &ateletpb.DurableDirVolumeSource{},
+				Name: vol.GetName(),
+				DurableDir: &ateletpb.DurableDirVolumeSource{
+					CapacityBytes: vol.GetDurableDir().GetCapacityBytes(),
+				},
 			})
 
 		case vol.GetSystemInfo() != nil:

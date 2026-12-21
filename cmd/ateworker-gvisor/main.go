@@ -727,12 +727,16 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 	if err != nil {
 		return nil, err
 	}
+	durableVols, err := durableVolumes(req.GetSpec())
+	if err != nil {
+		return nil, err
+	}
 	rcmd := &runsc{
 		path:           req.GetRunscPath(),
 		actorUID:       req.GetActorUid(),
 		actorDirs:      req.GetActorDirs(),
 		size:           sizing.FromLimits(req.GetResources().GetLimits()),
-		durableVolumes: durableVolumeNames(req.GetSpec()),
+		durableVolumes: durableVols,
 		containers:     req.GetSpec().GetContainers(),
 		flags:          s.flags,
 		enableCoreTags: s.enableCoreTags,
@@ -1174,12 +1178,16 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	if err != nil {
 		return nil, err
 	}
+	durableVols, err := durableVolumes(req.GetSpec())
+	if err != nil {
+		return nil, err
+	}
 	rcmd := &runsc{
 		path:           req.GetRunscPath(),
 		actorUID:       req.GetActorUid(),
 		actorDirs:      req.GetActorDirs(),
 		size:           sizing.FromLimits(req.GetResources().GetLimits()),
-		durableVolumes: durableVolumeNames(req.GetSpec()),
+		durableVolumes: durableVols,
 		containers:     req.GetSpec().GetContainers(),
 		flags:          s.flags,
 		enableCoreTags: s.enableCoreTags,
