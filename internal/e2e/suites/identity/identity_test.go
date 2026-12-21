@@ -28,10 +28,15 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/e2e"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 )
 
 const probeTemplate = "probe"
+
+// activationUIDFile is where the probe template projects the activation UID
+// when the install enables the ActorActivationUIDMetadata gate.
+const activationUIDFile = "/run/ate/activation-uid"
 
 // probeNamespace is the suite's own probe fixture namespace, and the atespace
 // its actors live in.
@@ -103,6 +108,9 @@ func TestActorIdentity_AfterRestore_IsOwnID_NotGolden(t *testing.T) {
 
 	seen := map[string]string{}
 	seenUIDs := map[string]string{}
+	// seenActivations maps each activation UID read before the suspend to its
+	// actor. It stays empty when the install did not enable the gate.
+	seenActivations := map[string]string{}
 	for _, id := range ids {
 		got := whoami(t, ctx, rc, id)
 
@@ -151,6 +159,15 @@ func TestActorIdentity_AfterRestore_IsOwnID_NotGolden(t *testing.T) {
 			t.Errorf("actor %q and %q both report uid %q — actors are not distinct", id, other, got.UID)
 		}
 		seenUIDs[got.UID] = id
+
+		// Each actor restored from the golden snapshot gets its own
+		// activation.
+		if activation := checkActivationUID(t, ctx, clients, rc, id); activation != "" {
+			if other, dup := seenActivations[activation]; dup {
+				t.Errorf("actor %q and %q both report activation uid %q — activations are not distinct", id, other, activation)
+			}
+			seenActivations[activation] = id
+		}
 
 		// Resolved from the /etc/hosts the runtime writes, not DNS: images
 		// commonly ship an empty one.
@@ -210,6 +227,9 @@ func TestActorIdentity_AfterRestore_IsOwnID_NotGolden(t *testing.T) {
 	if wantUID := seenUIDFor(t, seenUIDs, id); got.UID != wantUID {
 		t.Errorf("after suspend/resume: /run/ate/actor-uid = %q, want %q (probe read error: %q)", got.UID, wantUID, got.Error)
 	}
+	if after := checkActivationUID(t, ctx, clients, rc, id); after != "" && after == seenUIDFor(t, seenActivations, id) {
+		t.Errorf("after suspend/resume: worker_assignment.actor_activation_uid = %q, unchanged from before the suspend", after)
+	}
 	for _, path := range etcFiles {
 		if out, err := probeFile(ctx, rc, id, "/readfile", path); err != nil || out["content"] != "written by probe" {
 			t.Errorf("after suspend/resume: %s = %q, %v %v; want the actor's edit", path, out["content"], err, out["error"])
@@ -236,6 +256,32 @@ func waitForTrust(t *testing.T, ctx context.Context, rc *e2e.RouterClient, id, w
 		time.Sleep(2 * time.Second)
 	}
 	t.Fatalf("actor %q: timed out waiting for the live-refreshed trust bundle: /run/ate/trust-bundle.pem = %q, want %q (probe read error: %q, poll error: %v)", id, got.Trust, want, got.Error, lastErr)
+}
+
+// checkActivationUID checks that actor id reads its current activation UID
+// from activationUIDFile, and returns it. It returns "" when the install did
+// not enable the ActorActivationUIDMetadata gate.
+func checkActivationUID(t *testing.T, ctx context.Context, clients *e2e.Clients, rc *e2e.RouterClient, id string) string {
+	t.Helper()
+	if !e2e.PreviewEnabled(preview.GateActorActivationUIDMetadata) {
+		return ""
+	}
+	actor, err := clients.SubstrateAPI.GetActor(ctx, &ateapi.GetActorRequest{Actor: &ateapi.ObjectRef{Atespace: probeNamespace, Name: id}})
+	if err != nil {
+		t.Fatalf("GetActor %q: %v", id, err)
+	}
+	want := actor.GetStatus().GetWorkerAssignment().GetActorActivationUid()
+	if want == "" {
+		t.Fatalf("actor %q: worker_assignment.actor_activation_uid is empty", id)
+	}
+	out, err := probeFile(ctx, rc, id, "/readfile", activationUIDFile)
+	if err != nil {
+		t.Fatalf("actor %q: reading %s: %v", id, activationUIDFile, err)
+	}
+	if out["content"] != want {
+		t.Errorf("actor %q: %s = %q, want %q (probe read error: %q)", id, activationUIDFile, out["content"], want, out["error"])
+	}
+	return want
 }
 
 // seenUIDFor returns the UID recorded for actor id in the first phase of the

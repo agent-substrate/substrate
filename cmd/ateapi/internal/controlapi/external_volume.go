@@ -65,6 +65,27 @@ func (s *ServiceImpl) ListExternalVolumes(ctx context.Context, atespace string, 
 	return s.store.ListExternalVolumes(ctx, atespace, opts)
 }
 
+func (s *RPCService) ListUsableExternalVolumes(ctx context.Context, req *ateapi.ListUsableExternalVolumesRequest) (*ateapi.ListUsableExternalVolumesResponse, error) {
+	if errs := apivalidation.ValidateListUsableExternalVolumesRequest(ctx, s.gates, req); len(errs) > 0 {
+		return nil, resources.ToAPIError(errs)
+	}
+	page, err := s.impl.ListUsableExternalVolumes(ctx, req.GetAtespace().GetName(), toStoreListOptions(req.GetOptions()))
+	if err != nil {
+		return nil, mapListError(fmt.Errorf("while listing usable external volumes in db: %w", err))
+	}
+	resp := &ateapi.ListUsableExternalVolumesResponse{NextPageToken: page.NextPageToken}
+	for _, ref := range page.Items {
+		resp.ExternalVolumes = append(resp.ExternalVolumes, &ateapi.ListUsableExternalVolumesResponse_ExternalVolume{
+			ExternalVolume: &ateapi.ObjectRef{Atespace: ref.Atespace, Name: ref.Name},
+		})
+	}
+	return resp, nil
+}
+
+func (s *ServiceImpl) ListUsableExternalVolumes(ctx context.Context, atespace string, opts store.ListOptions) (store.ListResponse[resources.ExternalVolumeRef], error) {
+	return s.store.ListUsableExternalVolumes(ctx, atespace, opts)
+}
+
 func (s *ServiceImpl) CreateExternalVolume(ctx context.Context, volume *ateapi.ExternalVolume) (*ateapi.ExternalVolume, error) {
 	return s.store.CreateExternalVolume(ctx, volume)
 }

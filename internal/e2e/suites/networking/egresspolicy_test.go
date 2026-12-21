@@ -17,6 +17,7 @@ package networking
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -25,6 +26,7 @@ import (
 
 	"go.ate.dev/substrate/internal/e2e"
 	"go.ate.dev/substrate/internal/resources"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -178,6 +180,16 @@ func TestActorEgressHTTPSByHostname(t *testing.T) {
 	})
 }
 
+// originPostFetchLog is logged by testserver's POST /fetch handler as soon as
+// it receives the request headers, before it reads the request body.
+const originPostFetchLog = "testserver http: received POST /fetch"
+
+type egressPostResult struct {
+	status int
+	body   []byte
+	err    error
+}
+
 // This test validates that TLS passthrough connection is denied when policy changes
 // even if there are outstanding connections that were allowed by the previous policy.
 func TestActorEgressPassthroughPolicyRefresh(t *testing.T) {
@@ -192,13 +204,24 @@ func TestActorEgressPassthroughPolicyRefresh(t *testing.T) {
 		TLSPort:    443,
 	}, true)
 
-	actorAtespace, actorName, _ := createAndResumeActorWithEgress(t, ctx, "egress-passthrough-refresh", e2e.EgressFixture(), e2e.EgressAllowPassthrough("*"))
+	_, actorName, _ := createAndResumeActorWithEgress(t, ctx, "egress-passthrough-refresh", e2e.EgressFixture(), e2e.EgressAllowPassthrough("*"))
 	router := mustRouterClient(t, ctx)
 	defer router.Close()
 	actorRef := resources.ActorRef{Atespace: networkingAtespace, Name: actorName}
 	waitForActorRoute(t, ctx, router, actorRef)
 
-	// Ask egres actor to POST to /fetch on the test server. Test server /fetch handler
+	// Confirm the origin Service route and DNS are reachable over passthrough
+	// before starting the slow /post request.
+	healthURL := "https://" + address + "/healthz"
+	healthPayload, err := json.Marshal(map[string]string{"url": healthURL, "rootCA": rootCA})
+	if err != nil {
+		t.Fatalf("marshaling /healthz request: %v", err)
+	}
+	if status, body := postThroughEgressActorUntil(t, ctx, router, actorRef, "/", healthPayload, reached); status != http.StatusOK {
+		t.Fatalf("warmup GET %s returned HTTP %d, want 200; body: %s", healthURL, status, body)
+	}
+
+	// Ask egress actor to POST to /fetch on the test server. Test server /fetch handler
 	// waits for the entire body before responding.
 	url := "https://" + address + "/fetch"
 	postPayload, err := json.Marshal(map[string]string{"url": url, "rootCA": rootCA})
@@ -206,19 +229,37 @@ func TestActorEgressPassthroughPolicyRefresh(t *testing.T) {
 		t.Fatalf("marshaling /post request: %v", err)
 	}
 
-	type postResult struct {
-		status int
-		body   []byte
-	}
-	since := metav1.NewTime(time.Now().Add(-1 * time.Minute))
-	firstResult := make(chan postResult, 1)
+	// Keep the goroutine free of testing.T calls and ensure it exits before
+	// router.Close runs if the test fails early.
+	postCtx, cancelPost := context.WithCancel(ctx)
+	firstResult := make(chan egressPostResult, 1)
 	go func() {
-		status, body := postThroughEgressActorUntil(t, ctx, router, actorRef, "/post", postPayload, notTransient)
-		firstResult <- postResult{status: status, body: body}
+		status, body, err := postJSONThroughRouter(postCtx, router, actorRef, "/post", postPayload)
+		firstResult <- egressPostResult{status: status, body: body, err: err}
+	}()
+	firstFinished := false
+	defer func() {
+		cancelPost()
+		if !firstFinished {
+			<-firstResult
+		}
 	}()
 
-	// Allow connection to be fully established before changing the policy.
-	assertEgressGatewayConnect(t, ctx, since, actorAtespace, actorName, "443")
+	// Wait until the origin has accepted TLS and received POST #1's headers
+	// before replacing the passthrough policy.
+	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	early, exitedEarly, err := waitForOriginLog(waitCtx, origin, originPostFetchLog, firstResult)
+	if err != nil {
+		t.Fatalf("waiting for %s/%s to receive first POST: %v", origin.Namespace, origin.Name, err)
+	}
+	if exitedEarly {
+		firstFinished = true
+		if early.err != nil {
+			t.Fatalf("first POST to %s failed before origin logged receipt: %v", url, early.err)
+		}
+		t.Fatalf("first POST to %s completed before origin logged receipt: HTTP %d; body: %s", url, early.status, early.body)
+	}
 
 	// Keep DNS authorized so the second connection tests the PEP, not the DNS relay.
 	e2e.EnsureEgressPolicy(t, ctx, e2e.GetClients(), actorRef.ToObjectRef(), e2e.EgressAllowHTTP(origin.SvcName()+".cluster.local"))
@@ -232,9 +273,59 @@ func TestActorEgressPassthroughPolicyRefresh(t *testing.T) {
 	}
 
 	first := <-firstResult
+	firstFinished = true
+	if first.err != nil {
+		t.Fatalf("first POST to %s failed: %v", url, first.err)
+	}
 	if first.status != http.StatusOK {
 		t.Fatalf("first POST to %s returned HTTP %d, want 200; body: %s", url, first.status, first.body)
 	}
+}
+
+// waitForOriginLog polls origin's pod logs until target appears or earlyDone
+// delivers a result. Transient log-read errors are retried until ctx expires.
+func waitForOriginLog(ctx context.Context, origin e2e.Server, target string, earlyDone <-chan egressPostResult) (egressPostResult, bool, error) {
+	pods := e2e.GetClients().K8s.CoreV1().Pods(origin.Namespace)
+	var lastErr error
+	for {
+		select {
+		case res := <-earlyDone:
+			return res, true, nil
+		default:
+		}
+		logs, err := pods.GetLogs(origin.Name, &corev1.PodLogOptions{}).DoRaw(ctx)
+		if err != nil {
+			lastErr = err
+		} else {
+			lastErr = nil
+			if strings.Contains(string(logs), target) {
+				return egressPostResult{}, false, nil
+			}
+		}
+		if ctx.Err() != nil {
+			return egressPostResult{}, false, formatOriginLogTimeoutError(target, ctx.Err(), lastErr)
+		}
+		timer := time.NewTimer(200 * time.Millisecond)
+		select {
+		case res := <-earlyDone:
+			timer.Stop()
+			return res, true, nil
+		case <-ctx.Done():
+			timer.Stop()
+			return egressPostResult{}, false, formatOriginLogTimeoutError(target, ctx.Err(), lastErr)
+		case <-timer.C:
+		}
+	}
+}
+
+func formatOriginLogTimeoutError(target string, ctxErr, lastErr error) error {
+	if lastErr == nil {
+		return fmt.Errorf("%q did not appear in logs: %w", target, ctxErr)
+	}
+	if errors.Is(lastErr, ctxErr) {
+		return fmt.Errorf("%q did not appear in logs: %w", target, lastErr)
+	}
+	return fmt.Errorf("%q did not appear in logs (%w; last fetch error: %w)", target, ctxErr, lastErr)
 }
 
 func TestActorEgressPendingPlaintextHeadersDoNotBlockMITM(t *testing.T) {

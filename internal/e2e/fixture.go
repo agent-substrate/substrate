@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/preview"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -34,13 +35,20 @@ import (
 // only the pool manifests. The inline placeholders match the pool manifests'
 // values so one name renders both halves of a fixture.
 // trustBundles names the trust bundles projected into one trust-bundle.pem.
-func substrateTemplateSubstitutions(name string, trustBundles []string) (inline, blocks map[string]string) {
+// gates are the install's preview gates.
+func substrateTemplateSubstitutions(name string, trustBundles []string, gates *preview.Gates) (inline, blocks map[string]string) {
 	inline = map[string]string{
 		"${FIXTURE_SUFFIX}": "-" + name,
 	}
 	blocks = map[string]string{
 		// Off unless the caller opts in; see WithTrustBundle.
 		"${TEMPLATE_TRUST_BUNDLE}": "",
+		// Off unless the install enables ActorActivationUIDMetadata.
+		"${TEMPLATE_ACTIVATION_UID}": "",
+	}
+	if gates.IsEnabled(preview.GateActorActivationUIDMetadata) {
+		// Indented to sit in a template's actorMetadata items list.
+		blocks["${TEMPLATE_ACTIVATION_UID}"] = "        - field: ACTOR_METADATA_FIELD_ACTIVATION_UID\n          path: activation-uid"
 	}
 	if len(trustBundles) > 0 {
 		// Indented to sit in a template's systemInfo dataSources list. Each
@@ -163,14 +171,17 @@ func DeploySubstrateFixture(t *testing.T, ctx context.Context, clients *Clients,
 	poolManifest := renderManifest(t, manifests.Pool, inline, blocks)
 	koApply(t, poolManifest)
 	t.Cleanup(func() {
-		delArgs := []string{"delete", "--ignore-not-found", "-f", poolManifest}
+		// Bound the delete wait so wedged Terminating worker pods do not stall
+		// cleanup until the suite timeout, while still letting normal teardown
+		// finish deleting deterministic namespaces before reuse.
+		delArgs := []string{"delete", "--ignore-not-found", "--timeout=60s", "-f", poolManifest}
 		if KubeContext != "" {
 			delArgs = append([]string{"--context=" + KubeContext}, delArgs...)
 		}
 		RunCmd(t, "kubectl", delArgs...)
 	})
 
-	tmplInline, tmplBlocks := substrateTemplateSubstitutions(name, trustBundles)
+	tmplInline, tmplBlocks := substrateTemplateSubstitutions(name, trustBundles, mustInstallGates())
 	maps.Copy(tmplInline, cfg.templateValues)
 	var resolveArgs []string
 	if cfg.imageUser != "" {

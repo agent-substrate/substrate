@@ -22,6 +22,7 @@
 #   /src/xds         cncf/xds              (xds/ + udpa/ import roots)
 #   /src/pgv         bufbuild/protoc-gen-validate
 #   /src/googleapis  googleapis/googleapis
+# xds, pgv and googleapis are pinned to envoy's versions at ENVOY_COMMIT.
 set -euo pipefail
 
 OUT=${1:-/out/nighthawk.desc}

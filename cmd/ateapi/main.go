@@ -94,7 +94,7 @@ var (
 	podIdentityCACerts     = pflag.String("pod-identity-ca-certs", "", "The file that contains the pod-identity CA bundle, used both for verifying client certificates presented to the gRPC server and for verifying atelet serving certificates when dialing atelet. If empty, client-cert verification is disabled and atelet dials will fail.")
 	ateletClientCredBundle = pflag.String("atelet-client-cred-bundle", "", "Credential bundle presented as the client certificate when dialing atelet.")
 	ateletServiceAccount   = pflag.String("atelet-service-account", installdefaults.AteletServiceAccount, "ServiceAccount atelet runs as. It is the service-account segment of the SPIFFE ID expected on atelet's certificate, so it has to match what the deployment actually creates; a deployment that prefixes resource names needs it set.")
-	ateletConnPoolSize     = pflag.Int("atelet-conn-pool-size", controlapi.DefaultAteletConnPoolSize, "Maximum number of pooled per-node atelet gRPC connections. Evicted connections drain until in-flight RPCs finish. Must be at least 1.")
+	ateletConnPoolSize     = pflag.Int("atelet-conn-pool-size", controlapi.DefaultAteletConnPoolSize, "Maximum number of pooled atelet gRPC connections kept when idle. Active connections stay open until in-flight RPCs finish and excess entries close on release. Must be at least 1.")
 
 	drainDelay   = pflag.Duration("drain-delay", 13*time.Second, "How long to keep accepting new work after SIGTERM, before starting the gRPC drain.")
 	drainTimeout = pflag.Duration("drain-timeout", 15*time.Second, "Deadline for the graceful gRPC drain on shutdown. In-flight RPCs still running past it are forcefully cancelled.")

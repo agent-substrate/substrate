@@ -83,7 +83,7 @@ func (e *Env) setupBundledPostgres(ctx context.Context) error {
 }
 
 func (e *Env) waitAndSetupBundledPostgres(ctx context.Context) error {
-	if err := e.Kube.RolloutStatus(ctx, kube.KindStatefulSet, e.Namespace(), "postgres", e.Cfg.RolloutTimeout); err != nil {
+	if err := e.Kube.RolloutStatus(ctx, kube.KindStatefulSet, e.Namespace(), "postgres", e.Cfg.WaitTimeout(BootstrapTimeout)); err != nil {
 		return err
 	}
 	return e.setupBundledPostgres(ctx)

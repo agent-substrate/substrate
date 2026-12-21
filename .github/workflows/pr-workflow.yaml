@@ -16,13 +16,8 @@ name: pr-workflow
 on:
   pull_request:
   merge_group:
-  push:
-    branches: [main, 'release-[0-9]+.[0-9]+']
-  schedule:
-    # Weekly run on the default branch keeps the micro-VM asset cache warm (GitHub
-    # evicts caches idle for 7 days). The push-to-main run populates the cache that
-    # PRs inherit; this refreshes it so PRs keep hitting it (no asset re-download).
-    - cron: '37 4 * * 1'
+  # Called by ci.yaml for post-merge and scheduled runs.
+  workflow_call:
 # Nothing here writes to the repository: the jobs check the tree out, build it,
 # and run it in a throwaway cluster.
 permissions:
@@ -50,6 +45,8 @@ jobs:
       uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       with:
         fetch-depth: 0
+    - name: Configure Docker Hub mirror
+      run: .github/scripts/configure-docker-mirror.sh
     - name: Setup Go
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
@@ -130,6 +127,8 @@ jobs:
     # Root-gated tests (overlay mounts, whiteout mknod, trusted.* xattrs, ...)
     # skip for the unprivileged runner user above; rerun the packages that
     # contain them (any test importing internal/roottest) under sudo.
+    - name: benchmarking python tests
+      run: hack/test-benchmarking-python.sh
     - name: Verify goldens
       run: hack/verify-goldens.sh
     - name: root-gated tests
@@ -170,6 +169,8 @@ jobs:
       with:
         # proto-breaking.sh compares against a release tag.
         fetch-depth: 0
+    - name: Configure Docker Hub mirror
+      run: .github/scripts/configure-docker-mirror.sh
     - name: Setup Go
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
@@ -244,7 +245,7 @@ jobs:
     runs-on: ubuntu-latest
     # Cluster bring-up, image builds and one lane; generous, but far short of
     # the six-hour platform default a hung lane would otherwise consume.
-    timeout-minutes: 120
+    timeout-minutes: 60
     # AgentGateway lanes run non-blocking until they stabilize.
     continue-on-error: ${{ matrix.dataplane == 'agentgateway' }}
     strategy:
@@ -310,6 +311,7 @@ jobs:
           matrix.ip_family != 'ipv4' && format('-{0}', matrix.ip_family) || '',
           matrix.preview == 'on' && '-preview' || '') }}
       ARTIFACTS: ${{ github.workspace }}/_artifacts
+      DOCKERHUB_MIRROR: https://mirror.gcr.io
       # Cache the envoy-dataplane Rust build. Only main writes it, so PRs
       # share one copy instead of each storing their own.
       DOCKER_BUILD_FLAGS: >-
@@ -320,6 +322,8 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+    - name: Configure Docker Hub mirror
+      run: .github/scripts/configure-docker-mirror.sh
     - name: Setup Go
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
@@ -340,10 +344,14 @@ jobs:
       # Host networking and plain HTTP let it push to the kind registry.
       uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       with:
-        driver-opts: network=host
+        driver-opts: |
+          image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          network=host
         buildkitd-config-inline: |
           [registry."localhost:5001"]
             http = true
+          [registry."docker.io"]
+            mirrors = ["mirror.gcr.io"]
     - name: Expose GitHub runtime to buildx
       # buildx's gha cache backend reads these from the environment, but the
       # runner only passes them to actions, not to run steps.
@@ -453,22 +461,7 @@ jobs:
         if-no-files-found: error
     - name: Dump diagnostics on failure
       if: failure()
-      run: |
-        kubectl --context kind-kind get workerpool,pods -A -o wide || true
-        dump() {
-          echo "=== logs: $1/$2 ==="
-          kubectl --context kind-kind logs -n "$1" "$2" --all-containers --tail=300 2>/dev/null || true
-        }
-        for p in $(kubectl --context kind-kind get pods -n ate-system -o name 2>/dev/null); do
-          dump ate-system "$p"
-        done
-        # Every worker pod in any namespace: the demo pools plus the e2e suites'
-        # randomly-named per-test namespaces, which the suites keep on failure.
-        # The failing actor runs in one of these, so this is where its worker logs
-        # (and, for a micro-VM worker, the guest console tail) live.
-        kubectl --context kind-kind get pods -A -l ate.dev/worker-pool \
-          -o 'custom-columns=:.metadata.namespace,:.metadata.name' --no-headers 2>/dev/null \
-          | while read -r ns name; do dump "$ns" "$name"; done
+      run: .github/scripts/dump-diagnostics.sh
   # The required check, so the branch rules don't list each lane. Passes when
   # every blocking lane passed, or when changes found only docs and the lanes
   # skipped.

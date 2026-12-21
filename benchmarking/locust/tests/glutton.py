@@ -24,8 +24,23 @@ sole owner of GluttonUser load.
 import os
 
 
+def _template(test):
+    """The test's --glutton-template. Like locust, the last one wins."""
+    flags = [str(f) for f in test.get("flags", [])]
+    template = "glutton"
+    for i, flag in enumerate(flags):
+        if flag == "--glutton-template":
+            if i + 1 == len(flags):
+                raise ValueError("glutton: --glutton-template needs a value")
+            template = flags[i + 1]
+        elif flag.startswith("--glutton-template="):
+            template = flag.split("=", 1)[1]
+    return template
+
+
 def workloads(test):
-    """The glutton ActorTemplate, sized from the test's tests.yaml entry."""
+    """The test's --glutton-template, sized from its tests.yaml entry. The
+    glutton workload rejects unknown names."""
     config = {}
     if test.get("actorMemory") not in (None, ""):
         config["actorMemory"] = test["actorMemory"]
@@ -33,6 +48,9 @@ def workloads(test):
         config["actorCPU"] = test["actorCPU"]
     if "workerWaitTimeout" in test and test["workerWaitTimeout"] is not None:
         config["workerWaitTimeout"] = int(test["workerWaitTimeout"])
+    template = _template(test)
+    if template != "glutton":
+        config["templates"] = [template]
     return [("glutton", config)]
 
 

@@ -114,6 +114,14 @@ class PhaseBreakdownTest(unittest.TestCase):
         summary = next(e for e in entries if e["metric"] == "phase_breakdown_summary")
         self.assertEqual(summary["measurements"]["locust_ResumeActor_failures"], "0")
 
+    def test_first_cycle_rows_count_toward_their_base_row(self):
+        api = fake_api({"ate-system": ATELET, "benchmark-workloads": ATEWORKER})
+        _, entries, output = append(api, stats=STATS_CSV + "grpc,ResumeActorAfterFirstSuspend,4,1\n")
+        self.assertIn("Warning: locust made 4 successful ResumeActor requests", output)
+        summary = next(e for e in entries if e["metric"] == "phase_breakdown_summary")
+        self.assertEqual(summary["measurements"]["locust_ResumeActor"], "5")
+        self.assertEqual(summary["measurements"]["locust_ResumeActor_failures"], "1")
+
     def test_requests_that_never_reached_atelet_are_not_owed_a_record(self):
         # 5 requests, 4 failed client-side: only 1 successful one reached atelet.
         api = fake_api({"ate-system": ATELET, "benchmark-workloads": ATEWORKER})

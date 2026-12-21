@@ -148,9 +148,11 @@ consensus before pull requests:
 
 1) **Discuss on an issue first.** Before starting work, search open issues and
 PRs so you do not duplicate effort already in flight. If an issue exists, join
-the discussion there, or open a new one. If you want to share prototype code
-during discussion, link to a branch or diff on your fork instead of opening a
-PR, to avoid unnecessary CI and review costs.
+the discussion there, or open a new one. Keep issue descriptions short and
+focused on the core idea so it is cheap to discuss. Save AI code generation for
+implementation, and treat prototype code as disposable. If you want to share
+prototype code during discussion, link to a branch or diff on your fork instead
+of opening a PR, to avoid unnecessary CI and review costs.
 
 2) **Wait for `ready-for-pr`.** Every PR must have an associated issue with the
 [`ready-for-pr`](https://github.com/agent-substrate/substrate/issues?q=state%3Aopen%20label%3Aready-for-pr)
@@ -212,6 +214,21 @@ As a rough scale: "S" is under 30 changed lines, "M" under 100, "L" under 500,
 and "XL" under 1000. Most PRs should be "L" or smaller; "XL" and above are
 candidates for breaking down, and generally signal the need for special
 attention and discussion before review.
+
+### Before requesting review
+
+Start with fast local checks and work up to e2e before asking maintainers to
+review a PR:
+
+1) **Run an adversarial agent review.** For non-trivial AI-assisted changes,
+   have a fresh agent session review the diff adversarially and fix trivial
+   bugs before someone else's review has to find them.
+2) **Run local checks.** Run `hack/verify-all.sh` and unit tests
+   (`go test -race ./...`). For code and infra changes, also run e2e tests
+   with `hack/run-e2e-kind.sh` (and `hack/run-e2e.sh` against a remote cluster
+   such as GKE when relevant).
+3) **Review the diff yourself.** Read through the full diff and verify every
+   change yourself.
 
 ### Code Reviews
 

@@ -541,13 +541,13 @@ func TestValidateListTagsRequest(t *testing.T) {
 		},
 		{
 			name:      "valid page_token",
-			req:       &ateapi.ListTagsRequest{Atespace: "ns1", Options: &ateapi.ListOptions{PageToken: strings.Repeat("x", 256)}},
+			req:       &ateapi.ListTagsRequest{Atespace: "ns1", Options: &ateapi.ListOptions{PageToken: strings.Repeat("x", 512)}},
 			wantError: nil,
 		},
 		{
 			name:      "too-large page_token",
-			req:       &ateapi.ListTagsRequest{Atespace: "ns1", Options: &ateapi.ListOptions{PageToken: strings.Repeat("x", 257)}},
-			wantError: field.ErrorList{field.TooLongCharacters(field.NewPath("options", "page_token"), "", 256).WithOrigin("maxLength")},
+			req:       &ateapi.ListTagsRequest{Atespace: "ns1", Options: &ateapi.ListOptions{PageToken: strings.Repeat("x", 513)}},
+			wantError: field.ErrorList{field.TooLongCharacters(field.NewPath("options", "page_token"), "", 512).WithOrigin("maxLength")},
 		},
 	}
 	gates := preview.NewForTest(t)

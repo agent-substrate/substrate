@@ -1,0 +1,117 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# The suite renders every template, so a new Deployment or DaemonSet fails it
+# until the workload renders its component's nodeSelector and the suite sets
+# that value.
+suite: Node selectors
+templates:
+- "*.yaml"
+release:
+  name: substrate
+  namespace: ate-system
+# Without the required values the render fails, and skipEmptyTemplates then
+# skips every assertion.
+set:
+  ateApi.snapshotLocation: gs://snapshots/
+  objectStorePlugin.transferServiceAccount: snapshot-transfer@example.iam.gserviceaccount.com
+tests:
+- it: runs the certificate controller on Linux nodes by default
+  template: pod-certificate-controller.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - equal:
+      path: spec.template.spec.nodeSelector
+      value:
+        kubernetes.io/os: linux
+- it: renders no nodeSelector on the other Deployments by default
+  set:
+    podcertificateController.enabled: false
+  documentSelector:
+    path: kind
+    value: Deployment
+    skipEmptyTemplates: true
+    matchMany: true
+  asserts:
+  - notExists:
+      path: spec.template.spec.nodeSelector
+- it: sets the nodeSelector of every Deployment with the envoy data plane
+  set: &selectors
+    podcertificateController.nodeSelector: {kubernetes.io/os: null, pool: system}
+    ateApi.nodeSelector: {pool: system}
+    ateIdpServer.nodeSelector: {pool: system}
+    ateController.nodeSelector: {pool: system}
+    credentialProvider.nodeSelector: {pool: system}
+    atenetRouter.nodeSelector: {pool: system}
+    atenetEgress.nodeSelector: {pool: system}
+    atelet.nodeSelector: {pool: system}
+    bootstrap.nodeSelector: {pool: system}
+  documentSelector:
+    path: kind
+    value: Deployment
+    skipEmptyTemplates: true
+    matchMany: true
+  asserts:
+  - equal:
+      path: spec.template.spec.nodeSelector
+      value: {pool: system}
+- it: sets the nodeSelector of every Deployment with the agentgateway data plane
+  set:
+    <<: *selectors
+    atenetDataPlane: agentgateway
+  documentSelector:
+    path: kind
+    value: Deployment
+    skipEmptyTemplates: true
+    matchMany: true
+  asserts:
+  - equal:
+      path: spec.template.spec.nodeSelector
+      value: {pool: system}
+- it: sets the nodeSelector of every DaemonSet
+  set: *selectors
+  documentSelector:
+    path: kind
+    value: DaemonSet
+    skipEmptyTemplates: true
+    matchMany: true
+  asserts:
+  - equal:
+      path: spec.template.spec.nodeSelector
+      value: {pool: system}
+- it: sets the nodeSelector of every Job
+  set: *selectors
+  documentSelector:
+    path: kind
+    value: Job
+    skipEmptyTemplates: true
+    matchMany: true
+  asserts:
+  - equal:
+      path: spec.template.spec.nodeSelector
+      value: {pool: system}
+- it: adds the labels of nodeSelector to the Linux label of the certificate controller
+  set:
+    podcertificateController.nodeSelector.pool: system
+  template: pod-certificate-controller.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - equal:
+      path: spec.template.spec.nodeSelector
+      value:
+        kubernetes.io/os: linux
+        pool: system

@@ -1716,6 +1716,7 @@ func TestValidateVolume(t *testing.T) {
 			obj: systemInfo(metadata(
 				item(fieldName, "name"),
 				item(ateletpb.ActorMetadataField_ACTOR_METADATA_FIELD_UID, "ids/uid"),
+				item(ateletpb.ActorMetadataField_ACTOR_METADATA_FIELD_ACTIVATION_UID, "ids/activation-uid"),
 			)),
 		}, {
 			name: "actor metadata: empty items",
@@ -1731,7 +1732,7 @@ func TestValidateVolume(t *testing.T) {
 			want: field.ErrorList{field.Required(itemsPath.Index(0).Child("field"), "")},
 		}, {
 			name: "actor metadata: field outside the enum",
-			obj:  systemInfo(metadata(item(ateletpb.ActorMetadataField(4), "a"))),
+			obj:  systemInfo(metadata(item(ateletpb.ActorMetadataField(5), "a"))),
 			want: field.ErrorList{field.Invalid(itemsPath.Index(0).Child("field"), nil, "").WithOrigin("maximum")},
 		}, {
 			name: "actor metadata: escaping item path",

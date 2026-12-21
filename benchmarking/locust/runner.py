@@ -32,6 +32,7 @@ import argparse
 from collections.abc import Iterator
 import contextlib
 import csv
+import dataclasses
 import functools
 import json
 import logging
@@ -64,6 +65,7 @@ from common.observers import (
     finish_observers,
     start_observers,
 )
+from golden_snapshot import append_golden_snapshots
 from server_telemetry import extract_and_record_server_telemetry
 from phase_breakdown import append_phase_breakdown
 from ladder_steps import append_ladder_steps
@@ -114,8 +116,8 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument(
         "--dest",
-        required=True,
-        help="Root destination (gs://bucket/path or local path)",
+        default=None,
+        help="Root destination (gs://bucket/path or local path); omit to skip uploads",
     )
     p.add_argument(
         "--run-ts",
@@ -242,7 +244,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--status-configmap",
         default=None,
-        help="If set, write status.json to this ConfigMap in the benchmarking namespace.",
+        help="If set, write status.json and (when within 1 MiB) stats.jsonl to this ConfigMap in the benchmarking namespace.",
     )
     args, extra = p.parse_known_args()
     args.locust_extra = extra
@@ -370,10 +372,18 @@ def prepare_evaluations(
             raise ImportError(error)
 
         return _missing_evaluate
+    identity = rundir.identity_from_uri(uri)
+    if args.dest:
+        run_of = rundir.same_invocation(uri, tmp)
+    else:
+        identity = dataclasses.replace(identity, uri="")
+        def run_of(test: str) -> "evaluate.BenchmarkRunContext":
+            raise LookupError(f"no run of {test}: from_test needs --dest")
+
     run = evaluate.BenchmarkRunContext(
-        rundir.identity_from_uri(uri),
+        identity,
         evaluate.LocalArtifacts(artifacts_dir),
-        run_of=rundir.same_invocation(uri, tmp),
+        run_of=run_of,
     )
     try:
         return evaluate.prepare(evaluations, run).evaluate
@@ -642,12 +652,28 @@ def read_evictions(
 
 STATUS_CONFIGMAP_NAMESPACE = "benchmarking"
 STATUS_CONFIGMAP_TIMEOUT_SECONDS = 15
+CONFIGMAP_MAX_BYTES = 1_048_576
 
 
-def write_status_configmap(cm_name: str, status_json: str) -> None:
-    """Write status.json to a ConfigMap in STATUS_CONFIGMAP_NAMESPACE."""
+def write_status_configmap(
+    cm_name: str, status_json: str, stats_jsonl: str | None = None
+) -> None:
+    """Write status.json (and stats.jsonl when within 1 MiB) to a ConfigMap."""
     if not load_kube_config():
         raise RuntimeError("no Kubernetes credentials available")
+
+    data = {"status.json": status_json}
+    if stats_jsonl is not None:
+        stats_bytes = len(stats_jsonl.encode("utf-8"))
+        total_bytes = len(status_json.encode("utf-8")) + stats_bytes
+        if total_bytes <= CONFIGMAP_MAX_BYTES:
+            data["stats.jsonl"] = stats_jsonl
+        else:
+            print(
+                f"Warning: omitting stats.jsonl from status ConfigMap {cm_name} "
+                f"({stats_bytes} bytes; total {total_bytes} > {CONFIGMAP_MAX_BYTES})",
+                flush=True,
+            )
 
     v1 = client.CoreV1Api()
     body = client.V1ConfigMap(
@@ -656,7 +682,7 @@ def write_status_configmap(cm_name: str, status_json: str) -> None:
             namespace=STATUS_CONFIGMAP_NAMESPACE,
             labels={"app": "substrate-benchmark-runner"},
         ),
-        data={"status.json": status_json},
+        data=data,
     )
     v1.create_namespaced_config_map(
         STATUS_CONFIGMAP_NAMESPACE,
@@ -707,8 +733,12 @@ def main(work_root: Path = Path("/tmp")) -> None:
     # Hive partition values for the GCS layout, from the orchestrator's
     # --run-ts, which every run of one invocation shares.
     stored_at = now if args.run_ts is None else datetime.fromtimestamp(args.run_ts, timezone.utc)
+    # Without --dest nothing is uploaded, but evaluations still parse the
+    # test name and tag from this Hive run layout (rundir.identity_from_uri)
+    # so their stats.jsonl rows carry them (evaluator.py).
+    dest_root = args.dest.rstrip("/") if args.dest else "no-dest"
     prefix = (
-        f"{args.dest.rstrip('/')}/runs/{args.name}"
+        f"{dest_root}/runs/{args.name}"
         f"/run_date={stored_at.strftime('%Y-%m-%d')}/run_ts={int(stored_at.timestamp())}"
         f"/run_tag={args.tag}"
     )
@@ -731,7 +761,7 @@ def main(work_root: Path = Path("/tmp")) -> None:
     with open(logs_path, "w") as logs, open(traces_path, "w") as traces, _attach_observer_logging(logs):
         traces.write("\t".join(TRACE_COLUMNS) + "\n")
         traces.flush()
-        log_run_config(args, prefix, work_dir, logs)
+        log_run_config(args, prefix if args.dest else "(none, uploads skipped)", work_dir, logs)
         judge = prepare_evaluations(args, artifacts, prefix, work_dir / "evaluate", logs)
         # Worker pods around the run, for OOMKilled restarts and evictions.
         pods_before = read_worker_pods(args, logs)
@@ -802,6 +832,12 @@ def main(work_root: Path = Path("/tmp")) -> None:
                 )
             except Exception as e:
                 tee(logs, f"Warning: Failed to record cluster facts: {e}")
+
+        try:
+            n = append_golden_snapshots(jsonl_path, data_ts, args.tag, args.name)
+            tee(logs, f"Appended {n} golden_snapshot rows to {jsonl_path}")
+        except Exception as e:
+            tee(logs, f"Warning: Failed to record golden snapshot times: {e}")
 
         # A turnover run is measured from the end of its fill, past the
         # registration of its fleet: the server telemetry's steady window and
@@ -915,26 +951,30 @@ def main(work_root: Path = Path("/tmp")) -> None:
     status_json = json.dumps(status_payload, indent=2) + "\n"
     status_path.write_text(status_json, encoding="utf-8")
 
-    # Subdirectory files (observer output) upload after the run's own files, best-effort.
-    for src in sorted(
-        (p for p in artifacts.rglob("*") if p.is_file()),
-        key=lambda p: (p.parent != artifacts, p),
-    ):
-        dest = f"{prefix}/{src.relative_to(artifacts).as_posix()}"
-        try:
-            upload(src, dest)
-        except Exception as exc:
+    if args.dest:
+        # Subdirectory files (observer output) upload after the run's own files, best-effort.
+        for src in sorted(
+            (p for p in artifacts.rglob("*") if p.is_file()),
+            key=lambda p: (p.parent != artifacts, p),
+        ):
+            dest = f"{prefix}/{src.relative_to(artifacts).as_posix()}"
+            try:
+                upload(src, dest)
+            except Exception as exc:
+                if src.parent == artifacts:
+                    raise
+                print(f"Warning: failed to upload {src}: {exc}", flush=True)
+                continue
             if src.parent == artifacts:
-                raise
-            print(f"Warning: failed to upload {src}: {exc}", flush=True)
-            continue
-        if src.parent == artifacts:
-            print(f"Uploaded {src} -> {dest}", flush=True)
+                print(f"Uploaded {src} -> {dest}", flush=True)
 
     configmap_failed = False
     if args.status_configmap:
         try:
-            write_status_configmap(args.status_configmap, status_json)
+            stats_jsonl = (
+                jsonl_path.read_text(encoding="utf-8") if jsonl_path.exists() else None
+            )
+            write_status_configmap(args.status_configmap, status_json, stats_jsonl)
             print(
                 f"Wrote status ConfigMap {STATUS_CONFIGMAP_NAMESPACE}/{args.status_configmap}",
                 flush=True,

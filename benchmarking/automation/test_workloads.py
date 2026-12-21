@@ -225,7 +225,9 @@ class GluttonTest(unittest.TestCase):
         for name in glutton.TEMPLATES:
             with self.subTest(name=name):
                 cfg = {"templates": [name], "actorMemory": "1536Mi", "actorCPU": "250m"}
-                rendered, = glutton.render(cfg, otlp_endpoint="otel:4317", external_volume_class="csi-nfs")
+                rendered, = glutton.render(
+                    cfg, otlp_endpoint="otel:4317", external_volume_class="csi-nfs", glutton_node_image="repo/n@sha256:aa"
+                )
                 self.assertNotIn("${", rendered)
                 doc = yaml.safe_load(rendered)
                 self.assertEqual(doc["metadata"]["name"], name)
@@ -295,10 +297,10 @@ class GluttonTest(unittest.TestCase):
         delete.assert_called_once_with(["glutton-durdir-full"])
 
     def test_sweep_deletes_only_glutton_templates(self):
-        with mock.patch("actortemplates.names", return_value=["glutton", "sleep", "ate-env", "sweperf-a-1"]), \
+        with mock.patch("actortemplates.names", return_value=["glutton", "glutton-node", "sleep", "ate-env", "sweperf-a-1"]), \
              mock.patch("actortemplates.delete") as delete:
             glutton.sweep()
-        delete.assert_called_once_with(["glutton", "sleep"])
+        delete.assert_called_once_with(["glutton", "glutton-node", "sleep"])
 
 
 class AteEnvTest(unittest.TestCase):
@@ -355,6 +357,56 @@ class AteEnvTest(unittest.TestCase):
              mock.patch("actortemplates.delete") as delete:
             ate_env.sweep()
         delete.assert_called_once_with(["ate-env"])
+
+
+class GluttonNodeTest(unittest.TestCase):
+    def setUp(self):
+        # The sources and template are read relative to the repo root.
+        cwd = os.getcwd()
+        os.chdir(REPO_ROOT)
+        self.addCleanup(os.chdir, cwd)
+
+    def test_install_builds_the_image_and_applies_the_template(self):
+        with mock.patch.dict(os.environ, {"KO_DOCKER_REPO": "repo"}), \
+             mock.patch.object(glutton, "build_and_push", side_effect=lambda image, *_, **__: image) as build, \
+             mock.patch.object(glutton, "worker_arch", return_value="arm64"), \
+             mock.patch.object(glutton, "run", return_value=mock.Mock(
+                 stdout="other/glutton-node@sha256:aa\nrepo/glutton-node@sha256:bb\n")), \
+             mock.patch("actortemplates.apply") as apply:
+            glutton.install({"templates": ["glutton-node"], "actorMemory": "1Gi", "actorCPU": "1.5", "workerWaitTimeout": 900})
+        build.assert_called_once_with(
+            f"repo/glutton-node:{glutton.glutton_node_source_hash()}-arm64",
+            "benchmarking/workloads/glutton-node/Dockerfile",
+            platform="linux/arm64",
+        )
+        (manifest,), timeout = apply.call_args.args
+        self.assertEqual(timeout, 900)
+        self.assertNotIn("${", manifest)
+        template = yaml.safe_load(manifest)
+        self.assertEqual(template["metadata"]["name"], "glutton-node")
+        container = template["containers"][0]
+        self.assertEqual(container["image"], "repo/glutton-node@sha256:bb")
+        self.assertIn("--max-old-space-size=1024", container["command"])
+        self.assertEqual(template["resources"]["limits"], {"cpuMillicores": "1500", "memoryBytes": str(2**30)})
+
+    def test_install_without_repo_fails(self):
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch("actortemplates.apply") as apply, \
+             self.assertRaisesRegex(RuntimeError, "KO_DOCKER_REPO"):
+            glutton.install({"templates": ["glutton-node"]})
+        apply.assert_not_called()
+
+    def test_other_templates_build_no_image(self):
+        with mock.patch.object(glutton, "build_and_push") as build, \
+             mock.patch("actortemplates.otlp_endpoint", return_value="otel:4317"), \
+             mock.patch("actortemplates.apply"):
+            glutton.install({})
+        build.assert_not_called()
+
+    def test_no_pushed_digest(self):
+        with mock.patch.object(glutton, "run", return_value=mock.Mock(stdout="")), \
+             self.assertRaisesRegex(RuntimeError, "no repo/glutton-node digest"):
+            glutton.pushed_digest("repo/glutton-node", "repo/glutton-node:t")
 
 
 if __name__ == "__main__":

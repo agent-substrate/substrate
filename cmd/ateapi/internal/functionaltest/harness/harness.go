@@ -179,7 +179,7 @@ func New(t *testing.T, opts ...Option) *Harness {
 		AteletNamespace: ns,
 		AteletSPIFFEID:  installdefaults.AteletSPIFFEID(ns),
 		// Atelets are dialed in memory and without TLS, through the real
-		// lookup, dial and connection-cache path.
+		// lookup, dial and connection-pool path.
 		AteletDialerOptions: []controlapi.DialerOption{
 			controlapi.WithDialCredentials(func(string) (credentials.TransportCredentials, error) {
 				return insecure.NewCredentials(), nil

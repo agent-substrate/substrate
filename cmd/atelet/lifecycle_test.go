@@ -339,7 +339,9 @@ func runLocalSnapshotGC(t *testing.T, fidelity ateletpb.SnapshotFidelity, useDir
 	sandboxRec := testSandboxRecord(release)
 	spec := &ateletpb.WorkloadSpec{
 		Containers: []*ateletpb.Container{{Name: "app", Image: pinnedImage, Command: []string{"/bin/app"}}},
+		Volumes:    []*ateletpb.Volume{{Name: "meta", SystemInfo: metadataVolumeSpec()}},
 	}
+	activationUIDFile := filepath.Join(ateletpath.SystemInfoVolumeRoot(actorUID, "meta"), "identity", "activation-uid")
 
 	advertiseRuntime(t, s, sandboxRec)
 	runResp, err := s.Run(ctx, &ateletpb.RunRequest{
@@ -366,6 +368,9 @@ func runLocalSnapshotGC(t *testing.T, fidelity ateletpb.SnapshotFidelity, useDir
 	worker.mu.Unlock()
 	if runUID != activationUID {
 		t.Errorf("RunWorkload activation_uid = %q, want %q", runUID, activationUID)
+	}
+	if got, err := os.ReadFile(activationUIDFile); err != nil || string(got) != activationUID {
+		t.Errorf("after Run: activation-uid file = %q (err %v), want %q", got, err, activationUID)
 	}
 
 	// Async suspend: a deferred checkpoint, which leaves the snapshot on this node.
@@ -425,6 +430,9 @@ func runLocalSnapshotGC(t *testing.T, fidelity ateletpb.SnapshotFidelity, useDir
 	worker.mu.Unlock()
 	if restoredUID != restoreUID {
 		t.Errorf("RestoreWorkload activation_uid = %q, want %q", restoredUID, restoreUID)
+	}
+	if got, err := os.ReadFile(activationUIDFile); err != nil || string(got) != restoreUID {
+		t.Errorf("after Restore: activation-uid file = %q (err %v), want %q", got, err, restoreUID)
 	}
 	if got := worker.restored["checkpoint.img"]; got != "guest-memory" {
 		t.Fatalf("restore staged %q for worker, want the pause snapshot's %q", got, "guest-memory")
@@ -674,7 +682,7 @@ func TestActivationFailureBeforeRegistration(t *testing.T) {
 			spec := &ateletpb.WorkloadSpec{Volumes: []*ateletpb.Volume{{
 				Name: "trust", SystemInfo: trustVolumeSpec("ca.pem"),
 			}}}
-			registered, err := refresher.Register(actorUID, resources.ActorRef{Atespace: "team-a", Name: "actor-1"}, systemInfoVolumesFor(actorUID, spec))
+			registered, err := refresher.Register(actorUID, resources.ActorRef{Atespace: "team-a", Name: "actor-1"}, "", systemInfoVolumesFor(actorUID, spec))
 			if err != nil {
 				t.Fatal(err)
 			}

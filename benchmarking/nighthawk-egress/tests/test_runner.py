@@ -14,6 +14,8 @@
 
 """Unit tests for benchmarking/nighthawk-egress/runner.py."""
 
+import contextlib
+import io
 import json
 from pathlib import Path
 import re
@@ -27,7 +29,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import runner
 
-ARGS = ["--name", "test", "--tag", "tag1", "--dest", "gs://b/p", "--envoy-cpu", "1"]
 DEST_RE = re.compile(r"gs://b/p/runs/test/run_date=\d{4}-\d{2}-\d{2}/run_ts=\d+/run_tag=tag1/(.+)")
 CLIENT_LINE = "[adaptive] stage done\n"
 
@@ -66,6 +67,7 @@ def _run_main(
     parse_error=None,
     status_configmap=None,
     cm_error=None,
+    dest="gs://b/p",
 ):
     """Runs runner.main with Nighthawk mocked out. The client writes its
     output file only when output is given. Returns the exit code and the mocks.
@@ -76,19 +78,23 @@ def _run_main(
         (work_dir / "output.textproto").write_text("fake output textproto")
     sent = {}
     events = []
+    cm_calls = []
 
-    def fake_upload(src, dest):
+    def fake_upload(src, dest_uri):
         events.append(f"upload:{src.name}")
         sent[src.name] = src.read_text()
         if src.name in failed_uploads:
             raise OSError("bucket gone")
 
-    def fake_write_cm(cm_name, status_json):
+    def fake_write_cm(cm_name, status_json, stats_jsonl=None):
         events.append(f"cm:{cm_name}")
+        cm_calls.append((cm_name, status_json, stats_jsonl))
         if cm_error is not None:
             raise cm_error
 
-    argv = [*ARGS, "--mode", mode]
+    argv = ["--name", "test", "--tag", "tag1", "--envoy-cpu", "1", "--mode", mode]
+    if dest is not None:
+        argv += ["--dest", dest]
     if status_configmap is not None:
         argv += ["--status-configmap", status_configmap]
 
@@ -102,7 +108,7 @@ def _run_main(
         patch("runner.spec_dict_to_textproto", return_value="fake textproto") as spec,
     ):
         got = runner.main(argv)
-    return got, {"upload": upload, "write_cm": write_cm, "popen": popen, "wait": wait, "spec": spec, "sent": sent, "events": events}
+    return got, {"upload": upload, "write_cm": write_cm, "popen": popen, "wait": wait, "spec": spec, "sent": sent, "events": events, "cm_calls": cm_calls}
 
 
 class TestRunner(unittest.TestCase):
@@ -283,6 +289,39 @@ class TestRunner(unittest.TestCase):
         self.assertEqual(got, 1)
         self.assertIn("status.json", mocks["sent"])
         self.assertGreater(mocks["events"].index("cm:job-1"), mocks["events"].index("upload:status.json"))
+
+    def test_optional_dest_and_configmap_stats(self):
+        cases = [
+            ("with dest and stats", "gs://b/p", {"output": SAMPLE_OUTPUT}, 0, True, True),
+            ("no dest with stats", None, {"output": SAMPLE_OUTPUT}, 0, False, True),
+            ("empty dest with stats", "", {"output": SAMPLE_OUTPUT}, 0, False, True),
+            ("failed run without stats", None, {"client_exit": 3}, 1, False, False),
+        ]
+        for label, dest, kwargs, want_exit, want_upload, want_stats in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    got, mocks = _run_main(
+                        Path(tmp), "http", dest=dest, status_configmap="job-1", **kwargs
+                    )
+                self.assertEqual(got, want_exit)
+                self.assertEqual(mocks["upload"].called, want_upload)
+                if want_upload:
+                    self.assertIn("Uploading to ", out.getvalue())
+                else:
+                    self.assertNotIn("Uploading to ", out.getvalue())
+                self.assertEqual(len(mocks["cm_calls"]), 1)
+                cm_name, status_json, stats_jsonl = mocks["cm_calls"][0]
+                self.assertEqual(cm_name, "job-1")
+                self.assertEqual(
+                    set(json.loads(status_json)),
+                    {"adaptive_client_exit_code", "slo_max_rps", "failures"},
+                )
+                if want_stats:
+                    self.assertIsNotNone(stats_jsonl)
+                    self.assertIn("nighthawk_testing", stats_jsonl)
+                else:
+                    self.assertIsNone(stats_jsonl)
 
 
 if __name__ == "__main__":

@@ -32,13 +32,17 @@ contract). The flow, with the type hooks marked:
         [hook: workloads].
      c. Sweep leftover runner ConfigMaps, render the type's Job template
         [hooks: job_tmpl, job_subs], submit it, wait, tail logs, read
-        status.json from the Job's ConfigMap, and delete the Job and ConfigMap.
+        status.json and optional stats.jsonl from the Job's ConfigMap,
+        delete the Job and ConfigMap, and save status.json and
+        stats.jsonl under --out when set.
      d. Uninstall the test's workloads [hook: uninstall_workloads], then
         tear substrate + workloads down again [hook:
         teardown_workloads] so tests don't pollute each other, dispatch
-        matching alerts from status.json, and drop the copied env file so the
-        next test can't inherit this one's cluster.
-  4. Exit non-zero if any test didn't complete.
+        matching alerts from status.json, and drop the copied env file so
+        the next test can't inherit this one's cluster.
+  4. Print a one-line status per test, then per-test details (out/uri
+     paths, plus stats.jsonl rows when --dest is unset), optional JUnit
+     XML, and exit non-zero if any test didn't complete.
 """
 
 import argparse
@@ -54,12 +58,15 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from alerts import context_matches, dispatch_alerts, load_alarm_bells
+import summary
 from testtypes import TYPES
 from workloads import sweep_all as sweep_all_workloads
 from util import (
@@ -105,8 +112,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument(
         "--dest",
-        required=True,
-        help="Root destination for results (passed through to runner.py --dest)",
+        default=None,
+        help="Root destination for results (passed through to runner.py --dest); omit to skip uploads and print each test's stats.jsonl rows",
+    )
+    p.add_argument(
+        "--out",
+        default=None,
+        help="Directory to write each test's status.json and stats.jsonl",
     )
     p.add_argument(
         "--tests",
@@ -180,6 +192,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "env_file",
         "manifests_dir",
         "junit_output",
+        "out",
     ):
         if getattr(args, name):
             setattr(args, name, os.path.abspath(getattr(args, name)))
@@ -451,6 +464,33 @@ def run_metadata() -> dict[str, Any]:
     if raw:
         md.update(_json_object(raw, "BENCHMARK_METADATA"))
     return md
+
+
+# ate-setup's pinned microVM releases, relative to the substrate checkout.
+MICROVM_STEPS_GO = "cmd/ate-setup/internal/steps/microvm.go"
+
+
+def microvm_versions(substrate_dir: str = ".") -> dict[str, str]:
+    """The Kata and Cloud Hypervisor releases ate-setup installs, read from
+    the checkout the orchestrator deployed."""
+    src = (Path(substrate_dir) / MICROVM_STEPS_GO).read_text()
+    out = {}
+    for key, const in (
+        ("kata_version", "defaultKataVersion"),
+        ("cloud_hypervisor_version", "defaultCloudHypervisorVersion"),
+    ):
+        m = re.search(rf'\b{const}\s*=\s*"([^"]+)"', src)
+        if not m:
+            raise ValueError(f"{const} not found in {MICROVM_STEPS_GO}")
+        out[key] = m.group(1)
+    return out
+
+
+def dataplane_metadata(test: dict[str, Any]) -> dict[str, Any]:
+    """The sandbox releases a test runs, for the runner's --metadata."""
+    if test.get("sandboxClass") == "microvm":
+        return microvm_versions()
+    return {}
 
 
 def split_metadata_flag(test: dict[str, Any]) -> tuple[list[Any], dict[str, Any]]:
@@ -787,8 +827,42 @@ def teardown_test_workloads(test_types: Iterable[str]) -> list[str]:
     return failures
 
 
-def read_status_configmap(name: str) -> dict[str, Any] | None:
-    """Read status.json from ConfigMap name in NAMESPACE, or None if absent or not a JSON object; raises json.JSONDecodeError on invalid JSON."""
+@dataclass(frozen=True)
+class ConfigMapData:
+    """Contents read from a runner's status ConfigMap."""
+
+    status: dict[str, Any]
+    raw_status: str
+    stats_jsonl: str | None = None
+
+
+def run_relpath(name: str, run_ts: int, tag: str) -> str:
+    """Return the Hive-partitioned relative path for a test run.
+
+    Keep this layout in sync with all three runners and
+    benchmarking/evaluate/rundir.py's RUN_PATH.
+    """
+    run_date = datetime.fromtimestamp(run_ts, timezone.utc).strftime("%Y-%m-%d")
+    return f"runs/{name}/run_date={run_date}/run_ts={run_ts}/run_tag={tag}"
+
+
+def run_uri(dest: str | None, name: str, run_ts: int, tag: str) -> str | None:
+    """Return the run's URI under dest, or None when dest is unset or empty."""
+    if not dest:
+        return None
+    return f"{dest.rstrip('/')}/{run_relpath(name, run_ts, tag)}"
+
+
+def write_run_output(run_dir: Path, cm_data: ConfigMapData) -> None:
+    """Write status.json and stats.jsonl (when present) into run_dir."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "status.json").write_bytes(cm_data.raw_status.encode("utf-8"))
+    if cm_data.stats_jsonl is not None:
+        (run_dir / "stats.jsonl").write_bytes(cm_data.stats_jsonl.encode("utf-8"))
+
+
+def read_status_configmap(name: str) -> ConfigMapData | None:
+    """Read status.json and optional stats.jsonl from ConfigMap name in NAMESPACE, or None if absent or invalid shape; raises json.JSONDecodeError on invalid JSON."""
     r = subprocess.run(
         ["kubectl", "get", "configmap", name, "-n", NAMESPACE, "-o", "json"],
         capture_output=True,
@@ -802,7 +876,8 @@ def read_status_configmap(name: str) -> dict[str, Any] | None:
         )
         return None
     cm = json.loads(r.stdout)
-    raw = cm.get("data", {}).get("status.json")
+    data = cm.get("data") or {}
+    raw = data.get("status.json")
     if raw is None:
         print(f"Warning: ConfigMap {name} missing status.json key", flush=True)
         return None
@@ -810,17 +885,17 @@ def read_status_configmap(name: str) -> dict[str, Any] | None:
     if not isinstance(parsed, dict):
         print(f"Warning: ConfigMap {name} status.json is not a JSON object", flush=True)
         return None
-    return parsed
+    return ConfigMapData(status=parsed, raw_status=raw, stats_jsonl=data.get("stats.jsonl"))
 
 
 def run_test(
     test: dict[str, Any],
     image: str,
-    dest: str,
+    dest: str | None,
     commit: str,
     run_ts: int,
     manifests_dir: str = MANIFESTS_DIR,
-) -> tuple[str, dict[str, Any] | None]:
+) -> tuple[str, ConfigMapData | None]:
     name = test["name"]
     job = job_name(name, commit)
     subs = {
@@ -828,7 +903,6 @@ def run_test(
         "IMAGE": image,
         "TAG": commit,
         "NAME": name,
-        "DEST": dest,
         "RUN_TS": run_ts,
     }
     mod = TYPES[test_type(test)]
@@ -840,10 +914,12 @@ def run_test(
     # flag; the test's keys win over the run's.
     if test_type(test) == "locust":
         flags, own = split_metadata_flag(test)
-        flags += ["--metadata", json.dumps({**run_metadata(), **own})]
+        flags += ["--metadata", json.dumps({**run_metadata(), **dataplane_metadata(test), **own})]
         # The whole entry, so runner features (such as observers or evaluations)
         # read what they need without adding a new flag per field.
         flags += ["--test-entry", json.dumps(test)]
+    if dest:
+        flags += ["--dest", dest]
     manifest = render_template(tmpl, subs, flags)
     wait_for_no_active_runners()
     run_no_check(
@@ -863,7 +939,7 @@ def run_test(
         ["kubectl", "apply", "-f", "-"], input=manifest, text=True, check=True
     )
     timeout = parse_duration_seconds(test["duration"]) + 1800
-    status_data = None
+    cm_data = None
     try:
         result = wait_for_job(job, timeout)
         print(f"Job {job} result: {result}", flush=True)
@@ -871,7 +947,7 @@ def run_test(
             ["kubectl", "logs", f"job/{job}", "-n", NAMESPACE, "--tail=500"]
         )
         try:
-            status_data = read_status_configmap(job)
+            cm_data = read_status_configmap(job)
         except Exception as e:
             print(
                 f"Warning: failed to parse results ConfigMap {job}: {e}",
@@ -884,17 +960,17 @@ def run_test(
         run_no_check(
             ["kubectl", "delete", "configmap", job, "-n", NAMESPACE, "--ignore-not-found"]
         )
-    return result, status_data
+    return result, cm_data
 
 
 def write_junit_xml(
     path: str,
-    results: list[tuple[str, str, float, str | None]],
+    results: list[summary.TestSummary],
     classname: str = "substrate.benchmarks",
 ) -> None:
     total_tests = len(results)
-    failures = sum(1 for _, status, _, _ in results if status != "complete")
-    total_time = sum(duration for _, _, duration, _ in results)
+    failures = sum(1 for item in results if item.status != "complete")
+    total_time = sum(item.duration for item in results)
 
     testsuite = ET.Element(
         "testsuite",
@@ -905,21 +981,22 @@ def write_junit_xml(
         time=f"{total_time:.2f}",
     )
 
-    for name, status, duration, failure_msg in results:
+    for item in results:
         testcase = ET.SubElement(
             testsuite,
             "testcase",
-            name=name,
+            name=item.name,
             classname=classname,
-            time=f"{duration:.2f}",
+            time=f"{item.duration:.2f}",
         )
-        if status != "complete":
+        if item.status != "complete":
+            msg = item.failure_msg or f"Test failed with status: {item.status}"
             failure = ET.SubElement(
                 testcase,
                 "failure",
-                message=failure_msg or f"Test failed with status: {status}",
+                message=msg,
             )
-            failure.text = failure_msg or f"Test failed with status: {status}"
+            failure.text = msg
 
     tree = ET.ElementTree(testsuite)
     ET.indent(tree, space="  ", level=0)
@@ -943,6 +1020,13 @@ def main() -> None:
         check_env_files(tests, args, substrate_dir)
     except (ValueError, ImportError) as e:
         sys.exit(str(e))
+    if args.out:
+        try:
+            Path(args.out).mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryFile(dir=args.out):
+                pass
+        except OSError as e:
+            sys.exit(f"--out {args.out}: {e}")
 
     # Keep a private kubeconfig for both credential discovery and existing targets.
     kubeconfig_dir = tempfile.TemporaryDirectory(prefix="orchestrator-")
@@ -984,11 +1068,20 @@ def main() -> None:
 
     print("\n=== summary ===", flush=True)
     failed = 0
-    for name, status, duration, failure_msg in results:
-        detail = f": {failure_msg}" if failure_msg else ""
-        print(f"  {name}: {status} ({duration:.2f}s){detail}", flush=True)
-        if status != "complete":
+    for item in results:
+        print(summary.render_status_line(item), flush=True)
+        if item.status != "complete":
             failed += 1
+    detail_blocks = [
+        lines
+        for item in results
+        if (lines := summary.render_test_details(item, stats=not args.dest))
+    ]
+    if detail_blocks:
+        print("\n=== details ===", flush=True)
+        for lines in detail_blocks:
+            for line in lines:
+                print(line, flush=True)
 
     if args.junit_output:
         print(f"Writing JUnit XML report to {args.junit_output}", flush=True)
@@ -1004,7 +1097,7 @@ def run_tests(
     run_ts: int,
     kubeconfig: Path,
     alarm_bells: dict[str, Any],
-) -> list[tuple[str, str, float, str | None]]:
+) -> list[summary.TestSummary]:
     substrate_dir = args.substrate_dir or SUBSTRATE_DIR
     # Per-env-file caches: re-running setup for the same env file is
     # wasted work, so we track what was last set up and only redo it when
@@ -1015,7 +1108,7 @@ def run_tests(
     last_env_file = None
     target_env: dict[str, str] = {}
     images: dict[str, str] = {}
-    results = []
+    results: list[summary.TestSummary] = []
 
     for i, test in enumerate(tests):
         env_file = env_file_for(test, args)
@@ -1039,7 +1132,16 @@ def run_tests(
                     last_env_file = env_file
             except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as e:
                 print(f"Failed to prepare env file {env_file}: {e}", flush=True)
-                results.append((test["name"], "config-error", 0.0, str(e)))
+                results.append(
+                    summary.TestSummary(
+                        name=test["name"],
+                        status="config-error",
+                        duration=0.0,
+                        tag=tag,
+                        failure_msg=str(e),
+                        ran=False,
+                    )
+                )
                 continue
 
             os.environ.update(target_env)
@@ -1066,19 +1168,32 @@ def run_tests(
             sweep_failures = sweep_all_workloads() + teardown_test_workloads(TYPES)
             teardown_substrate(cluster_args)
             if sweep_failures:
-                results.append((test["name"], "sweep-error", 0.0, "; ".join(["not run", *sweep_failures])))
+                results.append(
+                    summary.TestSummary(
+                        name=test["name"],
+                        status="sweep-error",
+                        duration=0.0,
+                        tag=tag,
+                        failure_msg="; ".join(["not run", *sweep_failures]),
+                        ran=False,
+                    )
+                )
                 continue
 
             status = "error"
             failure_msg = None
-            status_data = None
+            cm_data: ConfigMapData | None = None
+            ran = False
+            out_failure = None
+            written_out_dir = None
             start_time = time.time()
             try:
                 deploy_substrate([*substrate_args(test), *cluster_args])
                 TYPES[ttype].pre_test(test)
                 TYPES[ttype].workloads(test)
                 try:
-                    status, status_data = run_test(
+                    ran = True
+                    status, cm_data = run_test(
                         test,
                         images[ttype],
                         args.dest,
@@ -1088,9 +1203,17 @@ def run_tests(
                     )
                     if status != "complete":
                         failure_msg = f"Test finished with status: {status}"
-                    elif status_data is None:
+                    elif cm_data is None:
                         status = "missing-status"
                         failure_msg = "Runner completed without writing results ConfigMap"
+                    if args.out and cm_data is not None:
+                        run_out_dir = Path(args.out) / run_relpath(test["name"], run_ts, tag)
+                        try:
+                            write_run_output(run_out_dir, cm_data)
+                            written_out_dir = str(run_out_dir)
+                        except Exception as e:
+                            print(f"Failed to write output for {test['name']}: {e}", flush=True)
+                            out_failure = f"writing output failed: {e}"
                 except Exception as e:
                     print(f"Test {test['name']} crashed: {e}", flush=True)
                     failure_msg = str(e)
@@ -1107,15 +1230,18 @@ def run_tests(
                     sweep_all_workloads()
                 teardown_failures = teardown_test_workloads([ttype])
                 teardown_substrate(cluster_args)
+
             # A failed uninstall or teardown can leave state behind, such as
-            # templates and their snapshots, so the test is reported as
-            # failed, with those failures added to any failure it already had.
-            failures = [m for m in [uninstall_failure, *teardown_failures] if m]
+            # templates and their snapshots. A failed --out write leaves local
+            # results missing, so any of these failures marks the test failed
+            # alongside any earlier error.
+            failures = [m for m in [uninstall_failure, *teardown_failures, out_failure] if m]
             if failures:
                 status = "error" if status == "complete" else status
                 failure_msg = "; ".join(m for m in [failure_msg, *failures] if m)
 
-            if status_data is not None:
+            if cm_data is not None:
+                status_data = cm_data.status
                 eval_error = status_data.get("evaluation_error")
                 if eval_error:
                     print(
@@ -1140,7 +1266,19 @@ def run_tests(
                     else:
                         failure_msg = f"{failure_msg}; Alerts failed: {joined}"
             duration = time.time() - start_time
-            results.append((test["name"], status, duration, failure_msg))
+            results.append(
+                summary.TestSummary(
+                    name=test["name"],
+                    status=status,
+                    duration=duration,
+                    tag=tag,
+                    failure_msg=failure_msg,
+                    stats_jsonl=cm_data.stats_jsonl if cm_data is not None else None,
+                    out_dir=written_out_dir,
+                    uri=run_uri(args.dest, test["name"], run_ts, tag) if ran else None,
+                    ran=ran,
+                )
+            )
         finally:
             # Drop the copied .ate-dev-env.sh so the next test cannot
             # accidentally inherit this one's cluster/project if the next

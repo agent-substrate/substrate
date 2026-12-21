@@ -792,6 +792,60 @@ func TestDefaultRPCPermissions_MalformedIdentifierFailsClosed(t *testing.T) {
 			req:        &ateapi.DeleteTagRequest{Tag: &ateapi.ObjectRef{Atespace: "team-a"}},
 			wantField:  "tag.name",
 		},
+		{
+			name:       "GetExternalVolume without an atespace",
+			fullMethod: ateapi.Control_GetExternalVolume_FullMethodName,
+			req:        &ateapi.GetExternalVolumeRequest{ExternalVolume: &ateapi.ObjectRef{Name: "ctx"}},
+			wantField:  "external_volume.atespace",
+		},
+		{
+			name:       "GetExternalVolume without a name",
+			fullMethod: ateapi.Control_GetExternalVolume_FullMethodName,
+			req:        &ateapi.GetExternalVolumeRequest{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a"}},
+			wantField:  "external_volume.name",
+		},
+		{
+			name:       "ListExternalVolumes with an invalid atespace",
+			fullMethod: ateapi.Control_ListExternalVolumes_FullMethodName,
+			req:        &ateapi.ListExternalVolumesRequest{Atespace: "Team-A"},
+			wantField:  "atespace",
+		},
+		{
+			name:       "ListUsableExternalVolumes without an atespace",
+			fullMethod: ateapi.Control_ListUsableExternalVolumes_FullMethodName,
+			req:        &ateapi.ListUsableExternalVolumesRequest{},
+			wantField:  "atespace.name",
+		},
+		{
+			name:       "ListUsableExternalVolumes with an invalid atespace name",
+			fullMethod: ateapi.Control_ListUsableExternalVolumes_FullMethodName,
+			req:        &ateapi.ListUsableExternalVolumesRequest{Atespace: &ateapi.ObjectRef{Name: "Team-B"}},
+			wantField:  "atespace.name",
+		},
+		{
+			name:       "GetExternalVolumeReferencePolicy without an external volume",
+			fullMethod: ateapi.Control_GetExternalVolumeReferencePolicy_FullMethodName,
+			req:        &ateapi.GetExternalVolumeReferencePolicyRequest{},
+			wantField:  "external_volume.atespace",
+		},
+		{
+			name:       "CreateExternalVolumeReferencePolicy without a volume name",
+			fullMethod: ateapi.Control_CreateExternalVolumeReferencePolicy_FullMethodName,
+			req:        &ateapi.CreateExternalVolumeReferencePolicyRequest{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a"}},
+			wantField:  "external_volume.name",
+		},
+		{
+			name:       "UpdateExternalVolumeReferencePolicy with an invalid volume name",
+			fullMethod: ateapi.Control_UpdateExternalVolumeReferencePolicy_FullMethodName,
+			req:        &ateapi.UpdateExternalVolumeReferencePolicyRequest{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "a b"}},
+			wantField:  "external_volume.name",
+		},
+		{
+			name:       "DeleteExternalVolumeReferencePolicy without an atespace",
+			fullMethod: ateapi.Control_DeleteExternalVolumeReferencePolicy_FullMethodName,
+			req:        &ateapi.DeleteExternalVolumeReferencePolicyRequest{ExternalVolume: &ateapi.ObjectRef{Name: "ctx"}},
+			wantField:  "external_volume.atespace",
+		},
 	}
 
 	for _, tc := range tests {

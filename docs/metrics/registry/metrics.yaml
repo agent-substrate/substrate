@@ -769,7 +769,13 @@ groups:
         brief: >
           The high-water mark of ate.stats.memory.usage, in bytes, as the
           source reports it.
-        note: Logs only. Absent when the source cannot report one. The cgroup source restarts it on a restore; the guest-agent source does not.
+        note: >
+          Logs only. Absent when the source cannot report one. The cgroup
+          source restarts it on a restore; the guest-agent source does not.
+          After a failed checkpoint, the cgroup source can report the peak
+          from before the checkpoint, raised by the usage it has sampled
+          since. It does so while the kernel's peak still counts the
+          checkpoint's page cache.
         examples: [50331648]
       - id: ate.stats.memory.working_set
         stability: development

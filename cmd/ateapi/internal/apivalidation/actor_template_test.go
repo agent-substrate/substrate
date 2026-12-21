@@ -1069,6 +1069,13 @@ func TestValidateActorTemplate(t *testing.T) {
 		},
 		want: field.ErrorList{field.Invalid(field.NewPath("containers").Index(0).Child("resources", "limits", "memory_bytes"), nil, "").WithOrigin("minimum")},
 	}, {
+		name: "actor activation uid metadata",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Volumes = []*ateapi.Volume{actorMetadataVolume(ateapi.ActorMetadataField_ACTOR_METADATA_FIELD_ACTIVATION_UID)}
+		},
+		want:            field.ErrorList{field.Forbidden(actorMetadataItemsPath.Index(0).Child("field"), "")},
+		wantWithPreview: map[string]field.ErrorList{"ActorActivationUIDMetadata": nil},
+	}, {
 		name: "cpu above maximum",
 		mutate: func(tmpl *ateapi.ActorTemplate) {
 			tmpl.Containers[0].Resources = &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: 1000000}}
@@ -1168,6 +1175,39 @@ func TestValidateActorTemplateUpdate(t *testing.T) {
 			return ValidateActorTemplateUpdate(context.Background(), gates, nil, legacy(), legacy())
 		}, nil, map[string]field.ErrorList{"ExternalVolumes": nil})
 	})
+
+	// A template stored while the gate was on stays editable after it is
+	// turned off.
+	t.Run("stored actor activation uid metadata ratchets", func(t *testing.T) {
+		old := stored()
+		old.Volumes = []*ateapi.Volume{actorMetadataVolume(ateapi.ActorMetadataField_ACTOR_METADATA_FIELD_ACTIVATION_UID)}
+		newVal := stored()
+		newVal.Volumes = []*ateapi.Volume{
+			actorMetadataVolume(ateapi.ActorMetadataField_ACTOR_METADATA_FIELD_ACTIVATION_UID),
+			{Name: "data", DurableDir: &ateapi.DurableDirVolumeSource{}},
+		}
+		assertValidate(t, func(gates *preview.Gates) field.ErrorList {
+			return ValidateActorTemplateUpdate(context.Background(), gates, nil, newVal, old)
+		}, nil, nil)
+	})
+}
+
+// actorMetadataItemsPath is the path of the items of actorMetadataVolume.
+var actorMetadataItemsPath = field.NewPath("volumes").Index(0).Child("system_info", "data_sources").Index(0).Child("actor_metadata", "items")
+
+// actorMetadataVolume returns a system-info volume projecting fields, each to
+// a distinct path.
+func actorMetadataVolume(fields ...ateapi.ActorMetadataField) *ateapi.Volume {
+	items := make([]*ateapi.ActorMetadataItem, len(fields))
+	for i, f := range fields {
+		items[i] = &ateapi.ActorMetadataItem{Field: f, Path: fmt.Sprintf("item-%d", i)}
+	}
+	return &ateapi.Volume{
+		Name: "system-info",
+		SystemInfo: &ateapi.SystemInfoVolumeSource{DataSources: []*ateapi.SystemInfoDataSource{{
+			ActorMetadata: &ateapi.ActorMetadataDataSource{Items: items},
+		}}},
+	}
 }
 
 // validActorTemplate returns the smallest template that passes create

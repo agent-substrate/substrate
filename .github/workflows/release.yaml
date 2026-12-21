@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Pushing a vX.Y.Z[-PRERELEASE] tag publishes the release images and then
+# Pushing a vX.Y.Z[-PRERELEASE] tag publishes the release images and the chart, and then
 # creates a DRAFT release with generated notes (.github/release.yml), with the
 # kubectl-ate binaries attached. A maintainer edits and publishes it; see
 # docs/dev/releasing.md.
@@ -73,6 +73,8 @@ jobs:
       with:
         ref: refs/tags/${{ inputs.tag || github.ref_name }}
         persist-credentials: false
+    - name: Configure Docker Hub mirror
+      run: .github/scripts/configure-docker-mirror.sh
     - name: Setup Go
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
@@ -89,6 +91,9 @@ jobs:
       uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       with:
         driver-opts: image=moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+        buildkitd-config-inline: |
+          [registry."docker.io"]
+            mirrors = ["mirror.gcr.io"]
     - name: Log in to ghcr.io
       env:
         TOKEN: ${{ github.token }}
@@ -106,6 +111,13 @@ jobs:
     # every platform.
     - name: Publish images
       run: go run ./cmd/ate-setup publish release-images
+    # After the images, so a published chart never names a missing image.
+    - name: Publish charts
+      env:
+        TOKEN: ${{ github.token }}
+        CHART_REPO: oci://ghcr.io/agent-substrate/substrate/charts
+        OVERWRITE: ${{ env.ATE_PUBLISH_OVERWRITE }}
+      run: .github/scripts/release/publish-charts.sh
   # The same build and checks against a registry that exists only for the
   # duration of this job. Runs only when started manually with dry_run_images.
   images-dry-run:
@@ -146,8 +158,16 @@ jobs:
         buildkitd-config-inline: |
           [registry."localhost:5000"]
             http = true
+          [registry."docker.io"]
+            mirrors = ["mirror.gcr.io"]
     - name: Publish images
       run: go run ./cmd/ate-setup publish release-images
+    - name: Publish charts
+      env:
+        CHART_REPO: oci://localhost:5000/charts
+        OVERWRITE: ${{ env.ATE_PUBLISH_OVERWRITE }}
+        HELM_FLAGS: --plain-http
+      run: .github/scripts/release/publish-charts.sh
   draft:
     needs: images
     # Runs after images succeeded, or when images was skipped (any repository

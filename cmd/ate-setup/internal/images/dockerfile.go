@@ -91,6 +91,36 @@ func pushedDigest(metadata []byte) (string, error) {
 	return parsed.Digest, nil
 }
 
+// CheckBuildx reports an error when docker or the docker buildx plugin is
+// unavailable. Callers run it before changing anything, because without the
+// plugin docker rejects the build only once it is reached, and as
+// "unknown flag: --platform" rather than a missing plugin.
+func CheckBuildx(ctx context.Context) error {
+	checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(checkCtx, "docker", "buildx", "version").CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		return fmt.Errorf("building images from source needs docker with the buildx plugin, and docker was not found in PATH: %w\n"+
+			"Install Docker and buildx (https://github.com/docker/buildx#installing)", err)
+	}
+	if checkCtx.Err() != nil {
+		err = checkCtx.Err()
+	}
+	detail := strings.TrimSpace(string(output))
+	if detail != "" {
+		detail = "\n" + detail
+	}
+	return fmt.Errorf("building images from source needs the docker buildx plugin, and `docker buildx version` failed: %w%s\n"+
+		"Install buildx (https://github.com/docker/buildx#installing)",
+		err, detail)
+}
+
 // BuildDockerfileImage builds a Dockerfile-based image from contextPath, pushes
 // it to dockerRepo/<imageName>, and returns the digest-pinned reference.
 // extraFlags are passed to docker buildx build, e.g. --cache-from/--cache-to.
@@ -130,6 +160,13 @@ func PublishDockerfileImage(ctx context.Context, rootDir, dockerRepo, imageName,
 	build.Stdout = os.Stderr
 	build.Stderr = os.Stderr
 	if err := build.Run(); err != nil {
+		// Without the plugin docker exits after naming the first buildx flag
+		// as unknown, which hides the cause in the returned error.
+		if ctx.Err() == nil {
+			if buildxErr := CheckBuildx(ctx); buildxErr != nil {
+				err = buildxErr
+			}
+		}
 		return "", fmt.Errorf("while building the %s image: %w", imageName, err)
 	}
 

@@ -36,16 +36,19 @@ SEMVER_FINAL='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 SEMVER_RC='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.([1-9][0-9]*)$'
 
 # Required GitHub Actions suites on the release branch head commit:
-#   <label>|<comma-separated check-run names that identify and must pass in the suite>[|<names that disqualify a suite>]
+#   <label>|<comma-separated check-run names that identify and must pass in the suite>[|<names that disqualify a suite>[|<optional caller-job prefix>]]
 # A name ending in "*" matches every check run with that prefix: at least one
-# must exist, and each must pass. upgrade-e2e runs a different set of lanes for
-# each release (see .github/scripts/upgrade-e2e/pick-from.sh). A manual run with
-# a from input does not count, so it can't hide a failed push run.
+# must exist, and each must pass. An optional caller-job prefix matches both
+# "<prefix> / <name>" (reusable workflow call, as in ci.yaml) and "<name>"
+# (direct pr-workflow runs on earlier release branches). upgrade-e2e runs a
+# different set of lanes for each release (see
+# .github/scripts/upgrade-e2e/pick-from.sh). A manual run with a from input
+# does not count, so it can't hide a failed push run.
 # Inspecting check suites on head_branch (joined with their check runs) reads
 # directly from GitHub's primary store without Actions search-index lag, and
 # prevents an older green e2e-test check from masking an in-progress rerun.
 REQUIRED_SUITES=(
-  "pr-workflow|run-tests,verify,e2e-test"
+  "CI|run-tests,verify,e2e-test||ci"
   "upgrade-e2e|Plan upgrade lanes,Upgrade e2e (*|Upgrade e2e (from-input*"
 )
 
@@ -396,13 +399,14 @@ api "reading check runs for ${head_sha}" \
 failed_checks=()
 reported_pending_ids=()
 for entry in "${REQUIRED_SUITES[@]}"; do
-  IFS='|' read -r label check_csv exclude_csv <<<"${entry}"
+  IFS='|' read -r label check_csv exclude_csv prefix <<<"${entry}"
   suite_summary="$(
-    jq -r --slurpfile runs_wrap "${runs_file}" --arg csv "${check_csv}" --arg exclude_csv "${exclude_csv}" \
+    jq -r --slurpfile runs_wrap "${runs_file}" --arg csv "${check_csv}" --arg exclude_csv "${exclude_csv}" --arg prefix "${prefix}" \
       '($runs_wrap[0]) as $runs
        | ($csv | split(",")) as $want
        | ($exclude_csv | split(",") | map(select(. != ""))) as $exclude
-       | def matches($w): if ($w | endswith("*")) then startswith($w[:-1]) else . == $w end;
+       | def matches_one($w): if ($w | endswith("*")) then startswith($w[:-1]) else . == $w end;
+         def matches($w): matches_one($w) or ($prefix != "" and startswith($prefix + " / ") and (ltrimstr($prefix + " / ") | matches_one($w)));
        [ .[] as $s
            | ($runs | map(select(.suite_id == $s.id))) as $sruns
            | select($sruns | any(.name as $n | $want | any(. as $w | $n | matches($w))))

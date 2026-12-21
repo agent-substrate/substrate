@@ -306,6 +306,24 @@ func postThroughEgressActor(t *testing.T, ctx context.Context, router *e2e.Route
 	})
 }
 
+// postJSONThroughRouter sends one JSON POST through router without calling
+// testing.T, so callers in background goroutines can return errors safely.
+func postJSONThroughRouter(ctx context.Context, router *e2e.RouterClient, actorRef resources.ActorRef, path string, payload []byte) (int, []byte, error) {
+	response, err := router.PostJSON(ctx, actorRef, path, payload)
+	if err != nil {
+		return 0, nil, fmt.Errorf("POST %s to actor %s through ingress: %w", path, actorRef.Name, err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
+	if err != nil {
+		return 0, nil, fmt.Errorf("reading %s response from actor %s (HTTP %d): %w", path, actorRef.Name, response.StatusCode, err)
+	}
+	if len(body) > 1<<20 {
+		return 0, nil, fmt.Errorf("POST %s to actor %s response exceeds 1 MiB", path, actorRef.Name)
+	}
+	return response.StatusCode, body, nil
+}
+
 // postThroughEgressActorUntil is postThroughEgressActor with the caller
 // deciding which answer is final.
 func postThroughEgressActorUntil(t *testing.T, ctx context.Context, router *e2e.RouterClient, actorRef resources.ActorRef, path string, payload []byte, done func(status int, body []byte) bool) (int, []byte) {
@@ -314,20 +332,21 @@ func postThroughEgressActorUntil(t *testing.T, ctx context.Context, router *e2e.
 	const timeout = 30 * time.Second
 	deadline := time.Now().Add(timeout)
 	for {
-		response, err := router.PostJSON(ctx, actorRef, path, payload)
+		status, body, err := postJSONThroughRouter(ctx, router, actorRef, path, payload)
 		if err != nil {
-			t.Fatalf("POST %s to egress Actor through ingress: %v", path, err)
+			t.Fatal(err)
 		}
-		body, err := io.ReadAll(response.Body)
-		response.Body.Close()
-		if err != nil {
-			t.Fatalf("reading egress response body (HTTP %d): %v", response.StatusCode, err)
+		if done(status, body) || time.Now().After(deadline) {
+			return status, body
 		}
-		if done(response.StatusCode, body) || time.Now().After(deadline) {
-			return response.StatusCode, body
+		t.Logf("POST %s through egress Actor returned HTTP %d; retrying... body: %s", path, status, body)
+		timer := time.NewTimer(1 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return status, body
+		case <-timer.C:
 		}
-		t.Logf("POST %s through egress Actor returned HTTP %d; retrying... body: %s", path, response.StatusCode, body)
-		time.Sleep(1 * time.Second)
 	}
 }
 
@@ -398,6 +417,11 @@ func waitForAccessLog(t *testing.T, ctx context.Context, since metav1.Time, want
 	for {
 		var lines []gatewayAccessLogLine
 		for _, pod := range pods.Items {
+			// A pod that a rollout is replacing serves no traffic, and can be
+			// gone before its logs are read.
+			if pod.DeletionTimestamp != nil {
+				continue
+			}
 			container := ""
 			for _, candidate := range pod.Spec.Containers {
 				if candidate.Name == "envoy" || candidate.Name == "agentgateway" {
@@ -578,7 +602,7 @@ func TestActorEgressHTTPSNonStandardPort(t *testing.T) {
 	}, true)
 	actorName, router, actorRef := prepareProtocolActor(t, ctx, "https-port")
 	since := metav1.NewTime(time.Now().Add(-time.Minute))
-	raw := postEgressOnce(t, ctx, router, actorRef, "/", map[string]any{
+	raw := postEgressOK(t, ctx, router, actorRef, "/", map[string]any{
 		"url": "https://" + address + "/healthz", "http1": true,
 	})
 	var got struct {
@@ -902,34 +926,48 @@ func prepareProtocolActor(t *testing.T, ctx context.Context, prefix string) (str
 	return actorName, router, ref
 }
 
-// postEgressOnce starts the measured operation only after readiness. Unlike
-// postThroughEgressActor, an outbound failure is never retried.
-func postEgressOnce(t *testing.T, ctx context.Context, router *e2e.RouterClient, actorRef resources.ActorRef, path string, input any) []byte {
+// postEgressOK is postEgressWithStatus requiring HTTP 200.
+func postEgressOK(t *testing.T, ctx context.Context, router *e2e.RouterClient, actorRef resources.ActorRef, path string, input any) []byte {
+	t.Helper()
 	return postEgressWithStatus(t, ctx, router, actorRef, path, input, http.StatusOK)
 }
 
+// shouldRetryEgress503 reports whether an egress actor response is a transient
+// HTTP 503 while newly created origin Service routes or gateway-side DNS
+// records propagate. The egress demo forwards HTTP 503 directly on POST / and
+// wraps an upstream 503 handshake status inside HTTP 502 with JSON
+// {"statusCode": 503} on POST /websocket.
+func shouldRetryEgress503(status, wantStatus int, body []byte) bool {
+	if status == http.StatusServiceUnavailable {
+		return wantStatus != http.StatusServiceUnavailable
+	}
+	if status != http.StatusBadGateway {
+		return false
+	}
+	var obs struct {
+		StatusCode int `json:"statusCode"`
+	}
+	return json.Unmarshal(body, &obs) == nil && obs.StatusCode == http.StatusServiceUnavailable
+}
+
+// postEgressWithStatus posts input to path on the egress actor and requires
+// wantStatus. It retries responses matched by shouldRetryEgress503; other
+// statuses, such as 403 policy denials and 502 actor-side TLS or protocol
+// errors, fail immediately.
 func postEgressWithStatus(t *testing.T, ctx context.Context, router *e2e.RouterClient, actorRef resources.ActorRef, path string, input any, wantStatus int) []byte {
 	t.Helper()
 	payload, err := json.Marshal(input)
 	if err != nil {
 		t.Fatalf("encoding actor operation: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	response, err := router.PostJSON(ctx, actorRef, path, payload)
-	if err != nil {
-		t.Fatalf("actor %s operation %s transport failed: %v", actorRef.Name, path, err)
+	status, raw := postThroughEgressActorUntil(t, ctx, router, actorRef, path, payload, func(status int, body []byte) bool {
+		return !shouldRetryEgress503(status, wantStatus, body)
+	})
+	if shouldRetryEgress503(status, wantStatus, raw) {
+		t.Fatalf("actor %s operation %s timed out retrying transient 503 (HTTP %d, want %d): %s", actorRef.Name, path, status, wantStatus, raw)
 	}
-	defer response.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
-	if err != nil {
-		t.Fatalf("reading actor operation: %v", err)
-	}
-	if len(raw) > 1<<20 {
-		t.Fatal("actor operation response exceeds 1 MiB")
-	}
-	if response.StatusCode != wantStatus {
-		t.Fatalf("actor %s operation %s returned HTTP %d, want %d: %s", actorRef.Name, path, response.StatusCode, wantStatus, raw)
+	if status != wantStatus {
+		t.Fatalf("actor %s operation %s returned HTTP %d, want %d: %s", actorRef.Name, path, status, wantStatus, raw)
 	}
 	return raw
 }

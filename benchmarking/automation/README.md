@@ -3,7 +3,7 @@
 Scheduled, repeatable benchmark runs of a substrate branch. A CronJob on an
 **orchestration cluster** drives the full build/deploy/run/teardown cycle
 against a separate **test cluster**, once per entry in [tests.yaml](tests.yaml).
-Each run uploads results to GCS via `benchmarking/locust/runner.py`
+Each run optionally uploads results to `--dest` via `benchmarking/locust/runner.py`
 (`type: locust`), `benchmarking/nighthawk-ingress/runner.py` (`type: nighthawk-ingress`,
 the router capacity benchmark — see
 [benchmarking/nighthawk-ingress/README.md](../nighthawk-ingress/README.md)), or
@@ -65,14 +65,18 @@ To run the cold resume tests from your workstation instead, see
      location and project, merged with the `BENCHMARK_METADATA` environment
      variable (a JSON object) if set. A `--metadata` in the test's own
      `flags` is merged in too, its keys winning on conflict.
-   - Polls until complete/failed/timeout; tails logs; reads `status.json` from
-     the `<job-name>` ConfigMap in `benchmarking`, and deletes the Job and the
-     ConfigMap.
+   - Polls until complete/failed/timeout; tails logs; reads `status.json` and
+     optional `stats.jsonl` from the `<job-name>` ConfigMap in `benchmarking`,
+     and deletes the Job and the ConfigMap.
+   - Saves `status.json` and `stats.jsonl` locally when `--out` is set.
    - Uninstalls the test's workloads, sweeping every workload if that
      fails, then tears down workloads + substrate.
    - Dispatches fired alerts from `status.json` matching `--context` via
      `alerts/` (see [Alerts](#alerts)).
    - If not the last test, redeploys them so the next run starts clean.
+7. Prints a one-line status per test, then per-test details (`out:`/`uri:`
+   paths, and `stats.jsonl` rows when `--dest` is unset), writes
+   `--junit-output` if requested, and exits non-zero if any test failed.
 
 ## Choosing a sandbox class
 
@@ -151,12 +155,21 @@ python3 -m venv benchmarking/automation/venv
 benchmarking/automation/venv/bin/pip install --require-hashes -r benchmarking/automation/requirements.txt
 benchmarking/automation/venv/bin/python -u benchmarking/automation/orchestrator.py \
   --substrate-dir . --env-file .ate-dev-env.sh \
-  --dest gs://<DEST_BUCKET>/<PREFIX> \
   --tests benchmarking/automation/tests.yaml --test-name <NAME>
 ```
 
+Pass `--dest gs://<DEST_BUCKET>/<PREFIX>` (or a path mounted in the runner pod) to upload all
+artifacts; without `--dest`, uploads are skipped (`from_test` evaluation inputs
+still need `--dest`). Pass `--out DIR` to save each test's `status.json` and
+`stats.jsonl` locally under `runs/<name>/run_date=.../run_ts=.../run_tag=...`;
+a directory inside the checkout must be gitignored, or the next run sees a
+dirty working tree and gets a `-dirty-` tag. At the end of the run, the
+orchestrator prints a one-line status per test, then per-test paths and
+(when `--dest` is unset) `stats.jsonl` rows.
+
 [ateapi-cold-resume.md](ateapi-cold-resume.md) walks through a complete run
-of the cold resume tests this way. For a quicker loop that only rebuilds the
+of the cold resume tests this way. [baselines/](baselines/README.md) runs the dataplane
+baseline this way, to compare a change against its base commit. For a quicker loop that only rebuilds the
 runner against a cluster that already has substrate, see
 [benchmarking/nighthawk-ingress/run-dev.sh](../nighthawk-ingress/run-dev.sh).
 
@@ -270,8 +283,9 @@ the test list changes. Just reapply the config map.
 
 ## Alerts
 
-Every benchmark runner writes `status.json` to a per-job `ConfigMap` in the
-`benchmarking` namespace via `--status-configmap`. `alerts` and
+Every benchmark runner writes `status.json` and, when within the ConfigMap size
+limit, `stats.jsonl` to a per-job `ConfigMap` in the `benchmarking` namespace
+via `--status-configmap`. `alerts` and
 `evaluation_error` are optional keys in `status.json`: runners without
 evaluations omit them, and the orchestrator tolerates their absence. Each
 runner Job template grants the `benchmark-runner` ServiceAccount a

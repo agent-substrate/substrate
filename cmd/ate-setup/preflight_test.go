@@ -58,13 +58,27 @@ func TestInstallerPreflightProcess(t *testing.T) {
 
 func runPreflightInstaller(t *testing.T, kubeconfig, dockerStatus string, args ...string) (string, int) {
 	t.Helper()
+	return runPreflightInstallerWithBuildx(t, kubeconfig, dockerStatus, dockerStatus, args...)
+}
+
+func runPreflightInstallerWithBuildx(t *testing.T, kubeconfig, dockerStatus, buildxStatus string, args ...string) (string, int) {
+	t.Helper()
 	bin := t.TempDir()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, source := range map[string]string{
-		"docker": "#!/bin/sh\necho called >> \"$PREFLIGHT_DOCKER_LOG\"\nexit \"$PREFLIGHT_DOCKER_STATUS\"\n",
+		"docker": `#!/bin/sh
+echo called >> "$PREFLIGHT_DOCKER_LOG"
+if [ "$1 $2" = "buildx version" ]; then
+  if [ "$PREFLIGHT_BUILDX_STATUS" -ne 0 ]; then
+    echo "docker: unknown command: docker buildx" >&2
+  fi
+  exit "$PREFLIGHT_BUILDX_STATUS"
+fi
+exit "$PREFLIGHT_DOCKER_STATUS"
+`,
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(source), 0o755); err != nil {
 			t.Fatal(err)
@@ -82,6 +96,7 @@ func runPreflightInstaller(t *testing.T, kubeconfig, dockerStatus string, args .
 		"ATE_NO_REPORT_DEFAULTS=1",
 		"ATE_SETUP_PREFLIGHT_TEST=1",
 		"PREFLIGHT_DOCKER_STATUS=" + dockerStatus,
+		"PREFLIGHT_BUILDX_STATUS=" + buildxStatus,
 		"PREFLIGHT_DOCKER_LOG=" + filepath.Join(bin, "docker.log"),
 	}
 	output, err := process.CombinedOutput()
@@ -139,6 +154,75 @@ func TestKindInstallerDockerUnavailable(t *testing.T) {
 		"--kind", "deploy", "demo", "counter")
 	if code == 0 || !strings.Contains(out, "Docker") || !strings.Contains(out, "docker info") {
 		t.Fatalf("exit=%d, want Docker readiness guidance\n%s", code, out)
+	}
+}
+
+// A source build of the envoy dataplane needs docker buildx. Without it the
+// install has to stop before it sends any request to the cluster.
+func TestInstallerRequiresBuildxBeforeTouchingCluster(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		dockerStatus string
+		args         []string
+	}{
+		{
+			name:         "kind deploy ate-system",
+			dockerStatus: "0",
+			args: []string{
+				"--kind", "deploy", "ate-system",
+				"--context=kind-kind",
+				`--credential-provider={"name":"k8s.io"}`,
+				"--ingress-allowed-spiffe-ids=spiffe://example.invalid/client",
+			},
+		},
+		{
+			name:         "deploy ate-system",
+			dockerStatus: "1",
+			args: []string{
+				"deploy", "ate-system",
+				"--context=kind-kind",
+				`--credential-provider={"name":"k8s.io"}`,
+				"--ingress-allowed-spiffe-ids=spiffe://example.invalid/client",
+				"--gcp-project-id=example-invalid",
+				"--snapshot-transfer-gsa-name=ate-snapshot-transfer",
+				"--snapshot-location=gs://example-invalid",
+				"--sandbox-classes=gvisor",
+				"--ko-docker-repo=example.invalid/repo",
+			},
+		},
+		{
+			name:         "deploy atenet",
+			dockerStatus: "1",
+			args: []string{
+				"deploy", "atenet",
+				"--context=kind-kind",
+				`--credential-provider={"name":"k8s.io"}`,
+				"--ingress-allowed-spiffe-ids=spiffe://example.invalid/client",
+				"--ko-docker-repo=example.invalid/repo",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var requests []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				requests = append(requests, r.Method+" "+r.URL.Path)
+				mu.Unlock()
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			defer server.Close()
+
+			out, code := runPreflightInstallerWithBuildx(t, preflightKubeconfig(t, server.URL), tc.dockerStatus, "1", tc.args...)
+			if code == 0 || !strings.Contains(out, "docker buildx plugin") || !strings.Contains(out, "--image-repo") {
+				t.Fatalf("exit=%d, want docker buildx guidance\n%s", code, out)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(requests) != 0 {
+				t.Fatalf("requests=%v, want no cluster requests before checking for docker buildx\n%s", requests, out)
+			}
+		})
 	}
 }
 

@@ -55,6 +55,9 @@ func systemInfoVolumesFor(actorUID string, spec *ateletpb.WorkloadSpec) []*syste
 type registeredActor struct {
 	uid string
 	ref resources.ActorRef
+	// activationUID is the activation_uid of the Run or Restore that
+	// registered the actor.
+	activationUID string
 
 	// mu covers the volumes' file writes and stale.
 	mu      sync.Mutex
@@ -97,8 +100,8 @@ func newSystemInfoVolumeRefresher(bundles *trustbundle.Source, informer cache.Sh
 // after a worker pod crash left a stale entry without Terminate), the previous
 // registration is superseded, even if this registration's initial write fails.
 // The failed registration is removed without restoring the previous one.
-func (r *systemInfoVolumeRefresher) Register(actorUID string, ref resources.ActorRef, volumes []*systemInfoVolume) (*registeredActor, error) {
-	actor := &registeredActor{uid: actorUID, ref: ref, volumes: volumes}
+func (r *systemInfoVolumeRefresher) Register(actorUID string, ref resources.ActorRef, activationUID string, volumes []*systemInfoVolume) (*registeredActor, error) {
+	actor := &registeredActor{uid: actorUID, ref: ref, activationUID: activationUID, volumes: volumes}
 	// Held until the initial write finishes so a refresh cannot interleave.
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
@@ -117,7 +120,7 @@ func (r *systemInfoVolumeRefresher) Register(actorUID string, ref resources.Acto
 	}
 
 	for _, v := range volumes {
-		if err := r.write(ref, actorUID, v); err != nil {
+		if err := r.write(actor, v); err != nil {
 			r.mu.Lock()
 			if r.actors[actorUID] == actor {
 				delete(r.actors, actorUID)
@@ -166,7 +169,7 @@ func (r *systemInfoVolumeRefresher) DeregisterOwned(owner *registeredActor) {
 }
 
 // collectData builds the volume's contents keyed by volume-relative path.
-func (r *systemInfoVolumeRefresher) collectData(ref resources.ActorRef, actorUID string, si *ateletpb.SystemInfoVolumeSource) (payload map[string][]byte, err error) {
+func (r *systemInfoVolumeRefresher) collectData(actor *registeredActor, si *ateletpb.SystemInfoVolumeSource) (payload map[string][]byte, err error) {
 	payload = map[string][]byte{}
 	for _, dataSource := range si.GetDataSources() {
 		switch {
@@ -182,11 +185,13 @@ func (r *systemInfoVolumeRefresher) collectData(ref resources.ActorRef, actorUID
 				var value string
 				switch item.GetField() {
 				case ateletpb.ActorMetadataField_ACTOR_METADATA_FIELD_NAME:
-					value = ref.Name
+					value = actor.ref.Name
 				case ateletpb.ActorMetadataField_ACTOR_METADATA_FIELD_ATESPACE:
-					value = ref.Atespace
+					value = actor.ref.Atespace
 				case ateletpb.ActorMetadataField_ACTOR_METADATA_FIELD_UID:
-					value = actorUID
+					value = actor.uid
+				case ateletpb.ActorMetadataField_ACTOR_METADATA_FIELD_ACTIVATION_UID:
+					value = actor.activationUID
 				default:
 					// Unknown fields come only from a newer ateapi; skip the
 					// item rather than write an empty file under its path.
@@ -200,8 +205,8 @@ func (r *systemInfoVolumeRefresher) collectData(ref resources.ActorRef, actorUID
 }
 
 // write brings the volume's files up to date.
-func (r *systemInfoVolumeRefresher) write(ref resources.ActorRef, actorUID string, v *systemInfoVolume) error {
-	payload, err := r.collectData(ref, actorUID, v.Spec)
+func (r *systemInfoVolumeRefresher) write(actor *registeredActor, v *systemInfoVolume) error {
+	payload, err := r.collectData(actor, v.Spec)
 	if err != nil {
 		return fmt.Errorf("while collecting volume contents: %w", err)
 	}
@@ -356,7 +361,7 @@ func (r *systemInfoVolumeRefresher) refreshBundle(ctx context.Context, bundleNam
 			if !projectsBundle(v.Spec, bundleName) {
 				continue
 			}
-			payload, err := r.collectData(actor.ref, actor.uid, v.Spec)
+			payload, err := r.collectData(actor, v.Spec)
 			if err != nil {
 				// Not requeued: the informer delivers the next change to
 				// the bundle, which is what could make it resolvable.

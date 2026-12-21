@@ -1,0 +1,236 @@
+{{/*
+Copyright 2026 The Agent Substrate Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/}}
+
+{{- /*
+RustFS for development, from manifests/ate-install/kind/rustfs.yaml, with the
+bucket of the snapshots and the credentials Secret of the object-store plugins.
+*/}}
+{{- if .Values.devRustfs.enabled }}
+{{- $core := include "substrate-dev.coreContext" . | fromJson }}
+{{- /* Fixed names, as in manifests/ate-install/kind/rustfs.yaml: the
+objectStorePlugin values of values.yaml name them, and ate-setup's microVM
+asset staging waits for the Deployment by name. */}}
+{{- $name := "rustfs" }}
+{{- $credentials := "rustfs-credentials" }}
+{{- $bucket := .Values.devRustfs.bucket }}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$" $bucket) }}
+{{- fail (printf "devRustfs.bucket must be an S3 bucket name, got %q" $bucket) }}
+{{- end }}
+{{- $bucketInitPod := include "substrate-dev.rustfsBucketInitPod" (dict
+  "ctx" .
+  "core" $core
+  "name" $name
+  "credentials" $credentials
+  "bucket" $bucket) }}
+{{- /* A Job's pod template cannot change, so the name carries its hash: a
+change replaces the Job. ate-setup and the kind staging script find it by its
+app label. */}}
+{{- $bucketInit := printf "rustfs-bucket-init-%s" ($bucketInitPod | sha256sum | trunc 8) }}
+# The static access keys of a development RustFS.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $credentials }}
+  namespace: {{ .Release.Namespace }}
+stringData:
+  AWS_ACCESS_KEY_ID: rustfsadmin
+  AWS_SECRET_ACCESS_KEY: rustfsadmin
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rustfs-data
+  namespace: {{ .Release.Namespace }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.devRustfs.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.devRustfs.storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  selector:
+    app: rustfs
+  ports:
+  - name: api
+    port: 9000
+    targetPort: 9000
+  - name: console
+    port: 9001
+    targetPort: 9001
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  replicas: 1
+  # One ReadWriteOnce volume: stop the old pod before the new one starts.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: rustfs
+  template:
+    metadata:
+      labels:
+        app: rustfs
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.devRustfs.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with include "substrate.imagePullSecrets" $core }}{{- . | nindent 6 }}{{- end }}
+      securityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+      - name: rustfs
+        image: {{ include "substrate.thirdPartyImage" (list .Values.devRustfs.image $core) }}
+        ports:
+        - containerPort: 9000
+          name: api
+        - containerPort: 9001
+          name: console
+        env:
+        - name: RUSTFS_ADDRESS
+          value: ":9000"
+        - name: RUSTFS_CONSOLE_ADDRESS
+          value: ":9001"
+        - name: RUSTFS_CONSOLE_ENABLE
+          value: "true"
+        - name: RUSTFS_VOLUMES
+          value: /data
+        - name: RUSTFS_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ $credentials }}
+              key: AWS_ACCESS_KEY_ID
+        - name: RUSTFS_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ $credentials }}
+              key: AWS_SECRET_ACCESS_KEY
+        readinessProbe:
+          tcpSocket:
+            port: api
+          periodSeconds: 2
+        {{- with .Values.devRustfs.resources }}
+        resources:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        volumeMounts:
+        - name: data
+          mountPath: /data
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: rustfs-data
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $bucketInit }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: rustfs-bucket-init
+spec:
+  backoffLimit: 10
+  template:
+    {{- $bucketInitPod | nindent 4 }}
+{{- if $core.Values.networkPolicies.enabled }}
+---
+# The substrate chart denies ingress to the pods of the release namespace. The
+# object-store plugins of ate-api-server and atelet, and the bucket Job, reach
+# the S3 API. Port-forward to reach the console.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: rustfs
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchExpressions:
+        - key: app
+          operator: In
+          values: [ate-api-server, atelet, rustfs-bucket-init]
+    ports:
+    - protocol: TCP
+      port: api
+{{- end }}
+{{- end }}
+
+{{- define "substrate-dev.rustfsBucketInitPod" -}}
+{{- $ctx := .ctx -}}
+metadata:
+  labels:
+    app: rustfs-bucket-init
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: OnFailure
+  {{- with $ctx.Values.devRustfs.nodeSelector }}
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with include "substrate.imagePullSecrets" .core }}{{- . | nindent 2 }}{{- end }}
+  containers:
+  - name: create-bucket
+    image: {{ include "substrate.thirdPartyImage" (list $ctx.Values.devRustfs.bucketInitImage .core) }}
+    envFrom:
+    - secretRef:
+        name: {{ .credentials }}
+    env:
+    - name: AWS_REGION
+      value: us-east-1
+    - name: AWS_ENDPOINT_URL
+      value: http://{{ .name }}.{{ $ctx.Release.Namespace }}.svc:9000
+    command:
+    - /bin/sh
+    - -c
+    - |
+      set -e
+      for i in $(seq 1 60); do
+        if aws s3api head-bucket --bucket {{ .bucket }} 2>/dev/null; then
+          echo "bucket {{ .bucket }} exists"
+          exit 0
+        fi
+        if aws s3api create-bucket --bucket {{ .bucket }} 2>/dev/null; then
+          echo "bucket {{ .bucket }} created"
+          exit 0
+        fi
+        echo "waiting for rustfs ($i/60)"
+        sleep 2
+      done
+      echo "timed out waiting for rustfs"
+      exit 1
+{{- end }}

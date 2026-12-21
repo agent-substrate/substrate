@@ -34,13 +34,15 @@ import (
 	"go.ate.dev/substrate/cmd/ate-setup/internal/log"
 )
 
-// Timeouts carried over from the --timeout values in the shell installer.
+// Default timeouts for install and teardown waits. Most carry over from the
+// --timeout values in the shell installer; bundled PostgreSQL was raised from
+// the 60s rollout default to BootstrapTimeout.
 const (
 	NamespaceTimeout = 60 * time.Second
-	// BootstrapTimeout covers the waits the scripts fixed at 120s rather than
-	// deriving from --rollout-timeout: the podcertificate controller and the
-	// CSI drivers. Pass it through Config.WaitTimeout, which lets the flag
-	// raise it without its shorter default lowering it.
+	// BootstrapTimeout covers the waits that default to 120s: the
+	// podcertificate controller, bundled PostgreSQL, and the CSI drivers.
+	// Pass it through Config.WaitTimeout, which lets --rollout-timeout
+	// override it when set explicitly.
 	BootstrapTimeout = 120 * time.Second
 	// TrustBundleTimeout bounds the wait for the podcertificate controller's
 	// first ClusterTrustBundles, shared across both bundles. The controller is
@@ -163,6 +165,24 @@ func (e *Env) koRunner() (*ko.Runner, error) {
 		return nil, fmt.Errorf("image resolver is %T, not a ko runner", resolver)
 	}
 	return runner, nil
+}
+
+// requireEnvoyDataplaneBuild checks for docker buildx before a deploy changes
+// the cluster, when the deploy will build envoy-dataplane from source. A
+// pre-built install, the agentgateway dataplane, and an install skipping both
+// built-in gateways build nothing with docker.
+func (e *Env) requireEnvoyDataplaneBuild(ctx context.Context) error {
+	if e.Cfg.Images.IsPrebuilt() || e.Cfg.Router == config.RouterAgentgateway ||
+		(e.Cfg.NoAtenetRouter && e.Cfg.NoAtenetEgress) {
+		return nil
+	}
+	if err := images.CheckBuildx(ctx); err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		return fmt.Errorf("%w\nOr install pre-built images with --image-repo and --image-tag", err)
+	}
+	return nil
 }
 
 // dockerfileImage returns the reference to install an image built from a
