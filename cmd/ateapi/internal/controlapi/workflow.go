@@ -116,6 +116,10 @@ type ActorWorkflow struct {
 	objectStorePlugin       objectstore.ControlProviderClient
 	clusterSnapshotLocation string
 	gates                   *preview.Gates
+	// templateDeleteLeaseWait and templateDeleteLeasePoll override the
+	// defaults of DeleteActorTemplate's wait for a held template lease.
+	templateDeleteLeaseWait time.Duration
+	templateDeleteLeasePoll time.Duration
 }
 
 // NewActorWorkflow creates a new ActorWorkflow. instruments may be nil.

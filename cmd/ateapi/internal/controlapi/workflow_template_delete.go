@@ -15,9 +15,11 @@
 package controlapi
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
@@ -32,11 +34,24 @@ import (
 // the row for a retry to rediscover them by.
 func (w *ActorWorkflow) DeleteActorTemplate(ctx context.Context, templateRef resources.ActorTemplateRef, precondition store.Precondition) (*ateapi.ActorTemplate, error) {
 	ctx = preview.ContextWithOptIn(ctx)
-	// Serializes against the reconciler, which creates the golden actor and
-	// tag under the same lease.
-	ctx, lease, err := acquireLease(ctx, w.store, "lease:actortemplate:"+templateRef.Atespace+":"+templateRef.Name, "ActorTemplate "+templateRef.String())
+	precondition, err := w.templateDeletePrecondition(ctx, templateRef, precondition)
 	if err != nil {
 		return nil, err
+	}
+	callCtx := ctx // acquireLease returns a nil ctx on error.
+	// Serializes against the reconciler, which creates the golden actor and
+	// tag under the same lease.
+	ctx, lease, err := acquireLease(ctx, w.store, templateLeaseKey(templateRef), "ActorTemplate "+templateRef.String())
+	if err != nil {
+		// Another operation holding the lease doesn't block the delete.
+		var marked *ateapi.ActorTemplate
+		ctx, lease, marked, err = w.waitForTemplateDeleteLease(callCtx, templateRef, precondition, err)
+		if err != nil {
+			return nil, err
+		}
+		// The mark already checked the request's precondition and bumped
+		// the version; keep only the uid, so a recreated template is safe.
+		precondition = store.Precondition{UID: marked.GetMetadata().GetUid()}
 	}
 	defer lease.Close()
 
@@ -145,4 +160,80 @@ func (w *ActorWorkflow) finalizeTemplateDeleted(ctx context.Context, tmpl *ateap
 		return nil, fmt.Errorf("while deleting actor template from DB: %w", err)
 	}
 	return deleted, nil
+}
+
+const (
+	// defaultTemplateDeleteLeaseWait bounds how long DeleteActorTemplate
+	// waits for another operation to release the template's lease.
+	defaultTemplateDeleteLeaseWait = 90 * time.Second
+	// defaultTemplateDeleteLeasePoll is the wait between two tries of the
+	// lease.
+	defaultTemplateDeleteLeasePoll = 2 * time.Second
+)
+
+// templateLeaseKey names the lease that serializes the golden snapshot
+// build and the delete of an ActorTemplate.
+func templateLeaseKey(templateRef resources.ActorTemplateRef) string {
+	return "lease:actortemplate:" + templateRef.Atespace + ":" + templateRef.Name
+}
+
+// templateDeletePrecondition returns the precondition the delete checks. A
+// template that an earlier delete already marked has a newer version than
+// the caller read, so a retry that names its uid (or none) checks the uid
+// only.
+func (w *ActorWorkflow) templateDeletePrecondition(ctx context.Context, templateRef resources.ActorTemplateRef, precondition store.Precondition) (store.Precondition, error) {
+	if precondition.Version == 0 {
+		return precondition, nil
+	}
+	current, err := w.store.GetActorTemplate(ctx, templateRef)
+	if errors.Is(err, store.ErrNotFound) {
+		return precondition, nil
+	}
+	if err != nil {
+		return precondition, fmt.Errorf("while getting actor template %s: %w", templateRef, err)
+	}
+	uid := current.GetMetadata().GetUid()
+	if current.GetMetadata().GetDeleteTime() == nil || (precondition.UID != "" && precondition.UID != uid) {
+		return precondition, nil
+	}
+	return store.Precondition{UID: uid}, nil
+}
+
+// waitForTemplateDeleteLease handles a delete whose first try of the
+// template's lease failed with leaseErr. If another operation holds the lease,
+// it marks the template for deletion, so reconcileOne starts no new golden
+// attempt, then waits for the lease. MarkActorTemplateForDeletion is one
+// conditional write, and the rest of the delete runs under the lease. It
+// returns the marked template, whose version the mark bumped.
+func (w *ActorWorkflow) waitForTemplateDeleteLease(ctx context.Context, templateRef resources.ActorTemplateRef, precondition store.Precondition, leaseErr error) (context.Context, *store.Lease, *ateapi.ActorTemplate, error) {
+	if apierror.Code(leaseErr) != codes.Aborted {
+		return nil, nil, nil, leaseErr
+	}
+	marked, err := w.ensureTemplateMarkedForDeletion(ctx, templateRef, precondition)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	key := templateLeaseKey(templateRef)
+	poll := cmp.Or(w.templateDeleteLeasePoll, defaultTemplateDeleteLeasePoll)
+	deadline := time.Now().Add(cmp.Or(w.templateDeleteLeaseWait, defaultTemplateDeleteLeaseWait))
+	timer := time.NewTimer(poll)
+	defer timer.Stop()
+	for {
+		lease, err := w.store.AcquireLease(ctx, key)
+		if err == nil {
+			return lease.Context(), lease, marked, nil
+		}
+		if !errors.Is(err, store.ErrLeaseConflict) {
+			return nil, nil, nil, err
+		}
+		if time.Now().After(deadline) {
+			return nil, nil, nil, apierror.Aborted("ActorTemplate %s is marked for deletion, but a golden snapshot attempt still holds it; retry shortly", templateRef).WithCause(err)
+		}
+		timer.Reset(poll)
+		select {
+		case <-ctx.Done():
+			return nil, nil, nil, apierror.Aborted("ActorTemplate %s is marked for deletion; retry to finish deleting it", templateRef).WithCause(ctx.Err())
+		case <-timer.C:
+		}
+	}
 }
