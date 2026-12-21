@@ -19,6 +19,7 @@ package rbacauthz
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -72,7 +73,7 @@ func New(client authorizationv1client.LocalSubjectAccessReviewsGetter, ttl time.
 }
 
 // Allowed reports whether atespace may use the Secret in namespace. An error
-// means the API server gave no answer. Errors are not cached.
+// means the API server reached no decision. Errors are not cached.
 func (a *Authorizer) Allowed(ctx context.Context, atespace, namespace, secret string) (bool, error) {
 	// None of the three parts can contain "/", so two different requests
 	// never share a key. An atespace is a DNS label. The namespace and secret
@@ -148,12 +149,20 @@ func (a *Authorizer) secretAccessReview(ctx context.Context, atespace, namespace
 			slog.String("atespace", atespace), slog.String("namespace", namespace), slog.String("secret", secret), slog.Any("err", err))
 		return false, err
 	}
-	if review.Status.EvaluationError != "" {
-		// One of the API server's authorizers failed, for example a webhook
-		// it could not reach. Allowed still holds the decision.
+	if evalErr := review.Status.EvaluationError; evalErr != "" {
+		if !review.Status.Allowed && !review.Status.Denied {
+			// No authorizer allowed or denied the review, for example
+			// because the API server could not reach a webhook authorizer.
+			// Returning an error keeps this from being cached as a denial.
+			err := fmt.Errorf("no decision: %s", evalErr)
+			slog.ErrorContext(ctx, "access review failed",
+				slog.String("atespace", atespace), slog.String("namespace", namespace), slog.String("secret", secret), slog.Any("err", err))
+			return false, err
+		}
+		// One authorizer failed, and another allowed or denied the review.
 		slog.WarnContext(ctx, "access review returned an evaluation error",
 			slog.String("atespace", atespace), slog.String("namespace", namespace), slog.String("secret", secret),
-			slog.String("evaluation_error", review.Status.EvaluationError))
+			slog.String("evaluation_error", evalErr))
 	}
 	return review.Status.Allowed, nil
 }

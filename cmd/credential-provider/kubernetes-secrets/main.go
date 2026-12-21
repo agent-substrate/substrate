@@ -60,7 +60,7 @@ var (
 	// names the namespace and ServiceAccount atenet-egress runs as, so a
 	// deployment that relocates or renames substrate must set it.
 	injectorIdentity = pflag.String("injector-identity", installdefaults.EgressSPIFFEID(installdefaults.SystemNamespace), "SPIFFE identity of the credential injector allowed to fetch secrets")
-	authzMode        = pflag.String("authz-mode", authzModeNamespacePolicy, "How to authorize access to a Secret. "+authzModeNamespacePolicy+" uses --namespace-policy-file. "+authzModeKubernetesRBAC+" asks the Kubernetes API server with a LocalSubjectAccessReview in the Secret's namespace.")
+	authzMode        = pflag.String("authz-mode", authzModeNamespacePolicy, "How to authorize access to a Secret. "+authzModeNamespacePolicy+" uses --namespace-policy-file. "+authzModeKubernetesRBAC+" asks the Kubernetes API server with a LocalSubjectAccessReview in the Secret's namespace, and needs --preview="+string(preview.GateCredentialProviderRBACAuthz)+".")
 	nsPolicyFile     = pflag.String("namespace-policy-file", "", "path to the atespace→namespace authorization YAML (required with --authz-mode="+authzModeNamespacePolicy+", not allowed with "+authzModeKubernetesRBAC+")")
 	logLevel         = pflag.String("log-level", "info", "one of debug, info, warn, error")
 	drainGrace       = pflag.Duration("drain-grace", 5*time.Second, "how long to wait for in-flight RPCs on shutdown before a hard stop")
@@ -79,18 +79,19 @@ func main() {
 	if err := serverboot.SetLogLevel(*logLevel); err != nil {
 		serverboot.Fatal(ctx, "invalid --log-level", err)
 	}
-	if _, err := preview.New(*previewFlags...); err != nil {
+	gates, err := preview.New(*previewFlags...)
+	if err != nil {
 		serverboot.Fatal(ctx, "invalid --preview", err)
 	}
 
 	slog.InfoContext(ctx, "starting credprovider", slog.String("version", version.String()))
 
-	if err := run(ctx); err != nil {
+	if err := run(ctx, gates); err != nil {
 		serverboot.Fatal(ctx, "credprovider exited with error", err)
 	}
 }
 
-func run(ctx context.Context) error {
+func run(ctx context.Context, gates *preview.Gates) error {
 	mp, err := serverboot.InitMetrics(ctx, serviceName)
 	if err != nil {
 		return fmt.Errorf("init metrics: %w", err)
@@ -99,7 +100,7 @@ func run(ctx context.Context) error {
 
 	go serverboot.StartMetricsServer(ctx, *metricsAddr)
 
-	provider, err := newProvider(ctx, newKubeClient, *authzMode, *nsPolicyFile, *secretCacheTTL, *sarCacheTTL)
+	provider, err := newProvider(ctx, newKubeClient, gates, *authzMode, *nsPolicyFile, *secretCacheTTL, *sarCacheTTL)
 	if err != nil {
 		return err
 	}
@@ -173,7 +174,7 @@ func run(ctx context.Context) error {
 
 // newProvider checks the flags and returns the provider for the given
 // --authz-mode.
-func newProvider(ctx context.Context, newClient func() (kubernetes.Interface, error), mode, policyFile string, secretTTL, reviewTTL time.Duration) (*Server, error) {
+func newProvider(ctx context.Context, newClient func() (kubernetes.Interface, error), gates *preview.Gates, mode, policyFile string, secretTTL, reviewTTL time.Duration) (*Server, error) {
 	if secretTTL < 0 {
 		return nil, fmt.Errorf("--secret-cache-ttl must not be negative, got %s (0 disables the cache)", secretTTL)
 	}
@@ -195,6 +196,9 @@ func newProvider(ctx context.Context, newClient func() (kubernetes.Interface, er
 		}
 		return NewServer(client, nsAuth, secretTTL), nil
 	case authzModeKubernetesRBAC:
+		if !gates.IsEnabled(preview.GateCredentialProviderRBACAuthz) {
+			return nil, fmt.Errorf("--authz-mode=%s requires --preview=%s", mode, preview.GateCredentialProviderRBACAuthz)
+		}
 		if policyFile != "" {
 			return nil, fmt.Errorf("--namespace-policy-file cannot be set with --authz-mode=%s", mode)
 		}

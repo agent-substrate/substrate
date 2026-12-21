@@ -60,6 +60,14 @@ Retires actor directories and superseded local snapshots into per-mount `.trash`
 - Version: introduced in v1.2 (off by default).
 - Docs: [Observability](../guides/observability.md)
 
+### `CredentialProviderRBACAuthz`
+
+Lets `k8s-credential-provider` run with `--authz-mode=kubernetes-rbac`, which authorizes each Secret fetch with a Kubernetes `LocalSubjectAccessReview` in the Secret's namespace.
+
+- Enable: `--preview=CredentialProviderRBACAuthz` on the server (no client opt-in required).
+- Version: introduced in v1.2 (off by default).
+- Docs: [Egress Credential Injection](../guides/egress-credential-injection.md#preview-authorizing-with-kubernetes-rbac)
+
 ### `EgressClientCertificates`
 
 Enables HTTPS upstream client certificates and certificate-bound actor JWTs (`tls_effects`, `MintActorCertificate`, and `client_certificate_sha256` on `MintActorJwt`).

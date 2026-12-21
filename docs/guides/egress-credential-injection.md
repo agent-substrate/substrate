@@ -626,9 +626,10 @@ call, in addition to the Secret read. Both count against `--kube-api-qps` and
 **Scope of the reference provider's RBAC.** The sample deployment grants read
 on Secrets cluster-wide so the policy may name any namespace; a production
 deployment should scope this to the namespaces the provider is allowed to
-serve (see the note in `k8s-credential-provider.yaml`). In `kubernetes-rbac`
-mode the provider does not need a cluster-wide binding. See
-[Authorizing with Kubernetes RBAC](#authorizing-with-kubernetes-rbac).
+serve (see the note in `k8s-credential-provider.yaml`). `kubernetes-rbac` mode
+does not need the cluster-wide binding, but the install still applies it. A
+follow-up change to `ate-setup` will remove it for that mode. See
+[Authorizing with Kubernetes RBAC](#preview-authorizing-with-kubernetes-rbac).
 
 ## For credential provider developers
 
@@ -679,14 +680,17 @@ a Secret. Both modes deny by default.
 | `--authz-mode` | Where the grants are |
 |---|---|
 | `namespace-policy` (default) | The `k8s-credential-provider-namespace-policy` ConfigMap, which the provider reads through `--namespace-policy-file`. An atespace may only resolve Secrets in namespaces the policy grants it. See [Enable it](#enable-it) |
-| `kubernetes-rbac` | A Role and RoleBinding in the Secret's own namespace. See [Authorizing with Kubernetes RBAC](#authorizing-with-kubernetes-rbac) |
+| `kubernetes-rbac` (preview) | A Role and RoleBinding in the Secret's own namespace. See [Authorizing with Kubernetes RBAC](#preview-authorizing-with-kubernetes-rbac) |
 
-#### Authorizing with Kubernetes RBAC
+#### (Preview) Authorizing with Kubernetes RBAC
+
+Preview gate: [`CredentialProviderRBACAuthz`](../reference/preview-gates.md#credentialproviderrbacauthz)
 
 `ate-setup` deploys the provider in `namespace-policy` mode, and each deploy
 resets the Deployment's arguments. To use this mode you have to run your own
-provider Deployment. Start it with `--authz-mode=kubernetes-rbac` and leave
-out `--namespace-policy-file`. The provider does not start with both.
+provider Deployment. Start it with `--preview=CredentialProviderRBACAuthz`
+and `--authz-mode=kubernetes-rbac`, and leave out `--namespace-policy-file`.
+The provider does not start with both.
 
 For each fetch, the provider creates a `LocalSubjectAccessReview` in the
 Secret's namespace, or reuses the decision from an earlier one (see
@@ -703,6 +707,8 @@ API server allows the review. The review has these fields:
 
 The API server passes the review to every authorizer it runs. On a cluster
 with a webhook authorizer, the webhook can allow a review, just as RBAC can.
+If an authorizer fails and none of them allows or denies the review, the fetch
+fails with 503 and the provider asks again on the next fetch.
 
 `credentials.credprovider.ate.dev` is not a real API resource. It only appears
 in RBAC rules. A grant allows credential injection. It does not let anyone read
@@ -739,10 +745,21 @@ subjects:
 ```
 
 * List the Secrets in `resourceNames`. Without it, the rule covers every
-  Secret in the namespace. RBAC cannot select Secrets by label the way the
-  namespace policy's `secretSelector` does.
-* To grant every atespace, bind the group `ate.dev:actors`.
+  Secret in the namespace.
+* Binding the group `ate.dev:actors` shares the Secret with every atespace in
+  the cluster, including atespaces created later. Bind it only for a Secret
+  that every tenant may use. To grant one atespace, bind
+  `ate.dev:actors:<atespace>`.
 * A `User` subject does nothing, because the review only names groups.
+
+**Coming from a namespace policy.** The two modes narrow a grant in different
+ways, so a policy does not always translate one to one:
+
+| Namespace policy | `kubernetes-rbac` |
+|---|---|
+| `allowedNamespaces` | A Role without `resourceNames` in each namespace, bound to the atespace's group |
+| `secretSelector` | No label matching. List the Secrets the selector matched in `resourceNames`, and update the Role when a Secret is added |
+| Cannot grant one Secret by name | `resourceNames` |
 
 **Who can write a grant.** Kubernetes only lets you create a Role or
 RoleBinding for permissions you already have. A cluster admin has every
@@ -782,8 +799,7 @@ rules:
   verbs: ["create"]
 ```
 
-Bind it in each namespace that opts in. The provider then cannot read Secrets
-in any other namespace:
+Bind it in each namespace that opts in:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -805,6 +821,12 @@ In a namespace without that binding, the API server forbids the review. The
 provider then denies the fetch and logs
 `access review forbidden: the provider may not review access in this namespace`.
 The same happens when a URI names a namespace that does not exist.
+
+This binding limits where the provider creates reviews. It does not yet limit
+which Secrets the provider can read. The install still applies the
+`k8s-credential-provider-secret-reader` ClusterRoleBinding, which lets the
+provider's ServiceAccount read Secrets in every namespace. A follow-up change
+to `ate-setup` will remove that ClusterRoleBinding in `kubernetes-rbac` mode.
 
 You can use a ClusterRoleBinding to the same ClusterRole instead. The provider
 then serves every namespace, including system namespaces, and the tenant grant

@@ -44,6 +44,9 @@ import (
 // reviewAnswer is how the fake API server answers one access review.
 type reviewAnswer struct {
 	allowed bool
+	// denied is an explicit denial by an authorizer. RBAC never sets it: a
+	// request that no rule allows has neither allowed nor denied.
+	denied bool
 	// evalErr is the review's status.evaluationError.
 	evalErr string
 	// err makes the create call itself fail.
@@ -68,7 +71,7 @@ func reviewedClient(answer func(*authorizationv1.LocalSubjectAccessReview) revie
 			return true, nil, a.err
 		}
 		answered := review.DeepCopy()
-		answered.Status = authorizationv1.SubjectAccessReviewStatus{Allowed: a.allowed, EvaluationError: a.evalErr}
+		answered.Status = authorizationv1.SubjectAccessReviewStatus{Allowed: a.allowed, Denied: a.denied, EvaluationError: a.evalErr}
 		return true, answered, nil
 	})
 	return client
@@ -157,9 +160,17 @@ func TestFetchSecretAccessReview(t *testing.T) {
 			wantReviews: 1,
 		},
 		{
-			name:        "evaluation error keeps the denial",
+			name:        "evaluation error with no decision is not cached",
 			reviewTTL:   time.Hour,
-			answers:     []reviewAnswer{{evalErr: "calling webhook authorizer: connection refused"}},
+			answers:     []reviewAnswer{{evalErr: "calling webhook authorizer: connection refused"}, reviewAllow},
+			fetches:     []fetch{{wantCode: codes.Unavailable}, {}},
+			wantReviews: 2,
+			wantGets:    1,
+		},
+		{
+			name:        "evaluation error keeps an explicit denial",
+			reviewTTL:   time.Hour,
+			answers:     []reviewAnswer{{denied: true, evalErr: "calling webhook authorizer: connection refused"}},
 			fetches:     []fetch{{wantCode: codes.PermissionDenied}, {wantCode: codes.PermissionDenied}},
 			wantReviews: 1,
 		},

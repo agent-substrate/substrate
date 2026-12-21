@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"go.ate.dev/substrate/internal/installdefaults"
+	"go.ate.dev/substrate/internal/preview"
 	"google.golang.org/grpc/credentials"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
@@ -307,7 +308,10 @@ func TestNewProvider(t *testing.T) {
 		t.Fatalf("writing policy file: %v", err)
 	}
 	tests := []struct {
-		name       string
+		name string
+		// gateOff runs without the CredentialProviderRBACAuthz preview
+		// gate. The other rows have it on.
+		gateOff    bool
 		mode       string
 		policyFile string
 		secretTTL  time.Duration
@@ -317,9 +321,11 @@ func TestNewProvider(t *testing.T) {
 		wantMode string
 	}{
 		{name: "namespace policy", mode: authzModeNamespacePolicy, policyFile: policyFile, wantMode: authzModeNamespacePolicy},
+		{name: "namespace policy without the preview gate", gateOff: true, mode: authzModeNamespacePolicy, policyFile: policyFile, wantMode: authzModeNamespacePolicy},
 		{name: "namespace policy without a file", mode: authzModeNamespacePolicy},
 		{name: "namespace policy with an unreadable file", mode: authzModeNamespacePolicy, policyFile: policyFile + ".absent"},
 		{name: "kubernetes rbac", mode: authzModeKubernetesRBAC, wantMode: authzModeKubernetesRBAC},
+		{name: "kubernetes rbac without the preview gate", gateOff: true, mode: authzModeKubernetesRBAC},
 		{name: "kubernetes rbac with caches", mode: authzModeKubernetesRBAC, secretTTL: 10 * time.Second, reviewTTL: 10 * time.Second, wantMode: authzModeKubernetesRBAC},
 		// kubernetes-rbac mode would ignore the file, so its grants
 		// would not apply.
@@ -337,7 +343,12 @@ func TestNewProvider(t *testing.T) {
 				builtClient = true
 				return fake.NewSimpleClientset(), nil
 			}
-			srv, err := newProvider(context.Background(), newClient, tc.mode, tc.policyFile, tc.secretTTL, tc.reviewTTL)
+			var enabled []string
+			if !tc.gateOff {
+				enabled = []string{string(preview.GateCredentialProviderRBACAuthz)}
+			}
+			gates := preview.NewForTest(t, enabled...)
+			srv, err := newProvider(context.Background(), newClient, gates, tc.mode, tc.policyFile, tc.secretTTL, tc.reviewTTL)
 			if tc.wantMode == "" {
 				if err == nil {
 					t.Fatalf("newProvider() built a provider in mode %q, want an error", srv.AuthzMode())
