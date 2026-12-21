@@ -1413,6 +1413,7 @@ type capturingAtelet struct {
 	detach      *ateletpb.DetachActorRequest
 	detachState *ateletpb.ActorSnapshotState
 	detachErr   error
+	terminate   *ateletpb.TerminateRequest
 	// onDetach, when set, runs before DetachActor returns.
 	onDetach     func()
 	terminateErr error
@@ -1489,12 +1490,19 @@ func (f *capturingAtelet) Terminate(ctx context.Context, req *ateletpb.Terminate
 		hook()
 	}
 	f.mu.Lock()
+	f.terminate = proto.CloneOf(req)
 	err := f.terminateErr
 	f.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
 	return &ateletpb.TerminateResponse{}, nil
+}
+
+func (f *capturingAtelet) terminateRequest() *ateletpb.TerminateRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return proto.CloneOf(f.terminate)
 }
 
 func (f *capturingAtelet) detachRequest() *ateletpb.DetachActorRequest {
@@ -4163,3 +4171,136 @@ func TestAssignWorkerAttempt_RequiredCapabilities(t *testing.T) {
 type staticFleet []*ateapi.Worker
 
 func (f staticFleet) Workers() ([]*ateapi.Worker, error) { return f, nil }
+
+type resumePrecheckStore struct {
+	actorWorkflowStore
+	t        *testing.T
+	actor    *ateapi.Actor
+	template *ateapi.ActorTemplate
+	volumes  map[resources.ExternalVolumeRef]*ateapi.ExternalVolume
+}
+
+func (s *resumePrecheckStore) AcquireLease(ctx context.Context, _ string) (*store.Lease, error) {
+	return store.NewLease(ctx, func() {}), nil
+}
+
+func (s *resumePrecheckStore) GetActor(_ context.Context, _ resources.ActorRef) (*ateapi.Actor, error) {
+	return proto.CloneOf(s.actor), nil
+}
+
+func (s *resumePrecheckStore) GetActorTemplate(_ context.Context, _ resources.ActorTemplateRef) (*ateapi.ActorTemplate, error) {
+	return proto.CloneOf(s.template), nil
+}
+
+func (s *resumePrecheckStore) GetExternalVolume(_ context.Context, ref resources.ExternalVolumeRef) (*ateapi.ExternalVolume, error) {
+	v, ok := s.volumes[ref]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	return proto.CloneOf(v), nil
+}
+
+func (s *resumePrecheckStore) CreateExternalVolume(_ context.Context, _ *ateapi.ExternalVolume) (*ateapi.ExternalVolume, error) {
+	s.t.Fatal("CreateExternalVolume should not run when external volumes mismatch")
+	return nil, nil
+}
+
+func (s *resumePrecheckStore) UpdateActor(_ context.Context, _ resources.ActorRef, _ store.Precondition, _ func(*ateapi.Actor) error) (*ateapi.Actor, error) {
+	s.t.Fatal("UpdateActor should not run when external volumes mismatch")
+	return nil, nil
+}
+
+func (s *resumePrecheckStore) BindActorToWorker(_ context.Context, _ string, _ *ateapi.ActorAssignment, _ func(*ateapi.Worker) error, _ resources.ActorRef, _ store.Precondition, _ func(*ateapi.Actor) error) (*ateapi.Actor, error) {
+	s.t.Fatal("BindActorToWorker should not run when external volumes mismatch")
+	return nil, nil
+}
+
+func TestResumeActor_RejectsMismatchedExternalVolumes(t *testing.T) {
+	const pinnedImg = "example.com/app:v1@sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	extVol := func(name string) *ateapi.Volume {
+		return &ateapi.Volume{
+			Name: name,
+			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
+				ExternalVolumeClass: &ateapi.ObjectRef{Name: "standard"},
+				CapacityBytes:       1 << 30,
+			}},
+		}
+	}
+	for _, tc := range []struct {
+		name        string
+		state       ateapi.ActorState
+		pending     []string
+		provisioned []string
+		volumes     []*ateapi.Volume
+		mounts      []*ateapi.VolumeMount
+	}{
+		{
+			name:    "template adds external volume to actor with none",
+			state:   ateapi.ActorState_ACTOR_STATE_SUSPENDED,
+			volumes: []*ateapi.Volume{extVol("vol1")},
+			mounts:  []*ateapi.VolumeMount{{Name: "vol1", MountPath: "/vol1"}},
+		},
+		{
+			name:    "template adds external volume alongside pending one",
+			state:   ateapi.ActorState_ACTOR_STATE_SUSPENDED,
+			pending: []string{"vol1"},
+			volumes: []*ateapi.Volume{extVol("vol1"), extVol("vol2")},
+			mounts:  []*ateapi.VolumeMount{{Name: "vol1", MountPath: "/vol1"}, {Name: "vol2", MountPath: "/vol2"}},
+		},
+		{
+			name:        "template removes provisioned external volume",
+			state:       ateapi.ActorState_ACTOR_STATE_SUSPENDED,
+			provisioned: []string{"vol1"},
+		},
+		{
+			name:        "template changes provisioned external volume to durableDir",
+			state:       ateapi.ActorState_ACTOR_STATE_SUSPENDED,
+			provisioned: []string{"vol1"},
+			volumes:     []*ateapi.Volume{{Name: "vol1", DurableDir: &ateapi.DurableDirVolumeSource{}}},
+			mounts:      []*ateapi.VolumeMount{{Name: "vol1", MountPath: "/vol1"}},
+		},
+		{
+			name:    "re-entered resume rejects mismatched template",
+			state:   ateapi.ActorState_ACTOR_STATE_RESUMING,
+			volumes: []*ateapi.Volume{extVol("vol1")},
+			mounts:  []*ateapi.VolumeMount{{Name: "vol1", MountPath: "/vol1"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			actor := &ateapi.Actor{
+				Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: "id1", Uid: "3b9f1e77-2c4d-4a80-91be-6d5c8f0a7e21", Version: 1},
+				ActorTemplate: &ateapi.ObjectRef{Atespace: "team-a", Name: "tmpl1"},
+				Status:        &ateapi.ActorStatus{State: tc.state},
+			}
+			storedVolumes := make(map[resources.ExternalVolumeRef]*ateapi.ExternalVolume)
+			for _, name := range tc.pending {
+				actor.Status.ExternalVolumes = append(actor.Status.ExternalVolumes, &ateapi.ActorExternalVolume{Name: name})
+			}
+			for _, name := range tc.provisioned {
+				ref := provisionedExternalVolumeRef(actor, name)
+				actor.Status.ExternalVolumes = append(actor.Status.ExternalVolumes, recordedVolume(actor, name))
+				storedVolumes[ref] = externalVolumeRecord(ref.Name, "mock", "disk-"+name, nil)
+			}
+			actorRef := resources.ActorRefFromActor(actor)
+			st := &resumePrecheckStore{
+				t:       t,
+				actor:   actor,
+				volumes: storedVolumes,
+				template: &ateapi.ActorTemplate{
+					Metadata:   &ateapi.ResourceMetadata{Atespace: "team-a", Name: "tmpl1"},
+					Volumes:    tc.volumes,
+					Containers: []*ateapi.Container{{Name: "main", Image: pinnedImg, VolumeMounts: tc.mounts}},
+				},
+			}
+			w := &ActorWorkflow{
+				gates:     preview.NewForTest(t, string(preview.GateExternalVolumes)),
+				store:     st,
+				scheduler: scheduling.New(staticFleet{contendedWorker("pod-a")}),
+			}
+			_, _, err := w.ResumeActor(context.Background(), actorRef, store.Precondition{})
+			if got := apierror.Code(err); got != codes.FailedPrecondition {
+				t.Fatalf("ResumeActor = %v (code %v), want FailedPrecondition", err, got)
+			}
+		})
+	}
+}

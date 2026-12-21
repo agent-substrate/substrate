@@ -149,6 +149,29 @@ func initialExternalVolumes(ctx context.Context, classes externalVolumeClassGett
 	return volumes, nil
 }
 
+// validateExternalVolumeNames checks that template declares the same set of
+// external volume names recorded on actor, including volumes still awaiting
+// creation.
+func validateExternalVolumeNames(actor *ateapi.Actor, template *ateapi.ActorTemplate) error {
+	names := make(map[string]struct{}, len(actor.GetStatus().GetExternalVolumes()))
+	for _, vol := range actor.GetStatus().GetExternalVolumes() {
+		names[vol.GetName()] = struct{}{}
+	}
+	for _, vol := range template.GetVolumes() {
+		if vol.GetExternal().GetTemplate() == nil {
+			continue
+		}
+		if _, ok := names[vol.GetName()]; !ok {
+			return apierror.FailedPrecondition("external volume %q is not recorded on the actor", vol.GetName())
+		}
+		delete(names, vol.GetName())
+	}
+	if len(names) != 0 {
+		return apierror.FailedPrecondition("actor template omits external volumes recorded on the actor")
+	}
+	return nil
+}
+
 // resolveActorVolumes reads the ExternalVolume of each of the actor's external
 // volumes. A volume whose ExternalVolume is not referenced yet, or is gone,
 // resolves to no CSI volume.

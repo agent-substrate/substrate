@@ -186,7 +186,7 @@ func (w *ActorWorkflow) ensureWorkerDiscarded(ctx context.Context, actorRef reso
 			}
 			forgetNode = true
 		}
-		if err := w.ensureVolumesDetached(ctx, actor, actorTemplate, "DetachVolumesForRevert", ateattr.OperationRevert); err != nil {
+		if err := w.ensureVolumesDetached(ctx, actor, cleanupTemplate(actor, actorTemplate), "DetachVolumesForRevert", ateattr.OperationRevert); err != nil {
 			return err
 		}
 		if forgetNode {
