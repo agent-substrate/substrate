@@ -17,6 +17,7 @@ package controlapi
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -174,6 +175,9 @@ type fakeCountStore struct {
 	sweeps    []sweepStep
 	sweepCall int
 	counts    store.ActorCounts
+	// hang makes CountActors wait until its context ends, like a query on a
+	// store that stopped answering.
+	hang bool
 }
 
 type sweepStep struct {
@@ -200,7 +204,11 @@ func (f *fakeCountStore) SweepActorCounts(context.Context, int) (store.ActorCoun
 	return step.sweep, step.err
 }
 
-func (f *fakeCountStore) CountActors(context.Context) (store.ActorCounts, error) {
+func (f *fakeCountStore) CountActors(ctx context.Context) (store.ActorCounts, error) {
+	if f.hang {
+		<-ctx.Done()
+		return store.ActorCounts{}, ctx.Err()
+	}
 	return f.counts, nil
 }
 
@@ -265,5 +273,60 @@ func TestActorCounterStandby(t *testing.T) {
 	}
 	if f.sweepCall != 0 {
 		t.Errorf("a standby replica ran %d sweep steps, want 0", f.sweepCall)
+	}
+}
+
+func TestNegativeCounts(t *testing.T) {
+	other := resources.ActorTemplateRef{Atespace: "team-a", Name: "browser-agent"}
+	key := func(t resources.ActorTemplateRef, st ateapi.ActorState) store.ActorCountKey {
+		return store.ActorCountKey{Template: t, State: st}
+	}
+	suspended := ateapi.ActorState_ACTOR_STATE_SUSPENDED
+	crashed := ateapi.ActorState_ACTOR_STATE_CRASHED
+	tests := []struct {
+		name   string
+		counts map[store.ActorCountKey]int64
+		want   []store.ActorCountKey
+	}{
+		{name: "none", counts: nil},
+		{name: "zeros are fine", counts: map[store.ActorCountKey]int64{key(countTemplate, suspended): 0, key(countTemplate, crashed): 3}},
+		{
+			name: "every negative group, sorted",
+			counts: map[store.ActorCountKey]int64{
+				key(countTemplate, suspended): -2,
+				key(countTemplate, crashed):   1,
+				key(other, crashed):           -1,
+			},
+			want: []store.ActorCountKey{key(other, crashed), key(countTemplate, suspended)},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := negativeCounts(store.ActorCounts{Counts: tt.counts})
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("negativeCounts = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestActorCounterCountGivesUp checks that a count on a store that stopped
+// answering ends after one interval, so the leader keeps its loop and its
+// last counts age out instead of freezing.
+func TestActorCounterCountGivesUp(t *testing.T) {
+	const interval = 50 * time.Millisecond
+	c := NewActorCounter(&fakeCountStore{hang: true}, interval)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.count(t.Context())
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("count did not give up on a store that stopped answering")
+	}
+	if _, _, counts := c.observe(); counts != nil {
+		t.Errorf("a failed count reported %v", counts)
 	}
 }

@@ -15,9 +15,11 @@
 package controlapi
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -118,7 +120,9 @@ func (c *ActorCounter) sweepUntilDone(ctx context.Context) bool {
 	// call. Only report the end of a count this leader saw unfinished.
 	var waited bool
 	for {
-		sweep, err := c.store.SweepActorCounts(ctx, actorCountSweepBatch)
+		callCtx, cancel := context.WithTimeout(ctx, c.interval)
+		sweep, err := c.store.SweepActorCounts(callCtx, actorCountSweepBatch)
+		cancel()
 		if ctx.Err() != nil {
 			return false
 		}
@@ -156,17 +160,40 @@ func (c *ActorCounter) sweepUntilDone(ctx context.Context) bool {
 }
 
 func (c *ActorCounter) count(ctx context.Context) {
-	counts, err := c.store.CountActors(ctx)
+	// A count that takes longer than the interval would only be replaced.
+	callCtx, cancel := context.WithTimeout(ctx, c.interval)
+	defer cancel()
+	counts, err := c.store.CountActors(callCtx)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.WarnContext(ctx, "Failed to count actors", slog.Any("err", err))
 		}
 		return
 	}
+	if negative := negativeCounts(counts); len(negative) > 0 {
+		slog.WarnContext(ctx, "Actor counts disagree with the actors; a SUSPENDED count absorbs the difference",
+			slog.Int("negative_counts", len(negative)), slog.Any("first", negative[0]))
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.counts = &counts
 	c.countedAt = time.Now()
+}
+
+// negativeCounts returns the groups whose count is below zero, in a stable
+// order. No real count is negative, so any means the kept counts drifted from
+// the actors, through a bug or a change made to the database by hand.
+func negativeCounts(counts store.ActorCounts) []store.ActorCountKey {
+	var negative []store.ActorCountKey
+	for k, n := range counts.Counts {
+		if n < 0 {
+			negative = append(negative, k)
+		}
+	}
+	slices.SortFunc(negative, func(a, b store.ActorCountKey) int {
+		return cmp.Or(cmp.Compare(a.Template.Atespace, b.Template.Atespace), cmp.Compare(a.Template.Name, b.Template.Name), cmp.Compare(a.State, b.State))
+	})
+	return negative
 }
 
 func (c *ActorCounter) setLeading(leading bool) {

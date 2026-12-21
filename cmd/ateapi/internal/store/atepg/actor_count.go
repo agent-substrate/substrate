@@ -46,7 +46,6 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -63,6 +62,15 @@ const (
 	// the counts, so the sweep can tell when older replicas are gone. Every
 	// later version must keep it.
 	actorCountsApplicationName = "ateapi/actor-counts"
+
+	// PostgreSQL queues a new shared lock behind a waiting exclusive one, so
+	// while a batch waits for its lock every counted write waits too. These
+	// bound how long a batch may wait and hold it: a writer stuck in its
+	// transaction then delays the others by at most the lock timeout, and a
+	// batch whose leader hangs is ended by the server.
+	actorCountSweepTimeouts = `SELECT set_config('lock_timeout', '500ms', true),
+		set_config('statement_timeout', '10s', true),
+		set_config('idle_in_transaction_session_timeout', '10s', true)`
 
 	actorCountSweepLock       = `SELECT pg_advisory_xact_lock(hashtextextended('agent-substrate:actor-count-sweep:' || current_schema(), 0))`
 	actorCountSweepLockShared = `SELECT pg_advisory_xact_lock_shared(hashtextextended('agent-substrate:actor-count-sweep:' || current_schema(), 0))`
@@ -229,6 +237,9 @@ func (p *Persistence) SweepActorCounts(ctx context.Context, limit int) (store.Ac
 		return store.ActorCountSweep{}, fmt.Errorf("beginning actor count sweep: %w", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op once committed
+	if _, err := tx.Exec(ctx, actorCountSweepTimeouts); err != nil {
+		return store.ActorCountSweep{}, fmt.Errorf("bounding the actor count sweep: %w", err)
+	}
 	if _, err := tx.Exec(ctx, actorCountSweepLock); err != nil {
 		return store.ActorCountSweep{}, fmt.Errorf("taking the actor count sweep lock: %w", err)
 	}
@@ -341,8 +352,7 @@ var actorStates = []ateapi.ActorState{
 // always holds a worker. One that did not would be counted as SUSPENDED.
 func countActors(ctx context.Context, tx pgx.Tx) (store.ActorCounts, error) {
 	var swept bool
-	var computedAt time.Time
-	if err := tx.QueryRow(ctx, `SELECT done, now() FROM actor_count_sweep`).Scan(&swept, &computedAt); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT done FROM actor_count_sweep`).Scan(&swept); err != nil {
 		return store.ActorCounts{}, fmt.Errorf("reading the actor count sweep: %w", err)
 	}
 	if !swept {
@@ -450,5 +460,5 @@ func countActors(ctx context.Context, tx pgx.Tx) (store.ActorCounts, error) {
 			}
 		}
 	}
-	return store.ActorCounts{Counts: counts, ComputedAt: computedAt}, nil
+	return store.ActorCounts{Counts: counts}, nil
 }

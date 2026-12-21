@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/resources"
@@ -88,8 +87,6 @@ type ActorCountKey struct {
 // Every template that has an actor has an entry for every state, 0 included.
 type ActorCounts struct {
 	Counts map[ActorCountKey]int64
-	// ComputedAt is when the snapshot was taken.
-	ComputedAt time.Time
 }
 
 // ActorCountSweep is the progress of the first count, which reads every actor

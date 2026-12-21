@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -448,6 +449,68 @@ func TestSweepActorCounts_WaitsForOlderReplicas(t *testing.T) {
 	}
 	if !sweep.Done {
 		t.Errorf("sweeping an empty store: got %+v, want done", sweep)
+	}
+}
+
+// TestSweepActorCounts_DoesNotHoldWritersHostage checks that a writer stuck
+// inside a transaction, such as a client that died mid-write, cannot make
+// every other counted write wait behind a sweep queued for its lock.
+// PostgreSQL queues a new shared lock behind a waiting exclusive one.
+func TestSweepActorCounts_DoesNotHoldWritersHostage(t *testing.T) {
+	s := setupPostgresPersistence(t)
+	ctx := context.Background()
+	createTestAtespace(t, s, countAtespace)
+
+	stuck, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stuck.Rollback(ctx) //nolint:errcheck // test cleanup
+	if _, err := stuck.Exec(ctx, actorCountSweepLockShared); err != nil {
+		t.Fatal(err)
+	}
+
+	type result struct {
+		err     error
+		elapsed time.Duration
+	}
+	swept := make(chan result, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		start := time.Now()
+		_, err := s.SweepActorCounts(ctx, 10)
+		swept <- result{err, time.Since(start)}
+	}()
+	// Let the sweep queue for the lock before the write arrives.
+	time.Sleep(100 * time.Millisecond)
+
+	writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err = s.CreateActor(writeCtx, &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: countAtespace, Name: "behind-the-sweep"},
+		ActorTemplate: countTemplates[0].ToObjectRef(),
+	})
+	if err != nil {
+		t.Fatalf("CreateActor while a writer is stuck and the sweep waits: %v after %v", err, time.Since(start))
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("CreateActor waited %v behind the sweep", elapsed)
+	}
+
+	r := <-swept
+	var pgErr *pgconn.PgError
+	if !errors.As(r.err, &pgErr) || pgErr.Code != "55P03" {
+		t.Errorf("SweepActorCounts with a stuck writer: got %v after %v, want a lock timeout", r.err, r.elapsed)
+	}
+
+	if err := stuck.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	finishSweep(t, s)
+	if got, err := s.CountActors(ctx); err != nil || got.Counts[store.ActorCountKey{Template: countTemplates[0], State: ateapi.ActorState_ACTOR_STATE_SUSPENDED}] != 1 {
+		t.Errorf("CountActors after the sweep = %v, %v; want the one actor", got.Counts, err)
 	}
 }
 
