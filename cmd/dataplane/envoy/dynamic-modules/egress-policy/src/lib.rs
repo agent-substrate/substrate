@@ -16,6 +16,9 @@
 //! egress policy evaluation and storage. See the README in this directory.
 
 mod constants;
+mod dns_resolver;
+mod dns_wire;
+mod doh_filter;
 mod egress_policy;
 mod egress_policy_store;
 mod listener_filter;
@@ -44,6 +47,7 @@ pub fn new_http_filter_config_fn<EC: EnvoyHttpFilterConfig, EHF: EnvoyHttpFilter
 ) -> Option<Box<dyn HttpFilterConfig<EHF>>> {
   match name {
     "envoy_substrate_egress_policy_store" => policy_store_filter::new_http_filter_config_fn(envoy_filter_config, name, config),
+    "envoy_substrate_egress_doh" => doh_filter::new_http_filter_config_fn(envoy_filter_config, name, config),
     "envoy_substrate_egress_pep" => pep_config::new_http_filter_config_fn(envoy_filter_config, name, config),
     _ => None,
   }
