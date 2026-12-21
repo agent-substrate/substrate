@@ -102,3 +102,7 @@ The above is the default: `--dns-egress-policy=enforce-in-atunnel` without `--do
 - An answer too large for the UDP client's advertised size is truncated to the question with `TC` set, and the client retries over TCP.
 
 The decision and upstream resolution are in the egress gateway's Envoy module: `cmd/dataplane/envoy/dynamic-modules/egress-policy/README.md`.
+
+#### Measuring the gateway's capacity
+
+`benchmarking/doh` measures how many of these requests the gateway answers. See its README.
