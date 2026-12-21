@@ -39,7 +39,7 @@ Adding a workload = one new module here + one entry in WORKLOADS.
 
 from typing import Any, Iterable, Protocol
 
-from workloads import ate_env, glutton, sweperf
+from workloads import ate_env, glutton, storage, sweperf
 
 
 class Workload(Protocol):
@@ -52,6 +52,7 @@ class Workload(Protocol):
 WORKLOADS: dict[str, Workload] = {
     "ate_env": ate_env,
     "glutton": glutton,
+    "storage": storage,
     "sweperf": sweperf,
 }
 
