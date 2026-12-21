@@ -23,6 +23,7 @@ package atepg
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -259,8 +260,13 @@ func createSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error 
 }
 
 // poolConfig parses a DSN and assumes the configured role. pgx reloads
-// sslcert, sslkey, and sslrootcert from disk for each new connection, so
-// rotated pod certificate files are picked up without a hook here.
+// sslcert and sslkey from disk on each TLS certificate request, but reads
+// sslrootcert once at parse time, so BeforeConnect re-parses the DSN for
+// each new connection and refreshes the server trust roots in place.
+// Mutating the existing *tls.Config pointers (instead of swapping in the
+// freshly parsed ones) keeps pgx's client-certificate loader intact: pgx
+// keys that loader on the *tls.Config pointer, so a swap would silently
+// discard the per-connection client certificate reload.
 func poolConfig(dsn, role string) (*pgxpool.Config, error) {
 	if role == "" {
 		return nil, fmt.Errorf("PostgreSQL role must not be empty")
@@ -278,6 +284,38 @@ func poolConfig(dsn, role string) (*pgxpool.Config, error) {
 	// Per-statement trace spans; the watch and probe pools inherit this through
 	// resizedPoolConfig.
 	cfg.ConnConfig.Tracer = newQueryTracer(otel.GetTracerProvider(), cfg.ConnConfig)
+	usesRootCAs := cfg.ConnConfig.TLSConfig != nil && cfg.ConnConfig.TLSConfig.RootCAs != nil
+	for _, fallback := range cfg.ConnConfig.Fallbacks {
+		usesRootCAs = usesRootCAs || (fallback.TLSConfig != nil && fallback.TLSConfig.RootCAs != nil)
+	}
+	if !usesRootCAs {
+		return cfg, nil
+	}
+	cfg.BeforeConnect = func(_ context.Context, cc *pgx.ConnConfig) error {
+		fresh, err := pgx.ParseConfig(dsn)
+		if err != nil {
+			return fmt.Errorf("re-reading PostgreSQL TLS material: invalid value")
+		}
+		if len(cc.Fallbacks) != len(fresh.Fallbacks) {
+			return fmt.Errorf("re-reading PostgreSQL TLS material: fallback count changed")
+		}
+		refresh := func(dst, src *tls.Config) {
+			if dst == nil || src == nil {
+				return
+			}
+			dst.RootCAs = src.RootCAs
+			dst.ClientCAs = src.ClientCAs
+			// sslmode=verify-ca and require verify through a closure that
+			// captures the parse-time tls.Config, so copy the fresh closure
+			// along with the fresh roots.
+			dst.VerifyPeerCertificate = src.VerifyPeerCertificate
+		}
+		refresh(cc.TLSConfig, fresh.TLSConfig)
+		for i := range cc.Fallbacks {
+			refresh(cc.Fallbacks[i].TLSConfig, fresh.Fallbacks[i].TLSConfig)
+		}
+		return nil
+	}
 	return cfg, nil
 }
 
