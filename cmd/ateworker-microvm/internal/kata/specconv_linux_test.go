@@ -188,6 +188,25 @@ func TestSpecToAgentPB_ForwardsProcessUser(t *testing.T) {
 	}
 }
 
+// The kata-agent adds the pid namespace itself in CreateContainer. Sending it
+// too makes the agent pin a second pid namespace file over the first.
+func TestSpecToAgentPB_DropsPIDNamespace(t *testing.T) {
+	got := SpecToAgentPB(&specs.Spec{
+		Linux: &specs.Linux{Namespaces: []specs.LinuxNamespace{
+			{Type: specs.PIDNamespace},
+			{Type: specs.MountNamespace},
+		}},
+	})
+
+	var types []string
+	for _, ns := range got.GetLinux().GetNamespaces() {
+		types = append(types, ns.GetType())
+	}
+	if want := []string{"mount"}; !slices.Equal(types, want) {
+		t.Fatalf("Linux.Namespaces = %v, want %v", types, want)
+	}
+}
+
 func TestSpecToAgentPB_ForwardsCwd(t *testing.T) {
 	got := SpecToAgentPB(&specs.Spec{Process: &specs.Process{Cwd: "/work"}})
 	if got.GetProcess().GetCwd() != "/work" {
