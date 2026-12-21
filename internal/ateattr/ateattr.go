@@ -156,22 +156,23 @@ func ActorStateValue(state ateapi.ActorState) string {
 // pool is node state every actor shares. For the same reason it is the only
 // ate.* label on its counter.
 const (
-	ActorOperationNameKey  = attribute.Key("ate.actor.operation.name")
-	WorkerPoolNamespaceKey = attribute.Key("ate.workerpool.namespace")
-	WorkerPoolNameKey      = attribute.Key("ate.workerpool.name")
-	WorkerStateKey         = attribute.Key("ate.worker.state")
-	SandboxClassKey        = attribute.Key("ate.sandbox.class")
-	SnapshotKindKey        = attribute.Key("ate.snapshot.kind")
-	SnapshotFidelityKey    = attribute.Key("ate.snapshot.fidelity")
-	SnapshotPhaseKey       = attribute.Key("ate.snapshot.phase")
-	ImageCacheOutcomeKey   = attribute.Key("ate.imagecache.outcome")
-	FileCacheNameKey       = attribute.Key("ate.filecache.name")
-	FileCacheGCOutcomeKey  = attribute.Key("ate.filecache.gc.outcome")
-	SchedulerOutcomeKey    = attribute.Key("ate.scheduler.outcome")
-	RouterResumeKey        = attribute.Key("ate.router.resume")
-	RouterOutcomeKey       = attribute.Key("ate.router.outcome")
-	StatsSourceKey         = attribute.Key("ate.stats.source")
-	DNSDecisionKey         = attribute.Key("ate.dns.decision")
+	ActorOperationNameKey   = attribute.Key("ate.actor.operation.name")
+	WorkerPoolNamespaceKey  = attribute.Key("ate.workerpool.namespace")
+	WorkerPoolNameKey       = attribute.Key("ate.workerpool.name")
+	WorkerStateKey          = attribute.Key("ate.worker.state")
+	SandboxClassKey         = attribute.Key("ate.sandbox.class")
+	SnapshotKindKey         = attribute.Key("ate.snapshot.kind")
+	SnapshotFidelityKey     = attribute.Key("ate.snapshot.fidelity")
+	SnapshotPhaseKey        = attribute.Key("ate.snapshot.phase")
+	ImageCacheOutcomeKey    = attribute.Key("ate.imagecache.outcome")
+	FileCacheNameKey        = attribute.Key("ate.filecache.name")
+	FileCacheGCOutcomeKey   = attribute.Key("ate.filecache.gc.outcome")
+	SchedulerOutcomeKey     = attribute.Key("ate.scheduler.outcome")
+	RouterResumeKey         = attribute.Key("ate.router.resume")
+	RouterOutcomeKey        = attribute.Key("ate.router.outcome")
+	StatsSourceKey          = attribute.Key("ate.stats.source")
+	DNSDecisionKey          = attribute.Key("ate.dns.decision")
+	EgressPolicyDecisionKey = attribute.Key("ate.egress.policy.decision")
 )
 
 // Worker identity, on the ate.worker.* resource instruments only. It breaks the
@@ -284,6 +285,13 @@ const (
 const (
 	DNSDecisionAllowed = "allowed"
 	DNSDecisionDenied  = "denied"
+)
+
+// Values for EgressPolicyDecisionKey: whether the actor's egress policy let
+// atenet-egress forward a request. A denied request gets a 403.
+const (
+	EgressPolicyDecisionAllowed = "allowed"
+	EgressPolicyDecisionDenied  = "denied"
 )
 
 // Values for FileCacheNameKey.

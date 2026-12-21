@@ -67,7 +67,7 @@ func cleartextInjectionPolicy(pattern string) *ateapi.EgressPolicy {
 // policyHandler builds a Handler for an actor whose policy is policy (nil
 // means none) with the cache disabled, so each callout sees the mock as is.
 func policyHandler(policy *ateapi.EgressPolicy) *Handler {
-	return New(&egressMockClient{actor: runningActor(), policy: policy}, nil, 0, nil, nil, nil, nil)
+	return mustHandler(&egressMockClient{actor: runningActor(), policy: policy}, nil, 0, nil)
 }
 
 // testSNI is the server name the test actor's TLS connection presented, on
@@ -462,7 +462,7 @@ func TestRequestLegPolicyLookup(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			h := New(tc.client, nil, 0, nil, nil, nil, nil)
+			h := mustHandler(tc.client, nil, 0, nil)
 			_, err := h.HandleRequestHeaders(context.Background(), requestMetadata("api.example.com"))
 			wantStatus(t, err, tc.want)
 		})
@@ -488,7 +488,7 @@ func TestConnectLegRequiresAPolicy(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			h := New(tc.client, ca.loadRoots, DefaultPolicyCacheTTL, nil, nil, nil, nil)
+			h := mustHandler(tc.client, ca.loadRoots, DefaultPolicyCacheTTL, nil)
 			res, err := h.HandleRequestHeaders(context.Background(), egressMetadata(xfccHeader(leaf)))
 			if tc.want == 0 {
 				wantAllowed(t, res, err)
@@ -545,7 +545,7 @@ func TestDenialBodyIsUniform(t *testing.T) {
 // A caller that gives up mid-fetch is neither a denial nor an outage.
 func TestCanceledCallerIsNotAPolicyFailure(t *testing.T) {
 	client := &egressMockClient{policy: allowAllPolicy(), policyGate: make(chan struct{})}
-	h := New(client, nil, 0, nil, nil, nil, nil)
+	h := mustHandler(client, nil, 0, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
