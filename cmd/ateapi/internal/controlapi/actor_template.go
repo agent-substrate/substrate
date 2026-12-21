@@ -77,6 +77,14 @@ func (s *ServiceImpl) CreateActorTemplate(ctx context.Context, inTemplate *ateap
 		return nil, err
 	}
 
+	// Nothing mounts a referenced ExternalVolume yet, so no template may name
+	// one.
+	for i, vol := range outTemplate.GetVolumes() {
+		if vol.GetExternal().GetExternalVolume() != nil {
+			return nil, apierror.Unimplemented("actor_template.volumes[%d].external.external_volume: referencing an ExternalVolume is not supported yet", i)
+		}
+	}
+
 	return s.store.CreateActorTemplate(ctx, outTemplate)
 }
 

@@ -146,6 +146,30 @@ func TestCreateActorTemplate_RequiresSnapshotLocation(t *testing.T) {
 	}
 }
 
+// A template that references an ExternalVolume is refused with Unimplemented
+// and not stored, because nothing mounts the volume yet.
+func TestCreateActorTemplate_RejectsExternalVolumeReference(t *testing.T) {
+	gates := preview.NewForTest(t, "ExternalVolumes")
+	persistence := newTestPersistence(t)
+	impl := newServiceImpl(persistence, gates)
+	impl.clusterSnapshotLocation = "gs://cluster-bucket/"
+	s := &RPCService{gates: gates, impl: impl}
+	ctx := context.Background()
+	if _, err := persistence.CreateAtespace(ctx, &ateapi.Atespace{Metadata: &ateapi.ResourceMetadata{Name: "ns1"}}); err != nil {
+		t.Fatalf("CreateAtespace failed: %v", err)
+	}
+	req := &ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate(func(tmpl *ateapi.ActorTemplate) {
+		tmpl.Volumes = []*ateapi.Volume{{Name: "shared", External: &ateapi.ExternalVolumeSource{ExternalVolume: &ateapi.ObjectRef{Atespace: "ns1", Name: "ctx"}}}}
+		tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{{Name: "shared", MountPath: "/mnt/shared"}}
+	})}
+	if _, err := s.CreateActorTemplate(ctx, req); apierror.Code(err) != codes.Unimplemented {
+		t.Fatalf("CreateActorTemplate error = %v, want code %v", err, codes.Unimplemented)
+	}
+	if _, err := persistence.GetActorTemplate(ctx, resources.ActorTemplateRef{Atespace: "ns1", Name: "tmpl-a"}); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("GetActorTemplate after the refused create = %v, want ErrNotFound", err)
+	}
+}
+
 // TestCreateActorTemplateIgnoresServerOwnedFields pins the create contract:
 // status on the request is dropped and new templates start with an empty
 // status. The store persists whatever the handler hands it, so the handler is
