@@ -18,8 +18,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/resources"
@@ -45,10 +47,14 @@ func (p *Persistence) CreateActor(ctx context.Context, actor *ateapi.Actor) (*at
 		return nil, fmt.Errorf("marshaling actor: %w", err)
 	}
 
-	_, err = p.pool.Exec(ctx, `
+	change := actorCountChange{}
+	change.add(dbActor, 1)
+	sql, args := withActorCounts(`
 		INSERT INTO actors (atespace, name, uid, version, proto)
 		VALUES ($1, $2, $3, $4, $5)`,
-		atespace, name, dbActor.GetMetadata().GetUid(), dbActor.GetMetadata().GetVersion(), protoBytes)
+		[]any{atespace, name, dbActor.GetMetadata().GetUid(), dbActor.GetMetadata().GetVersion(), protoBytes},
+		resources.ActorRef{Atespace: atespace, Name: name}, dbActor.GetMetadata().GetUid(), change)
+	_, err = execCounted(ctx, p.pool, &p.countsSwept, sql, args)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return nil, store.ErrAlreadyExists
@@ -83,16 +89,16 @@ func (p *Persistence) UpdateActor(ctx context.Context, actorRef resources.ActorR
 	if err := precondition.ValidateRequired(); err != nil {
 		return nil, err
 	}
-	return updateActor(ctx, p.pool, actorRef, precondition, mutate, false)
+	return updateActor(ctx, p.pool, &p.countsSwept, actorRef, precondition, mutate, false)
 }
 
 func (p *Persistence) MarkActorForDeletion(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition, mutate func(*ateapi.Actor) error) (*ateapi.Actor, error) {
-	return updateActor(ctx, p.pool, actorRef, precondition, mutate, true)
+	return updateActor(ctx, p.pool, &p.countsSwept, actorRef, precondition, mutate, true)
 }
 
 // updateActor applies mutate to the stored actor through q, which is the pool
 // or a transaction the write must commit with.
-func updateActor(ctx context.Context, q querier, actorRef resources.ActorRef, precondition store.Precondition, mutate func(*ateapi.Actor) error, markForDeletion bool) (*ateapi.Actor, error) {
+func updateActor(ctx context.Context, q querier, countsSwept *atomic.Bool, actorRef resources.ActorRef, precondition store.Precondition, mutate func(*ateapi.Actor) error, markForDeletion bool) (*ateapi.Actor, error) {
 	atespace, name := actorRef.Atespace, actorRef.Name
 	var currentUID string
 	var currentVersion int64
@@ -116,6 +122,8 @@ func updateActor(ctx context.Context, q querier, actorRef resources.ActorRef, pr
 	if err := precondition.Check(dbActor.GetMetadata()); err != nil {
 		return nil, err
 	}
+	change := actorCountChange{}
+	change.add(dbActor, -1)
 	oldMeta := proto.CloneOf(dbActor.Metadata)
 	if mutate != nil {
 		if err := mutate(dbActor); err != nil {
@@ -136,19 +144,31 @@ func updateActor(ctx context.Context, q querier, actorRef resources.ActorRef, pr
 	if err != nil {
 		return nil, fmt.Errorf("marshaling actor: %w", err)
 	}
-	commandTag, err := q.Exec(ctx, `
+	sql := `
 			UPDATE actors
 			SET version = $1, proto = $2
-			WHERE atespace = $3 AND name = $4 AND uid = $5 AND version = $6`,
-		dbActor.GetMetadata().GetVersion(), updatedBytes, atespace, name, currentUID, currentVersion)
+			WHERE atespace = $3 AND name = $4 AND uid = $5 AND version = $6`
+	args := []any{dbActor.GetMetadata().GetVersion(), updatedBytes, atespace, name, currentUID, currentVersion}
+	change.add(dbActor, 1)
+	// Most writes, every suspend and resume included, leave the counts alone
+	// and run the plain UPDATE.
+	var written int64
+	if change.changes() {
+		sql, args = withActorCounts(sql, args, actorRef, currentUID, change)
+		written, err = execCounted(ctx, q, countsSwept, sql, args)
+	} else {
+		var tag pgconn.CommandTag
+		tag, err = q.Exec(ctx, sql, args...)
+		written = tag.RowsAffected()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("updating actor %s/%s: %w", atespace, name, err)
 	}
-	if commandTag.RowsAffected() == 0 {
+	if written == 0 {
 		return nil, store.ErrVersionConflict
 	}
-	if commandTag.RowsAffected() != 1 {
-		return nil, fmt.Errorf("updating actor %s/%s affected %d rows, want 1", atespace, name, commandTag.RowsAffected())
+	if written != 1 {
+		return nil, fmt.Errorf("updating actor %s/%s affected %d rows, want 1", atespace, name, written)
 	}
 	return dbActor, nil
 }
@@ -180,7 +200,10 @@ func (p *Persistence) DeleteActor(ctx context.Context, actorRef resources.ActorR
 	if deleted.GetStatus().GetWorkerAssignment() != nil {
 		return nil, fmt.Errorf("%w: actor %s/%s is still assigned to a worker", store.ErrFailedPrecondition, atespace, name)
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM actors WHERE atespace = $1 AND name = $2`, atespace, name); err != nil {
+	change := actorCountChange{}
+	change.add(deleted, -1)
+	sql, args := withActorCounts(`DELETE FROM actors WHERE atespace = $1 AND name = $2`, []any{atespace, name}, actorRef, deleted.GetMetadata().GetUid(), change)
+	if _, err := execCounted(ctx, tx, &p.countsSwept, sql, args); err != nil {
 		return nil, fmt.Errorf("deleting actor %s/%s: %w", atespace, name, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

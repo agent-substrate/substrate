@@ -305,6 +305,7 @@ Agent Substrate emits foundational OpenTelemetry system and server metrics to mo
 | `atelet.snapshot.size` | atelet | histogram | uncompressed allocated size in bytes of each snapshot image written during checkpoint (`st_blocks * 512`, excluding sparse holes in microVM `memory-ranges`) (labels `file.name`, `ate.template.atespace`, `ate.template.name`) |
 | `ate.workerpool.desired_workers` | atecontroller | up/down counter | number of worker pods requested for a WorkerPool, from `spec.replicas` (labels `ate.workerpool.namespace`, `ate.workerpool.name`) |
 | `ate.workerpool.ready_workers` | atecontroller | up/down counter | number of worker pods currently ready for a WorkerPool, from `status.readyReplicas` (labels `ate.workerpool.namespace`, `ate.workerpool.name`) |
+| `ate.actor.count` | ateapi | up/down counter | exact number of actors by template and state (labels `ate.template.atespace`, `ate.template.name`, `ate.actor.state`). Only the leader reports it: take the `max` across replicas by template and state, then `sum` (see below the table) |
 | `ate.workerpool.workers` | ateapi | up/down counter | live worker count per pool, split by state (`idle`/`partial`/`at_capacity`/`unschedulable`) and sandbox class to provide fleet capacity and saturation at a glance. Every ateapi replica reports the whole fleet: take the `avg` by pool namespace, pool, state, and sandbox class first, then `sum` (example query below the table) |
 | `ate.worker.{cpu,memory,actor}.{capacity,allocated}` | ateapi | up/down counter | per-worker room and bookings, the substrate form of `k8s.node.{cpu,memory,pod}.allocatable`. Capacity is what actors can book; allocated is what they booked (limits plus runtime overhead), not what they use. CPU is in cores, memory in bytes (labels `ate.worker.name`, `k8s.pod.name`, `k8s.node.name`, `ate.workerpool.namespace`, `ate.workerpool.name`, `ate.sandbox.class`) |
 | `ate.actor.lifecycle.operation.duration` | ateapi | histogram | how long each actor operation (create/resume/suspend/delete/revert) takes and whether it failed (`error.type` present = failure, absent = success); labeled by operation, template, pool (`ate.workerpool.namespace` + `ate.workerpool.name`), sandbox class, snapshot kind on resume, and snapshot fidelity on resume and suspend; already-running resume no-ops are not recorded so the histogram tracks actual activations, not router traffic |
@@ -324,6 +325,18 @@ Agent Substrate emits foundational OpenTelemetry system and server metrics to mo
 | `ate.dns.queries` | ateworker-gvisor & ateworker-microvm | counter | actor DNS queries the sandbox DNS relay checked against the actor's egress policy, by `ate.dns.decision` (`allowed` or `denied`); a denied query gets `NXDOMAIN`, and most lookups also cause denials for the worker pod's search domains, which resolvers try first |
 
 The table lists the OpenTelemetry instrument names. How a name appears in a query depends on the backend (Cloud Monitoring (GMP) / Kind collector).
+
+For `ate.actor.count`:
+* Only the ateapi replica that holds the actor count lease reports it, refreshed every `--actor-count-interval` (one minute by default). During a change of leader two replicas can report the same counts, so take the `max` across replicas first. Suspended actors per template:
+
+  ```promql
+  max by ("ate.template.atespace", "ate.template.name") (
+    {"ate.actor.count", "ate.actor.state"="suspended"}
+  )
+  ```
+
+* Every template with an actor reports all seven states, so a `crashed` or `deleting` series sits at 0 instead of disappearing.
+* After an upgrade from a version without this metric, nothing is reported until a first count has read every actor once. That takes seconds for thousands of actors and hours for a billion. `ate.actor.counting.ready` (`ate_actor_counting_ready_ratio` once the Collector's Prometheus exporter adds the unit suffix) is 0 while it runs and `ate.actor.counting.progress` is the number of actors read so far; ateapi also logs the progress every minute. The count waits until every ateapi replica runs a version that keeps the counts, so it does not start before the rollout finishes.
 
 For `ate.workerpool.desired_workers` and `ate.workerpool.ready_workers`:
 * **Supply-Side Saturation Golden Signal**: Measures whether commanded capacity was delivered. Dedicated instruments match Kubernetes semantic conventions (`k8s.deployment.desired_pods` / `k8s.deployment.available_pods`) because desired + ready is not a disjoint sum.

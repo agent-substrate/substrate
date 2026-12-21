@@ -91,8 +91,11 @@ type Config struct {
 	DefaultEgressGatewayAddress string
 	TemplateResyncInterval      time.Duration
 	TemplateReconcilerWorkers   int
-	IncludeErrorDebugInfo       bool
-	PreviewGates                *preview.Gates
+	// ActorCountInterval is how often the leader counts actors for
+	// ate.actor.count.
+	ActorCountInterval    time.Duration
+	IncludeErrorDebugInfo bool
+	PreviewGates          *preview.Gates
 
 	Meter metric.Meter
 }
@@ -105,6 +108,7 @@ type Server struct {
 	ateletDialer               *controlapi.AteletDialer
 	templateReconciler         *controlapi.ActorTemplateReconciler
 	workerAssignmentReconciler *controlapi.WorkerAssignmentReconciler
+	actorCounter               *controlapi.ActorCounter
 }
 
 // New builds the server. It starts the worker cache and the informers, which
@@ -136,6 +140,14 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 	}
 	if err := controlapi.RegisterWorkerResources(cfg.Meter, workerCache.Workers); err != nil {
 		return nil, fmt.Errorf("registering the worker resource metrics: %w", err)
+	}
+	actorCountInterval := cfg.ActorCountInterval
+	if actorCountInterval <= 0 {
+		actorCountInterval = controlapi.DefaultActorCountInterval
+	}
+	actorCounter := controlapi.NewActorCounter(cfg.Store, actorCountInterval)
+	if err := controlapi.RegisterActorCounts(cfg.Meter, actorCounter); err != nil {
+		return nil, fmt.Errorf("registering the actor count metrics: %w", err)
 	}
 	instruments, err := controlapi.NewInstruments(cfg.Meter)
 	if err != nil {
@@ -223,6 +235,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		templateReconciler: templateReconciler,
 		// Crash the Actors lost when a Worker's worker restarts.
 		workerAssignmentReconciler: controlapi.NewWorkerAssignmentReconciler(cfg.Store, workerCache, cfg.PreviewGates),
+		actorCounter:               actorCounter,
 	}, nil
 }
 
@@ -230,6 +243,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 func (s *Server) StartReconcilers(ctx context.Context) {
 	s.templateReconciler.Start(ctx)
 	s.workerAssignmentReconciler.Start(ctx)
+	s.actorCounter.Start(ctx)
 }
 
 // Close releases resources held by the server after gRPC serving stops.
