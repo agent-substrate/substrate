@@ -116,9 +116,9 @@ const (
 
 // buildDeploymentApplyConfig constructs the SSA apply configuration for the
 // Deployment managed by a WorkerPool. Only fields owned by this controller
-// are declared here. otel and pprof are propagated to the worker container
-// (see workerContainerEnv).
-func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, pprof WorkerPprofSettings, systemNamespace, ateletServiceAccount, routerServiceAccount, dnsEgressPolicy string, previewGates []string) *appsv1ac.DeploymentApplyConfiguration {
+// are declared here. otel, pprof and actorLogText are propagated to the worker
+// container (see workerContainerEnv).
+func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, pprof WorkerPprofSettings, actorLogText bool, systemNamespace, ateletServiceAccount, routerServiceAccount, dnsEgressPolicy string, previewGates []string) *appsv1ac.DeploymentApplyConfiguration {
 	labels := map[string]string{}
 	annotations := map[string]string{}
 	if wp.Spec.Template != nil {
@@ -188,7 +188,7 @@ func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, p
 				WithPath("/readyz").
 				WithPort(intstr.FromString("readyz")))).
 		WithSecurityContext(workerSecurityContext(wp.Spec.DefaultSandboxClass())).
-		WithEnv(workerContainerEnv(otel, pprof)...).
+		WithEnv(workerContainerEnv(otel, pprof, actorLogText)...).
 		WithVolumeMounts(
 			corev1ac.VolumeMount().
 				WithName(workerCapacityVolume).
@@ -298,7 +298,7 @@ func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, p
 // exports through atelet's relay whenever atelet has a collector, and adds the
 // OTLP endpoint only when one is configured. Every ref precedes
 // OTEL_RESOURCE_ATTRIBUTES so its $(...) substitutions resolve.
-func workerContainerEnv(otel workerOTelSettings, pprof WorkerPprofSettings) []*corev1ac.EnvVarApplyConfiguration {
+func workerContainerEnv(otel workerOTelSettings, pprof WorkerPprofSettings, actorLogText bool) []*corev1ac.EnvVarApplyConfiguration {
 	// The pool pair also labels every usage record. A worker pod runs in its
 	// WorkerPool's namespace.
 	envs := []*corev1ac.EnvVarApplyConfiguration{
@@ -369,6 +369,12 @@ func workerContainerEnv(otel workerOTelSettings, pprof WorkerPprofSettings) []*c
 				WithName("ATE_PPROF_BLOCK_RATE").
 				WithValue(strconv.Itoa(pprof.BlockRate)))
 		}
+	}
+	// Set only when on, so the default pod template stays unchanged.
+	if actorLogText {
+		envs = append(envs, corev1ac.EnvVar().
+			WithName("ATE_ACTOR_LOG_TEXT").
+			WithValue("true"))
 	}
 	return envs
 }

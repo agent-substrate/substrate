@@ -109,6 +109,9 @@ var (
 
 	workerPprofBlockRate = pflag.Int("worker-pprof-block-rate", 0,
 		"Blocking profile rate in nanoseconds (ATE_PPROF_BLOCK_RATE) set on worker pods when --worker-pprof is enabled. Defaults to ATE_WORKER_PPROF_BLOCK_RATE.")
+
+	workerActorLogText = pflag.Bool("worker-actor-log-text", false,
+		"Make worker pods log each line of actor output as text in the message field, without merging the fields of a JSON object line into the record (ATE_ACTOR_LOG_TEXT). Defaults to ATE_WORKER_ACTOR_LOG_TEXT.")
 )
 
 func init() {
@@ -281,6 +284,7 @@ func main() {
 			MutexFraction: *workerPprofMutexFraction,
 			BlockRate:     *workerPprofBlockRate,
 		},
+		WorkerActorLogText:   *workerActorLogText,
 		SystemNamespace:      systemNamespace,
 		AteletServiceAccount: *ateletServiceAccount,
 		RouterServiceAccount: *routerServiceAccount,
@@ -372,6 +376,7 @@ func loadFlagsFromEnv() error {
 		{Flag: "worker-pprof", Env: "ATE_WORKER_PPROF"},
 		{Flag: "worker-pprof-mutex-fraction", Env: "ATE_WORKER_PPROF_MUTEX_FRACTION"},
 		{Flag: "worker-pprof-block-rate", Env: "ATE_WORKER_PPROF_BLOCK_RATE"},
+		{Flag: "worker-actor-log-text", Env: "ATE_WORKER_ACTOR_LOG_TEXT"},
 	}); err != nil {
 		return err
 	}

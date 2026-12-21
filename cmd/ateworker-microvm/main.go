@@ -86,6 +86,7 @@ var (
 	readinessListenAddress = pflag.String("readiness-listen-address", "0.0.0.0:8080", "Address for the HTTP /readyz and /healthz probes")
 	maxActors              = pflag.Int("max-actors", 1000, "How many actors this worker will host at once")
 	usageSampleInterval    = pflag.Duration("usage-sample-interval", time.Minute, "How often the ateworker samples the resource usage of its actors. Each sample writes an ate.actor.usage_sampled record per actor, and GetActiveWorkloadStats serves the latest.")
+	actorLogText           = pflag.Bool("actor-log-text", false, "Log each line of actor output as text in the message field, without merging the fields of a JSON object line into the record. Defaults to ATE_ACTOR_LOG_TEXT.")
 )
 
 // minUsageSampleInterval is the floor of --usage-sample-interval, the same as
@@ -125,6 +126,11 @@ func do(ctx context.Context) error {
 	}
 	if err := pprofCfg.Validate(); err != nil {
 		return fmt.Errorf("invalid pprof configuration: %w", err)
+	}
+	if err := serverboot.ApplyEnvFlags(pflag.CommandLine, []serverboot.EnvFlag{
+		{Flag: "actor-log-text", Env: "ATE_ACTOR_LOG_TEXT"},
+	}); err != nil {
+		return err
 	}
 	slog.InfoContext(ctx, "ateworker-microvm booting", slog.String("version", version.Version))
 	if *maxActors < 0 {
@@ -236,7 +242,7 @@ func do(ctx context.Context) error {
 	// JSON with ate.dev/* labels (logging parity with ateworker-gvisor). It shares
 	// logWriter with the runtime logger so the two streams to os.Stdout are
 	// serialized through one SyncedWriter and never interleave-corrupt lines.
-	actorLogger := actorlog.NewActorLogger(logWriter, metadata.OnGCE())
+	actorLogger := actorlog.NewActorLogger(logWriter, metadata.OnGCE(), actorlog.WithTextOnly(*actorLogText))
 	// Give each actor's VMM and virtiofsd a cgroup of their own, so one busy
 	// guest cannot starve the rest.
 	if err := cgroup.Delegate(ctx); err != nil {

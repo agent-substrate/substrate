@@ -80,6 +80,9 @@ type WorkerPoolReconciler struct {
 	OTelMetricsExporter string
 	// WorkerPprof is the pprof configuration propagated to worker pods.
 	WorkerPprof WorkerPprofSettings
+	// WorkerActorLogText makes worker pods log each line of actor output as
+	// text, without merging JSON fields into the record.
+	WorkerActorLogText bool
 	// SystemNamespace is the namespace substrate's control plane runs in, and
 	// AteletServiceAccount / RouterServiceAccount are the ServiceAccounts those
 	// components run as. Together they name the SPIFFE identities that atunnel
@@ -345,7 +348,7 @@ func (r *WorkerPoolReconciler) applyDeployment(ctx context.Context, wp *atev1.Wo
 		LogsExporter:         r.OTelLogsExporter,
 		TracesExporter:       r.OTelTracesExporter,
 		MetricsExporter:      r.OTelMetricsExporter,
-	}, r.WorkerPprof, r.SystemNamespace, r.AteletServiceAccount, r.RouterServiceAccount, r.DNSEgressPolicy, r.PreviewGates)
+	}, r.WorkerPprof, r.WorkerActorLogText, r.SystemNamespace, r.AteletServiceAccount, r.RouterServiceAccount, r.DNSEgressPolicy, r.PreviewGates)
 	if err := r.Apply(ctx, depAC, client.FieldOwner(workerPoolFieldOwner), client.ForceOwnership); err != nil {
 		return fmt.Errorf("failed to apply Deployment: %w", err)
 	}

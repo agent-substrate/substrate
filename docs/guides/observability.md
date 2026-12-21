@@ -36,6 +36,8 @@ The forwarder preserves structured JSON log lines of at most 32 KiB, subject to 
 
 On microVM, each container record also carries the top-level field `log.iostream` with the value `stdout` or `stderr`. When reading a worker's output, consumers can group chunks by `ate.actor.uid`, `ate.actor.container.name`, and `log.iostream`. On gVisor, stdout and stderr share a pipe, so the field is absent. The forwarder ignores actor-supplied top-level `log.iostream` values.
 
+To keep actor fields out of the record, set `ATE_WORKER_ACTOR_LOG_TEXT=true` on `ate-controller`, or its `--worker-actor-log-text` flag. Workers then log every line as text in `message`, JSON object lines included, so a container record holds only `time`, `message`, the label group, `log.iostream` and `ate.log.partial`. A backend that maps each field, such as Elasticsearch, then sees the same fields whatever the actors write. The controller passes the setting to worker pods as `ATE_ACTOR_LOG_TEXT`, which changes the worker pod template, so every WorkerPool rolls.
+
 ### Active Actor Inspection via CLI
 For quick, on-demand debugging of an active actor, use the Agent Substrate CLI:
 
