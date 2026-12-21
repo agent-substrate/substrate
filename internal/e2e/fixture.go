@@ -169,7 +169,7 @@ func DeploySubstrateFixture(t *testing.T, ctx context.Context, clients *Clients,
 	// select the pool's workers are gone.
 	inline, blocks := fixtureSubstitutions(name)
 	poolManifest := renderManifest(t, manifests.Pool, inline, blocks)
-	koApply(t, poolManifest)
+	KoApply(t, poolManifest)
 	t.Cleanup(func() {
 		// Bound the delete wait so wedged Terminating worker pods do not stall
 		// cleanup until the suite timeout, while still letting normal teardown
