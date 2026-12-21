@@ -33,6 +33,7 @@ import (
 
 	"go.ate.dev/substrate/internal/ateletdial"
 	"go.ate.dev/substrate/internal/atunnel/dns"
+	"go.ate.dev/substrate/internal/atunnel/dns/protocol"
 	"go.ate.dev/substrate/internal/atunnel/egress"
 	"go.ate.dev/substrate/internal/atunnel/ingress"
 	"go.ate.dev/substrate/internal/egresspolicy"
@@ -329,6 +330,35 @@ func (t *Tunnel) Deactivate(ctx context.Context, actor resources.ActorAttributio
 		return fmt.Errorf("while deactivating actor networking: %w", err)
 	}
 	return nil
+}
+
+// ActorDNSExchanger returns what the actor's DNS relay sends queries to the
+// egress PEP through, or nil without --doh-to-pep. A nil result leaves the
+// relay asking the worker's resolvers.
+//
+// Queries travel on the actor's egress to its gateway, so an actor with no
+// gateway, or whose egress is not active yet, gets SERVFAIL for every query.
+func (t *Tunnel) ActorDNSExchanger(actor resources.ActorAttribution) dns.Exchanger {
+	if !t.cfg.DoHToPEP {
+		return nil
+	}
+	return actorDNSExchanger{egress: t.Egress, actorUID: actor.UID}
+}
+
+// DNSPolicyInPEP reports whether the egress PEP enforces the actors' DNS
+// policy, so that the DNS relay checks nothing itself.
+func (t *Tunnel) DNSPolicyInPEP() bool {
+	return t.cfg.DNSEgressPolicy == egresspolicy.DNSEgressPolicyEnforceInPEP
+}
+
+// actorDNSExchanger binds the egress proxy's DNS exchange to one actor.
+type actorDNSExchanger struct {
+	egress   *egress.Proxy
+	actorUID string
+}
+
+func (x actorDNSExchanger) ExchangeDNS(ctx context.Context, query []byte) (protocol.DoHAnswer, error) {
+	return x.egress.ExchangeDNS(ctx, x.actorUID, query)
 }
 
 // tunedDial sets TCP_NOTSENT_LOWAT tcpNotSentLowat on every connection dial

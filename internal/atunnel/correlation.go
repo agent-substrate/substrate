@@ -85,10 +85,15 @@ func (s *ActorSandbox) Bind(actorUID string) (func(context.Context, net.Listener
 	return s.tunnel.Egress.Bind(actorUID, s.served)
 }
 
-// ServeDNS serves the actor's sandbox DNS inside ns using policy.
+// ServeDNS serves the actor's sandbox DNS inside ns using policy. With
+// --doh-to-pep the actor's egress PEP answers the queries, and with
+// --dns-egress-policy=enforce-in-pep it also checks them, so policy is unused.
 func (s *ActorSandbox) ServeDNS(ctx context.Context, ns netns.Handle, policy dns.PolicySource) (*dns.Server, error) {
 	if s.tunnel.DNSRelay == nil {
 		return nil, nil
+	}
+	if exchanger := s.tunnel.ActorDNSExchanger(s.actor); exchanger != nil {
+		return s.tunnel.DNSRelay.ServeDoH(ctx, ns, exchanger, policy, s.tunnel.DNSPolicyInPEP(), s.served)
 	}
 	return s.tunnel.DNSRelay.Serve(ctx, ns, policy, s.served)
 }

@@ -47,6 +47,30 @@ const (
 	flagResponse = 1
 )
 
+// DNS over HTTPS (RFC 8484), spoken to the egress PEP with --doh-to-pep.
+const (
+	// DoHPath is the request path of a DoH query.
+	DoHPath = "/dns-query"
+	// DoHQueryParam carries the base64url DNS message of a DoH GET.
+	DoHQueryParam = "dns"
+	// DoHMediaType is the media type of a DNS message over HTTP.
+	DoHMediaType = "application/dns-message"
+	// MaxMessageSize is the largest DNS message: its length is 16 bits on
+	// TCP, and DoH inherits the bound.
+	MaxMessageSize = 65535
+	// DoHCorrelateHeader is the response header a PEP that enforces the DNS
+	// policy sets to "true" when the name matched a tcp rule.
+	DoHCorrelateHeader = "Ate-Dns-Correlate"
+)
+
+// DoHAnswer is the egress PEP's answer to one DoH query.
+type DoHAnswer struct {
+	// Message is the DNS message.
+	Message []byte
+	// Correlate reports that the PEP set DoHCorrelateHeader.
+	Correlate bool
+}
+
 // qrFlag is the query (0) or response (1) bit
 func qrFlag(raw []byte) int {
 	if raw[2]&0x80 == 0 {

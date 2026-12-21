@@ -86,3 +86,19 @@ UDP and TCP call up to the DNS protocol layer (`golang.org/x/net/dns/dnsmessage`
 - A response with a loopback, link-local or unspecified address is not replaced either: the Actor's connections to those never leave the sandbox, so a tunnel would not reach what the name points at.
 - The fake address comes from the Actor's `fakeip.Map`, owned inside `atunnel` and persisted through `Tunnel.Checkpoint` and `Tunnel.Restore`, whether or not the gate is on. The map never gives an address to a second name.
 - When the map has no address left for a new name, the upstream response is delivered as it is, as without DNS correlation: connections to the real addresses are tunneled by address, and the gateway decides on the SNI or Host. Reusing an address instead would send a client that kept it to another name. The map logs a warning the first time a pool runs out.
+
+The above is the default: `--dns-egress-policy=enforce-in-atunnel` without `--doh-to-pep`.
+
+#### Answers from the egress PEP
+
+`dohhandler.go`: with `--doh-to-pep` the relay contacts no resolver. `Relay.ServeDoH()` creates a `Server` whose handler sends queries to the egress PEP and relays the answers.
+
+- With `--dns-egress-policy=enforce-in-atunnel` the handler first checks each query against the Actor's egress policy, as above, and answers `NXDOMAIN` itself for a name the policy does not allow. With `enforce-in-pep` it holds no policy and sends every valid query to the PEP. `enforce-in-pep` without `--doh-to-pep` is rejected at startup.
+
+- `Exchanger` sends one DNS message and returns the answer. The ateworker passes `Tunnel.ActorDNSExchanger`, which calls `egress.Proxy.ExchangeDNS`: a `GET /dns-query?dns=<base64url>` (RFC 8484) with `Accept: application/dns-message` on the Actor's pooled mTLS connection to the egress gateway. The gateway identifies the Actor by that certificate.
+- The handler keeps `onRequestCommon()`'s validation and the UDP in-flight and TCP connection limits. It sends the query with ID 0, as RFC 8484 advises, and restores the Actor's ID on the answer.
+- Only a `200` with `application/dns-message`, of at most 65,535 bytes, that answers the question asked is relayed. Anything else, an error, or no answer within 5 s becomes `SERVFAIL`. The PEP reports a blocked name as `NXDOMAIN` in a `200`, which the relay passes on.
+- An `A` or `AAAA` answer for a name matched by a `tcp` rule gets a fake address, under the conditions in "Fake addresses". With `enforce-in-atunnel` the relay's policy says which names matched. With `enforce-in-pep` the PEP sets the response header `Ate-Dns-Correlate: true` on the answers for those names; without the header the answer is relayed as it is.
+- An answer too large for the UDP client's advertised size is truncated to the question with `TC` set, and the client retries over TCP.
+
+The decision and upstream resolution are in the egress gateway's Envoy module: `cmd/dataplane/envoy/dynamic-modules/egress-policy/README.md`.
