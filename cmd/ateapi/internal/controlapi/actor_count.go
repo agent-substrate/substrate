@@ -114,12 +114,16 @@ func (c *ActorCounter) lead(ctx context.Context) {
 func (c *ActorCounter) sweepUntilDone(ctx context.Context) bool {
 	started := time.Now()
 	var logged time.Time
+	// A new leader on an install counted long ago gets done on its first
+	// call. Only report the end of a count this leader saw unfinished.
+	var waited bool
 	for {
 		sweep, err := c.store.SweepActorCounts(ctx, actorCountSweepBatch)
 		if ctx.Err() != nil {
 			return false
 		}
 		if err != nil {
+			waited = true
 			if time.Since(logged) >= actorCountLogInterval {
 				logged = time.Now()
 				if errors.Is(err, store.ErrActorCountSweepBlocked) {
@@ -135,11 +139,12 @@ func (c *ActorCounter) sweepUntilDone(ctx context.Context) bool {
 		}
 		c.setSweep(sweep)
 		if sweep.Done {
-			if sweep.Counted > 0 || time.Since(started) > actorCountLogInterval {
+			if waited {
 				slog.InfoContext(ctx, "Finished the first actor count", slog.Int64("actors", sweep.Counted), slog.Duration("duration", time.Since(started)))
 			}
 			return true
 		}
+		waited = true
 		if time.Since(logged) >= actorCountLogInterval {
 			logged = time.Now()
 			slog.InfoContext(ctx, "Counting actors for the first time", slog.Int64("actors_so_far", sweep.Counted))
