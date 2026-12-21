@@ -252,7 +252,6 @@ func TestCountActors_ExactWhileFirstSweepRuns(t *testing.T) {
 		actors     = 300
 		writers    = 16
 		batch      = 7
-		batchPause = 5 * time.Millisecond
 		afterSweep = time.Second
 	)
 	h := newCountHarness(t, s, actors, 4, false)
@@ -294,6 +293,9 @@ func TestCountActors_ExactWhileFirstSweepRuns(t *testing.T) {
 	var stopAt atomic.Int64
 	var wg sync.WaitGroup
 	wg.Go(func() {
+		// Between batches, wait until the writers have taken writers more
+		// steps, so every batch overlaps writes however fast the machine is.
+		seen := appliedDuringSweep.Load()
 		for {
 			sweep, err := s.SweepActorCounts(ctx, batch)
 			done := sweep.Done
@@ -308,7 +310,11 @@ func TestCountActors_ExactWhileFirstSweepRuns(t *testing.T) {
 				stopAt.Store(time.Now().Add(afterSweep).UnixNano())
 				return
 			}
-			time.Sleep(batchPause)
+			deadline := time.Now().Add(10 * time.Second)
+			for appliedDuringSweep.Load() < seen+writers && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			seen = appliedDuringSweep.Load()
 		}
 	})
 	var applied, conflicts int64
@@ -330,7 +336,7 @@ func TestCountActors_ExactWhileFirstSweepRuns(t *testing.T) {
 	if batches.Load() < 10 {
 		t.Errorf("the sweep took only %d batches, so it barely overlapped the writers", batches.Load())
 	}
-	if appliedDuringSweep.Load() < int64(writers*batches.Load()) || conflicts == 0 {
+	if appliedDuringSweep.Load() < int64(writers*(batches.Load()-1)) || conflicts == 0 {
 		t.Errorf("writes during the sweep=%d conflicts=%d: the run did not overlap the sweep with contention", appliedDuringSweep.Load(), conflicts)
 	}
 	if !s.countsSwept.Load() {
