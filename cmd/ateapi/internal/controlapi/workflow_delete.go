@@ -150,7 +150,7 @@ func (w *ActorWorkflow) ensureAteletTerminated(ctx context.Context, actorRef res
 	}
 	var workloadSpec *ateletpb.WorkloadSpec
 	if actorTemplate != nil {
-		spec, err := workloadSpecFromActorTemplate(actorTemplate, volumes, nil)
+		spec, err := workloadSpecFromActorTemplate(actorTemplate, volumes, nil, isRuntimeGoldenActor(actor, actorTemplate))
 		switch {
 		case errors.Is(err, errVolumeNotProvisioned):
 			// An earlier attempt of a delete already removed the volume's

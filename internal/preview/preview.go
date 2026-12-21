@@ -98,6 +98,10 @@ const (
 	// field and snapshots are stored under ate-api-server's
 	// --snapshot-location.
 	GatePerTemplateSnapshotLocation Gate = "PerTemplateSnapshotLocation"
+
+	// GateRuntimeGoldenSnapshots controls GOLDEN_SNAPSHOT_MODE_RUNTIME on
+	// ActorTemplate.
+	GateRuntimeGoldenSnapshots Gate = "RuntimeGoldenSnapshots"
 )
 
 // All is the pseudo-gate name that enables every known gate.
@@ -172,6 +176,14 @@ var realGates = map[Gate]GateInfo{
 		Docs: []DocLink{
 			{Title: "Snapshot Storage Layout", Path: "api-guide.md#snapshot-storage-layout"},
 			{Title: "Snapshot storage", Path: "../guides/operator-install.md#snapshot-storage"},
+		},
+	},
+	GateRuntimeGoldenSnapshots: {
+		IntroducedIn: "v1.1",
+		ClientOptIn:  true,
+		Description:  "Enables `GOLDEN_SNAPSHOT_MODE_RUNTIME` on `ActorTemplate`, capturing a golden snapshot of the booted runtime before application containers start.",
+		Docs: []DocLink{
+			{Title: "CSI Volumes", Path: "../guides/csi-volumes.md"},
 		},
 	},
 }

@@ -409,17 +409,29 @@ func newTestTemplateReconciler(t testing.TB, persistence templateReconcilerStore
 func TestGoldenSnapshotWarmupFor(t *testing.T) {
 	probe := &ateapi.WakeupProbe{}
 	tests := []struct {
-		name       string
-		containers []*ateapi.Container
-		want       time.Duration
+		name     string
+		template *ateapi.ActorTemplate
+		want     time.Duration
 	}{
-		{"no containers", nil, goldenSnapshotWarmup},
-		{"all containers have wakeup probe", []*ateapi.Container{{WakeupProbe: probe}, {WakeupProbe: probe}}, 0},
-		{"one container missing wakeup probe", []*ateapi.Container{{WakeupProbe: probe}, {}}, goldenSnapshotWarmup},
+		{"no containers", &ateapi.ActorTemplate{}, goldenSnapshotWarmup},
+		{"all containers have wakeup probe", &ateapi.ActorTemplate{Containers: []*ateapi.Container{{WakeupProbe: probe}, {WakeupProbe: probe}}}, 0},
+		{"one container missing wakeup probe", &ateapi.ActorTemplate{Containers: []*ateapi.Container{{WakeupProbe: probe}, {}}}, goldenSnapshotWarmup},
+		{
+			"runtime golden skips warmup even without wakeup probes",
+			&ateapi.ActorTemplate{
+				Containers: []*ateapi.Container{{}},
+				SnapshotConfig: &ateapi.SnapshotConfig{
+					GoldenSnapshotConfig: &ateapi.GoldenSnapshotConfig{
+						Mode: ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_RUNTIME,
+					},
+				},
+			},
+			0,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := goldenSnapshotWarmupFor(tt.containers); got != tt.want {
+			if got := goldenSnapshotWarmupFor(tt.template); got != tt.want {
 				t.Errorf("goldenSnapshotWarmupFor() = %v, want %v", got, tt.want)
 			}
 		})

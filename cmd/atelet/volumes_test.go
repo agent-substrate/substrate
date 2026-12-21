@@ -318,6 +318,38 @@ func TestMountExternalVolumes(t *testing.T) {
 		}
 	})
 
+	t.Run("empty_dir resets host directory without calling CSI", func(t *testing.T) {
+		useTempNodeDirs(t)
+		hostPath := ateletpath.ExternalVolumeHostPath(actorUID, "placeholder")
+		if err := os.MkdirAll(hostPath, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		stale := filepath.Join(hostPath, "stale.txt")
+		if err := os.WriteFile(stale, []byte("leftover"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fake := &fakeWorkerPlugin{}
+		s := &Atelet{
+			volumePlugins: map[string]volume.VolumePluginWorkerPlane{"mock-driver": fake},
+		}
+		vols := []*ateletpb.Volume{{
+			Name:     "placeholder",
+			EmptyDir: &ateletpb.EmptyDirVolumeSource{},
+		}}
+		if err := s.mountExternalVolumes(ctx, actorUID, vols, nil); err != nil {
+			t.Fatalf("mountExternalVolumes(empty_dir) = %v", err)
+		}
+		if len(fake.mountCalls) != 0 {
+			t.Errorf("mountCalls = %d, want 0", len(fake.mountCalls))
+		}
+		if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("stale file err = %v, want ErrNotExist", err)
+		}
+		if info, err := os.Stat(hostPath); err != nil || !info.IsDir() {
+			t.Errorf("hostPath stat = (%v, %v), want dir", info, err)
+		}
+	})
+
 	t.Run("target directory already exists is handled cleanly", func(t *testing.T) {
 		useTempNodeDirs(t)
 		setupMountDirs(t, actorUID)

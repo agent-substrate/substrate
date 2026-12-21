@@ -816,7 +816,7 @@ func (w *ActorWorkflow) ensureAteletRestored(ctx context.Context, actorRef resou
 	defer release()
 	client := ateletpb.NewAteletClient(ateletConn)
 
-	workloadSpec, err := workloadSpecFromActorTemplate(actorTemplate, volumes, volumePublishContexts)
+	workloadSpec, err := workloadSpecFromActorTemplate(actorTemplate, volumes, volumePublishContexts, isRuntimeGoldenActor(actor, actorTemplate))
 	if err != nil {
 		return tele, 0, "", err
 	}
