@@ -208,7 +208,9 @@ def job_tmpl(manifests_dir: str) -> str:
     return os.path.join(manifests_dir, "nighthawk-egress-runner-job.yaml.tmpl")
 
 
-def job_subs(test: dict[str, Any]) -> dict[str, str]:
+def job_subs(
+    test: dict[str, Any], workload_config: dict[str, Any] | None = None
+) -> dict[str, str]:
     cfg = test["nighthawk-egress"]
     return {
         "ENVOY_CPU": str(ENVOY_CPU),

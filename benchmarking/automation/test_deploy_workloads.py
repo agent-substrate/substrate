@@ -163,7 +163,6 @@ class DeployWorkloadsTest(unittest.TestCase):
         })
         sweperf_install.assert_called_once_with({
             "tasks": [self.first_sweperf],
-            "template": sweperf_name,
             "workerWaitTimeout": 300,
         })
 
@@ -181,7 +180,6 @@ class DeployWorkloadsTest(unittest.TestCase):
         self.assertEqual(glutton_install.call_args.args[0]["templates"], ["glutton"])
         sweperf_install.assert_called_once_with({
             "tasks": [self.first_sweperf],
-            "template": sweperf_name,
             "workerWaitTimeout": 300,
         })
 
@@ -251,7 +249,6 @@ class DeployWorkloadsTest(unittest.TestCase):
         self.assertEqual(glutton_uninstall.call_args.args[0]["templates"], ["glutton"])
         sweperf_uninstall.assert_called_once_with({
             "tasks": [self.first_sweperf],
-            "template": sweperf_name,
             "workerWaitTimeout": 300,
         })
         sweep_all.assert_not_called()
@@ -291,7 +288,6 @@ class DeployWorkloadsTest(unittest.TestCase):
         self.assertEqual(glutton_uninstall.call_args.args[0]["templates"], ["glutton"])
         sweperf_uninstall.assert_called_once_with({
             "tasks": [self.first_sweperf],
-            "template": sweperf_name,
             "workerWaitTimeout": 300,
         })
         sweep_all.assert_not_called()
@@ -334,7 +330,6 @@ class DeployWorkloadsTest(unittest.TestCase):
         self.assertEqual(ate_env_install.call_args.args[0]["image"], "gcr.io/p/ate-env@sha256:abc")
         sweperf_install.assert_called_once_with({
             "tasks": [self.first_sweperf],
-            "template": sweperf_name,
             "workerWaitTimeout": 300,
         })
 
