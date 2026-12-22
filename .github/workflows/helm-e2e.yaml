@@ -153,6 +153,9 @@ jobs:
     - name: Install CSI NFS driver
       if: matrix.suites == 'all'
       run: go run ./cmd/ate-setup --kind setup csi nfs
+    - name: Install standalone Nydus image provider plugin
+      if: matrix.preview == 'on' && matrix.suites == 'all'
+      run: hack/setup-image-provider-nydus-kind.sh
     - name: Deploy the demos (${{ matrix.sandbox }})
       # The suites build actors from the demo ActorTemplates of the sandbox
       # class under test.

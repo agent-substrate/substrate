@@ -69,6 +69,10 @@ func (d *Driver) StartDrain(ctx context.Context) {
 	}
 	var idle []teardown
 	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return
+	}
 	d.draining.Store(true)
 	for imageKey, img := range d.images {
 		if _, busy := d.ops[imageKey]; busy || img.evicted || d.inUseLocked(img) {

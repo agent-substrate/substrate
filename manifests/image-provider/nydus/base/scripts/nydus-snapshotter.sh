@@ -32,11 +32,11 @@ set -euo pipefail
 
 readonly nydus_root=/var/lib/ate/image-provider-cache/nydus-snapshotter
 readonly nydus_run=/run/containerd-nydus
-readonly nydus_version=2.4.7
 readonly snapshotter_bin=/opt/nydus-artifacts/usr/local/bin/containerd-nydus-grpc
+readonly nydusd_bin="${NYDUSD_BIN:-/opt/nydus-artifacts/usr/local/bin/nydusd}"
 readonly snapshotter_sock="${nydus_run}/containerd-nydus-grpc.sock"
 readonly generation_file="${nydus_run}/generation"
-readonly expected_generation_file=/tmp/expected-generation
+readonly ready_file=/tmp/snapshotter.ready
 readonly registry_scheme="${REGISTRY_SCHEME:-https}"
 readonly shutdown_wait_seconds=15
 
@@ -53,11 +53,22 @@ if [[ ! -c /dev/fuse ]]; then
   exit 1
 fi
 
+if [[ ! -x "${nydusd_bin}" ]]; then
+  echo "FATAL: nydusd binary ${nydusd_bin} is missing or not executable." >&2
+  exit 1
+fi
+
 # is_running reports whether pid exists and is not an unreaped zombie.
 is_running() {
   local state
   state="$(awk '$1 == "State:" { print $2 }' "/proc/$1/status" 2> /dev/null)" || return 1
   [[ -n "${state}" && "${state}" != "Z" && "${state}" != "X" ]]
+}
+
+# proc_starttime returns /proc/<pid>/stat field 22 (ticks since boot) if pid is
+# alive and not a zombie.
+proc_starttime() {
+  awk '{ sub(/^.*\) /, ""); if ($1 != "Z" && $1 != "X") print $20 }' "/proc/$1/stat" 2> /dev/null
 }
 
 unmount_nydus_root() {
@@ -67,13 +78,10 @@ unmount_nydus_root() {
   done
 }
 
-# Record the expected generation in /tmp before clearing old state.
-# startupProbe compares /tmp/expected-generation against generation_file
-# (written only once containerd-nydus-grpc is serving), so stale files from a
-# prior instance cannot pass the probe.
+# Clear any stale readiness, generation, and socket files left behind by an
+# earlier container incarnation before starting containerd-nydus-grpc.
 generation="$(cat /proc/sys/kernel/random/uuid)"
-printf '%s\n' "${generation}" > "${expected_generation_file}"
-rm -f "${generation_file}" "${snapshotter_sock}"
+rm -f "${ready_file}" "${generation_file}" "${snapshotter_sock}"
 
 mkdir -p "${nydus_run}/docker"
 chmod 0700 "${nydus_run}/docker"
@@ -92,50 +100,11 @@ fi
 chmod 0600 "${DOCKER_CONFIG}/config.json"
 
 # FUSE mounts from an earlier nydusd die with that process; detach mounts
-# under nydus_root deepest-first before recreating its state directories. Keep
-# nydus_root/bin so cached nydusd binaries survive pod restarts.
+# under nydus_root deepest-first before recreating its state directories.
 unmount_nydus_root
-mkdir -p "${nydus_root}/bin"
-find "${nydus_root}" -mindepth 1 -maxdepth 1 ! -name bin -exec rm -rf -- {} +
+mkdir -p "${nydus_root}"
+find "${nydus_root}" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 mkdir -p "${nydus_root}/snapshots" "${nydus_root}/cache" "${nydus_root}/mnt"
-
-# The nydusd v2.4.5 bundled in nydus-snapshotter:v0.16.1 fails on relative
-# HTTP 302 Location redirects (RelativeUrlWithoutBase, used by Google Artifact
-# Registry). Fetch the pinned nydusd v2.4.7 release (which includes
-# dragonflyoss/nydus#2002) once into nydus_root/bin unless NYDUSD_BIN overrides
-# it.
-install_nydusd() {
-  local arch sum url tmp_dir
-  case "$(uname -m)" in
-    x86_64)
-      arch=amd64
-      sum=45cc550c7ed3eb235a1063b25b36e820a5578b3c5875f58a47b4feab74bde1d9
-      ;;
-    aarch64)
-      arch=arm64
-      sum=72ba26c7933488f490d39a1192b96b48ce83608a2d6d00b0140b517fe7e7db64
-      ;;
-    *)
-      echo "FATAL: unsupported architecture $(uname -m)." >&2
-      exit 1
-      ;;
-  esac
-  url="https://github.com/dragonflyoss/nydus/releases/download/v${nydus_version}/nydus-static-v${nydus_version}-linux-${arch}.tgz"
-  tmp_dir="${nydus_root}/bin/.download.$$"
-  rm -rf "${tmp_dir}"
-  mkdir -p "${tmp_dir}"
-  wget -q -O "${tmp_dir}/nydus.tgz" "${url}"
-  echo "${sum}  ${tmp_dir}/nydus.tgz" | sha256sum -c -
-  tar -xzf "${tmp_dir}/nydus.tgz" -C "${tmp_dir}" nydus-static/nydusd
-  chmod 0755 "${tmp_dir}/nydus-static/nydusd"
-  mv "${tmp_dir}/nydus-static/nydusd" "${nydusd_bin}"
-  rm -rf "${tmp_dir}"
-}
-
-nydusd_bin="${NYDUSD_BIN:-${nydus_root}/bin/nydusd-v${nydus_version}}"
-if [[ -z "${NYDUSD_BIN:-}" && ! -x "${nydusd_bin}" ]]; then
-  install_nydusd
-fi
 
 cat > "${nydus_root}/nydusd-config.json" << EOF
 {
@@ -191,9 +160,9 @@ EOF
 pid=""
 cleanup() {
   trap '' TERM INT
-  # Remove generation_file and socket first so image-provider notices a crash
-  # right away instead of waiting for shutdown cleanup.
-  rm -f "${generation_file}" "${snapshotter_sock}"
+  # Remove readiness, generation_file, and socket first so startupProbe and
+  # image-provider notice a crash right away instead of waiting for cleanup.
+  rm -f "${ready_file}" "${generation_file}" "${snapshotter_sock}"
 
   if [[ -n "${pid}" ]]; then
     kill -TERM "${pid}" 2> /dev/null || true
@@ -242,7 +211,16 @@ if [[ "${ready}" != "true" ]]; then
   exit 1
 fi
 
-# Atomically publish the generation once containerd-nydus-grpc is listening.
+starttime="$(proc_starttime "${pid}")"
+if [[ -z "${starttime}" ]]; then
+  echo "FATAL: containerd-nydus-grpc exited before recording readiness." >&2
+  exit 1
+fi
+
+# Atomically record readiness (generation, PID, and starttime) and publish the
+# generation once containerd-nydus-grpc is listening.
+printf '%s %s %s\n' "${generation}" "${pid}" "${starttime}" > "${ready_file}.tmp"
+mv "${ready_file}.tmp" "${ready_file}"
 printf '%s\n' "${generation}" > "${generation_file}.tmp"
 mv "${generation_file}.tmp" "${generation_file}"
 

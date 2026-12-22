@@ -22,17 +22,17 @@ set -o errexit -o nounset -o pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 context="${KUBECTL_CONTEXT:-kind-${KIND_CLUSTER_NAME:-kind}}"
 ko_repo="${KO_DOCKER_REPO:-localhost:5001}"
+ko_repo="${ko_repo%/}"
 nydus_version="2.4.7"
+overlay="manifests/image-provider/nydus/overlays/kind"
 
 arch="$(uname -m)"
 case "${arch}" in
   x86_64)
-    overlay="manifests/image-provider/nydus/overlays/kind"
     nydus_arch="amd64"
     nydus_sha256="45cc550c7ed3eb235a1063b25b36e820a5578b3c5875f58a47b4feab74bde1d9"
     ;;
   aarch64 | arm64)
-    overlay="manifests/image-provider/nydus/overlays/kind-arm64"
     nydus_arch="arm64"
     nydus_sha256="72ba26c7933488f490d39a1192b96b48ce83608a2d6d00b0140b517fe7e7db64"
     ;;
@@ -44,9 +44,30 @@ esac
 
 cd "${ROOT}"
 
+tmp_dir="$(mktemp -d)"
+cleanup() {
+  rm -rf "${tmp_dir}"
+}
+trap cleanup EXIT
+
+snapshotter_image="${NYDUS_SNAPSHOTTER_IMAGE:-}"
+if [[ -z "${snapshotter_image}" ]]; then
+  snapshotter_tag="${ko_repo}/nydus-snapshotter:v0.16.1-nydusd${nydus_version}"
+  docker buildx build --platform="linux/${nydus_arch}" --push \
+    --metadata-file "${tmp_dir}/snapshotter-meta.json" \
+    -t "${snapshotter_tag}" "${ROOT}/cmd/image-provider/nydus/snapshotter"
+  snapshotter_digest="$(sed -n 's/.*"containerimage\.digest"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${tmp_dir}/snapshotter-meta.json")"
+  if [[ -z "${snapshotter_digest}" ]]; then
+    echo "error: buildx metadata missing containerimage.digest" >&2
+    exit 1
+  fi
+  snapshotter_image="${ko_repo}/nydus-snapshotter@${snapshotter_digest}"
+fi
+
 export KO_DOCKER_REPO="${ko_repo}"
 export KO_DEFAULTPLATFORMS="linux/${nydus_arch}"
 kubectl kustomize "${overlay}" \
+  | awk -v img="${snapshotter_image}" '{ gsub(/\$\{NYDUS_SNAPSHOTTER_IMAGE\}/, img); print }' \
   | "${ROOT}/hack/run-tool.sh" ko resolve --insecure-registry -f - \
   | kubectl --context "${context}" apply -f -
 
@@ -58,12 +79,6 @@ kubectl --context "${context}" -n ate-system rollout status \
 probe_image="$("${ROOT}/hack/run-tool.sh" ko build --insecure-registry \
   go.ate.dev/substrate/internal/e2e/fixtures/probe)"
 nydus_target="${E2E_NYDUS_IMAGE:-${ko_repo}/e2e-nydus-probe:latest}"
-
-tmp_dir="$(mktemp -d)"
-cleanup() {
-  rm -rf "${tmp_dir}"
-}
-trap cleanup EXIT
 
 if command -v nydusify > /dev/null 2>&1 && command -v nydus-image > /dev/null 2>&1; then
   nydusify_bin="nydusify"

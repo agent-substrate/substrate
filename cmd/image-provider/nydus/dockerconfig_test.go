@@ -117,6 +117,20 @@ func TestDockerConfigSyncer(t *testing.T) {
 		t.Errorf("unnormalized ServerAddress key written: %+v", cfg.Auths)
 	}
 
+	// Mismatched ServerAddress does not override the host parsed from imageRef.
+	syncCreds(nil, "us-docker.pkg.dev/proj/repo/app:v1", &client.AuthConfig{
+		Username:      "u-ref",
+		Password:      "p-ref",
+		ServerAddress: "https://wrong.example.com/",
+	}, true)
+	cfg = readDockerConfig(t, path)
+	if got := cfg.Auths["us-docker.pkg.dev"]; got.Username != "u-ref" || got.Password != "p-ref" {
+		t.Errorf("us-docker.pkg.dev entry = %+v, want u-ref/p-ref", got)
+	}
+	if _, wrong := cfg.Auths["wrong.example.com"]; wrong {
+		t.Errorf("mismatched ServerAddress wrote wrong.example.com entry: %+v", cfg.Auths)
+	}
+
 	// Docker Hub refs and scheme variants normalize to https://index.docker.io/v1/.
 	syncCreds(nil, "library/alpine:latest", &client.AuthConfig{Username: "hub-u", Password: "hub-p", ServerAddress: "https://index.docker.io/v1"}, true)
 	if got := readDockerConfig(t, path).Auths[dockerHubAuthKey]; got.Username != "hub-u" || got.Password != "hub-p" {
@@ -149,6 +163,24 @@ func TestDockerConfigSyncerAuthFieldDecoding(t *testing.T) {
 			auth:     &client.AuthConfig{Auth: base64.RawStdEncoding.EncodeToString([]byte("oauth2accesstoken:tok-1"))},
 			wantUser: "oauth2accesstoken",
 			wantPass: "tok-1",
+		},
+		{
+			name: "username_only_falls_back_to_auth",
+			auth: &client.AuthConfig{
+				Username: "stale-user",
+				Auth:     base64.StdEncoding.EncodeToString([]byte("auth-user:auth-pass")),
+			},
+			wantUser: "auth-user",
+			wantPass: "auth-pass",
+		},
+		{
+			name: "password_only_falls_back_to_auth",
+			auth: &client.AuthConfig{
+				Password: "stale-pass",
+				Auth:     base64.StdEncoding.EncodeToString([]byte("auth-user:auth-pass")),
+			},
+			wantUser: "auth-user",
+			wantPass: "auth-pass",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -240,6 +272,46 @@ func TestDockerConfigSyncerAnonymous(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("config written for an anonymous image (err=%v)", err)
+	}
+}
+
+func TestDockerConfigSyncerClearsStaleEntryOnAnonymous(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "docker", "config.json")
+	s := newDockerConfigSyncer(path)
+	if err := s.Sync(t.Context(), nil, "us-docker.pkg.dev/proj/private:v1", &client.AuthConfig{Username: "u1", Password: "p1"}, true); err != nil {
+		t.Fatalf("Sync private: %v", err)
+	}
+	if err := s.Sync(t.Context(), nil, "other.example.com/app:v1", &client.AuthConfig{Username: "u2", Password: "p2"}, true); err != nil {
+		t.Fatalf("Sync other: %v", err)
+	}
+
+	// Anonymous pull on us-docker.pkg.dev clears its stale entry while keeping other hosts.
+	if err := s.Sync(t.Context(), nil, "us-docker.pkg.dev/proj/public:v1", nil, false); err != nil {
+		t.Fatalf("Sync anonymous: %v", err)
+	}
+	cfg := readDockerConfig(t, path)
+	if _, ok := cfg.Auths["us-docker.pkg.dev"]; ok {
+		t.Errorf("us-docker.pkg.dev entry remained after anonymous pull: %+v", cfg.Auths)
+	}
+	if got := cfg.Auths["other.example.com"]; got.Username != "u2" || got.Password != "p2" {
+		t.Errorf("other.example.com entry = %+v, want u2/p2 preserved", got)
+	}
+
+	// A subsequent non-forced Sync with the previous credentials rewrites them
+	// because clearing invalidated the in-memory cache for that host.
+	if err := s.Sync(t.Context(), nil, "us-docker.pkg.dev/proj/private:v1", &client.AuthConfig{Username: "u1", Password: "p1"}, false); err != nil {
+		t.Fatalf("Sync private again: %v", err)
+	}
+	if got := readDockerConfig(t, path).Auths["us-docker.pkg.dev"]; got.Username != "u1" || got.Password != "p1" {
+		t.Errorf("us-docker.pkg.dev after re-sync = %+v, want u1/p1", got)
+	}
+
+	// Keychain returning authn.Anonymous also clears the host entry.
+	if err := s.Sync(t.Context(), authn.NewMultiKeychain(), "us-docker.pkg.dev/proj/public:v1", nil, false); err != nil {
+		t.Fatalf("Sync anonymous keychain: %v", err)
+	}
+	if _, ok := readDockerConfig(t, path).Auths["us-docker.pkg.dev"]; ok {
+		t.Errorf("us-docker.pkg.dev entry remained after anonymous keychain pull")
 	}
 }
 

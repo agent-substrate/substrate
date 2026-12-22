@@ -27,11 +27,10 @@ import (
 	"strings"
 
 	"github.com/containerd/containerd/api/types"
-	"go.ate.dev/substrate/internal/imageprovider/plugin/snapshotter"
 )
 
 // extractActiveMountDir returns the writable directory of an active snapshot
-// from Snapshots.Prepare: the overlay upperdir, or the bind source.
+// from Snapshots.Prepare: the overlay upperdir, or a writable bind source.
 func extractActiveMountDir(mounts []*types.Mount) string {
 	for _, m := range mounts {
 		if m == nil {
@@ -43,7 +42,15 @@ func extractActiveMountDir(mounts []*types.Mount) string {
 			}
 		}
 	}
-	return snapshotter.ExtractMountDir(mounts)
+	for _, m := range mounts {
+		if m == nil || m.Source == "" {
+			continue
+		}
+		if (m.Type == "bind" || m.Type == "rbind") && !slices.Contains(m.Options, "ro") {
+			return m.Source
+		}
+	}
+	return ""
 }
 
 const (

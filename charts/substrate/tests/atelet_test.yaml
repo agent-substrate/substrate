@@ -354,6 +354,31 @@ tests:
       content:
         name: atelet-base
         mountPath: /var/lib/atelet
+- it: mounts the image provider socket directory read-only into atelet
+  template: atelet.yaml
+  documentSelector:
+    path: kind
+    value: DaemonSet
+  asserts:
+  - contains:
+      path: spec.template.spec.volumes
+      content:
+        name: image-provider
+        hostPath:
+          path: /run/ate/image-provider
+          type: DirectoryOrCreate
+  - contains:
+      path: spec.template.spec.containers[?(@.name == "atelet")].volumeMounts
+      content:
+        name: image-provider
+        mountPath: /run/ate/image-provider
+        readOnly: true
+  - notContains:
+      path: spec.template.spec.initContainers[?(@.name == "objectstore-plugin")].volumeMounts
+      content:
+        name: image-provider
+        mountPath: /run/ate/image-provider
+        readOnly: true
 - it: drops a trailing slash from the mirror registry
   template: atelet.yaml
   documentSelector:

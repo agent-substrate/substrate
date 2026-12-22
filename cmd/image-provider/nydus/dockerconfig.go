@@ -80,17 +80,24 @@ func newDockerConfigSyncer(configPath string) *dockerConfigSyncer {
 // Sync resolves the credentials for imageRef from reqAuth, or from keychain
 // when reqAuth has none, and writes them to the config file. Unless force is
 // set, it skips the write when it wrote the same credentials for the
-// registry within dockerCredsCacheTTL. Anonymous pulls write nothing. It
-// returns an error wrapping plugin.ErrCredentialsNotSupported when credentials
-// lack a usable username and password (such as token-only or malformed Auth
-// values).
+// registry within dockerCredsCacheTTL. Anonymous pulls clear any stale entry
+// for that registry host from an existing config file without creating one.
+// It returns an error wrapping plugin.ErrCredentialsNotSupported when
+// credentials lack a usable username and password (such as token-only or
+// malformed Auth values).
 func (s *dockerConfigSyncer) Sync(ctx context.Context, keychain authn.Keychain, imageRef string, reqAuth *client.AuthConfig, force bool) error {
 	if s.path == "" || imageRef == "" {
 		return nil
 	}
 	serverAddr, entry, err := resolveDockerAuth(keychain, imageRef, reqAuth)
-	if err != nil || entry == nil {
+	if err != nil {
 		return err
+	}
+	if entry == nil {
+		if serverAddr == "" {
+			return nil
+		}
+		return s.clear(ctx, serverAddr)
 	}
 	digest := sha256.Sum256([]byte(strings.Join([]string{
 		serverAddr,
@@ -117,6 +124,41 @@ func (s *dockerConfigSyncer) Sync(ctx context.Context, keychain authn.Keychain, 
 	slog.InfoContext(ctx, "Wrote registry credentials to docker config",
 		slog.String("path", s.path),
 		slog.String("image", imageRef),
+		slog.String("server", serverAddr))
+	return nil
+}
+
+// clear removes serverAddr from an existing config file so stale or expired
+// credentials for that host do not break anonymous pulls of public repos.
+func (s *dockerConfigSyncer) clear(ctx context.Context, serverAddr string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.sent, serverAddr)
+	b, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading docker config %s to clear %s: %w", s.path, serverAddr, err)
+	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		return nil
+	}
+	var cfg dockerConfigFile
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		slog.WarnContext(ctx, "Ignoring unreadable docker config while clearing credentials",
+			slog.String("path", s.path), slog.String("server", serverAddr), slog.Any("err", err))
+		return nil
+	}
+	if _, ok := cfg.Auths[serverAddr]; !ok {
+		return nil
+	}
+	delete(cfg.Auths, serverAddr)
+	if err := s.writeConfigAtomic(filepath.Dir(s.path), cfg); err != nil {
+		return fmt.Errorf("clearing registry credentials for %s in %s: %w", serverAddr, s.path, err)
+	}
+	slog.InfoContext(ctx, "Cleared stale registry credentials from docker config",
+		slog.String("path", s.path),
 		slog.String("server", serverAddr))
 	return nil
 }
@@ -149,7 +191,10 @@ func (s *dockerConfigSyncer) write(ctx context.Context, serverAddr string, entry
 		cfg.Auths = make(map[string]dockerAuthEntry)
 	}
 	cfg.Auths[serverAddr] = *entry
+	return s.writeConfigAtomic(dir, cfg)
+}
 
+func (s *dockerConfigSyncer) writeConfigAtomic(dir string, cfg dockerConfigFile) error {
 	out, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
@@ -226,7 +271,7 @@ func decodeAuthField(raw string) (username, password string, err error) {
 // IdentityToken/RegistryToken entries and uses standard padded base64 decoding.
 func toDockerAuthEntry(cfg authn.AuthConfig) (*dockerAuthEntry, error) {
 	username, password := cfg.Username, cfg.Password
-	if username == "" && cfg.Auth != "" {
+	if (username == "" || password == "") && cfg.Auth != "" {
 		var err error
 		username, password, err = decodeAuthField(cfg.Auth)
 		if err != nil {
@@ -244,7 +289,8 @@ func toDockerAuthEntry(cfg authn.AuthConfig) (*dockerAuthEntry, error) {
 }
 
 // resolveDockerAuth returns the registry host and config entry for refStr.
-// It returns a nil entry when there are no credentials, an error wrapping
+// It returns a nil entry (with the normalized registry host when refStr parses)
+// when there are no credentials, an error wrapping
 // plugin.ErrCredentialsNotSupported for unsupported credential types, and an
 // error when ref parsing or the keychain fails.
 func resolveDockerAuth(keychain authn.Keychain, refStr string, reqAuth *client.AuthConfig) (string, *dockerAuthEntry, error) {
@@ -256,10 +302,12 @@ func resolveDockerAuth(keychain authn.Keychain, refStr string, reqAuth *client.A
 	var cfg authn.AuthConfig
 	switch {
 	case !reqAuth.Empty():
-		if reqAuth.ServerAddress != "" {
-			serverAddr = reqAuth.ServerAddress
-		} else if parseErr != nil {
-			return "", nil, fmt.Errorf("parsing image reference %q: %w", refStr, parseErr)
+		if serverAddr == "" {
+			if reqAuth.ServerAddress != "" {
+				serverAddr = reqAuth.ServerAddress
+			} else {
+				return "", nil, fmt.Errorf("parsing image reference %q: %w", refStr, parseErr)
+			}
 		}
 		cfg = authn.AuthConfig{
 			Username:      reqAuth.Username,
@@ -277,18 +325,21 @@ func resolveDockerAuth(keychain authn.Keychain, refStr string, reqAuth *client.A
 			return "", nil, fmt.Errorf("resolving registry credentials for %s: %w", ref.Context(), err)
 		}
 		if a == authn.Anonymous {
-			return "", nil, nil
+			return normalizeDockerAuthKey(serverAddr), nil, nil
 		}
 		resolved, err := a.Authorization()
 		if err != nil {
 			return "", nil, fmt.Errorf("reading registry credentials for %s: %w", ref.Context(), err)
 		}
 		if resolved.Username == "" && resolved.Password == "" && resolved.Auth == "" && resolved.IdentityToken == "" && resolved.RegistryToken == "" {
-			return "", nil, nil
+			return normalizeDockerAuthKey(serverAddr), nil, nil
 		}
 		cfg = *resolved
 	default:
-		return "", nil, nil
+		if serverAddr != "" {
+			serverAddr = normalizeDockerAuthKey(serverAddr)
+		}
+		return serverAddr, nil, nil
 	}
 	serverAddr = normalizeDockerAuthKey(serverAddr)
 	if serverAddr == "" {

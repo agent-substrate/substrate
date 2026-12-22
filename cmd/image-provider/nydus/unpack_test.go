@@ -34,14 +34,24 @@ func TestExtractActiveMountDir(t *testing.T) {
 	}{
 		{name: "none"},
 		{
-			name:   "bind",
-			mounts: []*types.Mount{{Type: "bind", Source: "/snap/1/fs", Options: []string{"ro", "rbind"}}},
+			name:   "bind_rw",
+			mounts: []*types.Mount{{Type: "bind", Source: "/snap/1/fs", Options: []string{"rw", "rbind"}}},
 			want:   "/snap/1/fs",
 		},
 		{
-			name:   "overlay_view",
+			name:   "bind_default_rw",
+			mounts: []*types.Mount{{Type: "rbind", Source: "/snap/1/fs", Options: []string{"rbind"}}},
+			want:   "/snap/1/fs",
+		},
+		{
+			name:   "bind_ro_rejected",
+			mounts: []*types.Mount{{Type: "bind", Source: "/snap/1/fs", Options: []string{"ro", "rbind"}}},
+			want:   "",
+		},
+		{
+			name:   "overlay_view_rejected",
 			mounts: []*types.Mount{{Type: "overlay", Source: "overlay", Options: []string{"lowerdir=/snap/2/fs:/snap/1/fs"}}},
-			want:   "/snap/2/fs",
+			want:   "",
 		},
 		{
 			name:   "overlay_active",

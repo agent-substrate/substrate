@@ -31,3 +31,4 @@ configMapGenerator:
 - name: image-provider-nydus-scripts
   files:
   - scripts/nydus-snapshotter.sh
+  - scripts/nydus-snapshotter-probe.sh

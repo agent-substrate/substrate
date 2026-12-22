@@ -350,6 +350,13 @@ spec:
           mountPropagation: HostToContainer
         - name: atelet-base
           mountPath: /var/lib/atelet
+        # The node's image provider plugin, if any, listens on
+        # /run/ate/image-provider/plugin.sock, atelet's
+        # --image-provider-socket default. atelet only dials it. A directory
+        # mount sees the new socket file a restarted plugin creates.
+        - name: image-provider
+          mountPath: /run/ate/image-provider
+          readOnly: true
         - name: podidentity
           mountPath: /run/podidentity.podcert.ate.dev
           readOnly: true
@@ -411,6 +418,10 @@ spec:
       - name: atelet-base
         hostPath:
           path: /var/lib/atelet
+          type: DirectoryOrCreate
+      - name: image-provider
+        hostPath:
+          path: /run/ate/image-provider
           type: DirectoryOrCreate
       - name: kubelet-plugins
         hostPath:

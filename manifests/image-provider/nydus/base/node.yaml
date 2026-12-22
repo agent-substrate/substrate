@@ -42,8 +42,11 @@ spec:
       labels:
         app: ate-image-provider
     spec:
-      # The atelet-critical-pods ResourceQuota in ate-system admits this class.
-      priorityClassName: system-node-critical
+      # Match atelet's priority class: system-cluster-critical protects against
+      # eviction under node pressure without shielding unbounded containers
+      # from the kernel OOM killer. The atelet-critical-pods ResourceQuota in
+      # ate-system admits this class.
+      priorityClassName: system-cluster-critical
       automountServiceAccountToken: false
       # The plugin drains image holders for up to --drain-timeout (30m default),
       # leaving headroom for nydus-snapshotter cleanup after image-provider exits.
@@ -57,11 +60,10 @@ spec:
         effect: NoSchedule
       initContainers:
       - name: nydus-snapshotter
-        # Upstream v0.16.1 fixes the arm64 nydusd binary and adds fusedev
-        # credential hot-reload, but publishes per-arch tags instead of a
-        # multi-arch manifest list. Use manifests/overlays/arm64 (or
-        # manifests/overlays/kind-arm64) on arm64 nodes.
-        image: ghcr.io/containerd/nydus-snapshotter:v0.16.1-amd64@sha256:d60d533f28dd610c690d132b9d998fa3c4cb957f3d5acfd79be041433efd7ed7
+        # Multi-arch image built from cmd/image-provider/nydus/snapshotter/Dockerfile
+        # (nydus-snapshotter v0.16.1 with bundled nydusd v2.4.7). Substitute
+        # NYDUS_SNAPSHOTTER_IMAGE before applying.
+        image: ${NYDUS_SNAPSHOTTER_IMAGE}
         restartPolicy: Always
         command:
         - /scripts/nydus-snapshotter.sh
@@ -71,12 +73,7 @@ spec:
         startupProbe:
           exec:
             command:
-            - /bin/sh
-            - -c
-            - >-
-              [ -s /tmp/expected-generation ] &&
-              [ -S /run/containerd-nydus/containerd-nydus-grpc.sock ] &&
-              [ "$(cat /tmp/expected-generation)" = "$(cat /run/containerd-nydus/generation 2>/dev/null)" ]
+            - /scripts/nydus-snapshotter-probe.sh
           periodSeconds: 1
           failureThreshold: 120
         resources:

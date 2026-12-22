@@ -24,9 +24,11 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	snapshotsapi "github.com/containerd/containerd/api/services/snapshots/v1"
 	"go.ate.dev/substrate/internal/imageprovider/plugin"
 	"go.ate.dev/substrate/internal/imageprovider/plugin/snapshotter"
 )
@@ -51,6 +53,9 @@ type mainConfig struct {
 	probe                 bool
 	credentialRenewal     string
 	generationFile        string
+	snapshotsClient       snapshotsapi.SnapshotsClient
+	driverOpts            []plugin.Option
+	generationTick        <-chan time.Time
 }
 
 func main() {
@@ -148,10 +153,12 @@ func run(ctx context.Context, cfg mainConfig) error {
 		}
 		opts = append(opts, plugin.WithWorkDirGeneration(gen))
 	}
+	opts = append(opts, cfg.driverOpts...)
 	d, err := newNydusDriver(config{
 		SnapshotterSocket: cfg.snapshotterSocket,
 		SnapshotterName:   cfg.snapshotterName,
 		Namespace:         cfg.namespace,
+		SnapshotsClient:   cfg.snapshotsClient,
 		DockerConfigPath:  cfg.dockerConfigPath,
 		FuseDevPath:       cfg.fuseDevPath,
 		InsecureRegistry:  cfg.insecureRegistry,
@@ -169,6 +176,9 @@ func run(ctx context.Context, cfg mainConfig) error {
 		}
 	}()
 
+	serveCtx, cancelServe := context.WithCancel(ctx)
+	defer cancelServe()
+	var genErr atomic.Pointer[error]
 	if cfg.generationFile != "" {
 		// Keep watching while draining because active FUSE mounts break if
 		// nydus-snapshotter dies mid-drain, then stop watching before d.Close.
@@ -180,17 +190,34 @@ func run(ctx context.Context, cfg mainConfig) error {
 		}()
 		go func() {
 			defer close(watchDone)
-			ticker := time.NewTicker(generationPollInterval)
-			defer ticker.Stop()
-			if err := watchGeneration(watchCtx, cfg.generationFile, gen, ticker.C); err != nil {
-				slog.Error("Exiting to restart with nydus-snapshotter", slog.Any("err", err))
-				os.Exit(1)
+			tick := cfg.generationTick
+			if tick == nil {
+				ticker := time.NewTicker(generationPollInterval)
+				defer ticker.Stop()
+				tick = ticker.C
+			}
+			if err := watchGeneration(watchCtx, cfg.generationFile, gen, tick); err != nil {
+				slog.Error("Stopping to restart with nydus-snapshotter", slog.Any("err", err))
+				genErr.Store(&err)
+				// Close the driver so any in-progress Drain returns immediately
+				// against a dead nydus-snapshotter, then cancel serveCtx so
+				// ServeUnixSocket stops gRPC and unlinks plugin.sock cleanly.
+				if cerr := d.Close(); cerr != nil {
+					slog.Error("Failed to close the Nydus plugin after generation change", slog.Any("err", cerr))
+				}
+				cancelServe()
 			}
 		}()
 	}
 
-	if err := plugin.ServeUnixSocket(ctx, cfg.listenSocket, cfg.drainCompleteFile, d.Driver); err != nil {
+	if err := plugin.ServeUnixSocket(serveCtx, cfg.listenSocket, cfg.drainCompleteFile, d.Driver); err != nil {
+		if gerr := genErr.Load(); gerr != nil {
+			return fmt.Errorf("nydus generation lost: %w", *gerr)
+		}
 		return fmt.Errorf("serving plugin: %w", err)
+	}
+	if gerr := genErr.Load(); gerr != nil {
+		return fmt.Errorf("nydus generation lost: %w", *gerr)
 	}
 	return nil
 }

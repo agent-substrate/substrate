@@ -18,12 +18,15 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -53,15 +56,44 @@ import (
 const testImageRef = "registry.example.com/sandbox:nydus"
 
 var (
-	testDiffIDs = []string{
+	testBootstrapTar = mustLayerTar(map[string]string{"image/image.boot": "bootstrap"})
+	testDiffIDs      = []string{
 		"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		tarSHA256(testBootstrapTar),
 	}
 	testLayerDigests = []string{
 		"sha256:1111111111111111111111111111111111111111111111111111111111111111",
 		"sha256:2222222222222222222222222222222222222222222222222222222222222222",
 	}
 )
+
+func tarSHA256(b []byte) string {
+	sum := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func mustLayerTar(files map[string]string) []byte {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	keys := make([]string, 0, len(files))
+	for k := range files {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, name := range keys {
+		content := files[name]
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))}); err != nil {
+			panic(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			panic(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
+}
 
 // fakeNydusSnapshots acts like containerd-nydus-grpc in fusedev mode: Prepare
 // registers a data blob layer itself and returns AlreadyExists, and leaves any
@@ -810,6 +842,157 @@ func TestWrapRegistryAuthError(t *testing.T) {
 			err := wrapRegistryAuthError(&transport.Error{StatusCode: tc.status}, tc.auth)
 			if !errors.Is(err, tc.want) {
 				t.Errorf("wrapRegistryAuthError = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCommitLayerRejectsBootstrapDiffIDMismatch(t *testing.T) {
+	activeDir := t.TempDir()
+	fuseDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fuseDir, "ok"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snaps := &fakeNydusSnapshots{
+		committed:  make(map[string]bool),
+		activeDir:  activeDir,
+		viewMounts: []*types.Mount{{Type: "bind", Source: fuseDir, Options: []string{"ro", "rbind"}}},
+	}
+	poisoned := layerTar(t, map[string]string{"image/image.boot": "poisoned-bootstrap"})
+	d, mountRoot, _ := newTestDriver(t, config{
+		LayerAnnotations: func(context.Context, string, authn.Keychain, *client.AuthConfig) ([]map[string]string, error) {
+			return []map[string]string{
+				{labelNydusBlob: "true"},
+				{labelNydusBootstrap: "true", labelNydusFSVersion: "6"},
+			}, nil
+		},
+		LayerReader: func(context.Context, string, authn.Keychain, *client.AuthConfig, int, string) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(poisoned)), nil
+		},
+	}, snaps)
+	c := serve(t, d, mountRoot)
+
+	_, err := c.PrepareImage(t.Context(), &client.PrepareRequest{
+		ImageRef: testImageRef,
+		Form:     imageproviderpb.ImageForm_IMAGE_FORM_ROOTFS,
+		HolderID: "h1",
+	})
+	if err == nil || !strings.Contains(err.Error(), "chain ID mismatch") {
+		t.Fatalf("PrepareImage err = %v, want chain ID mismatch", err)
+	}
+	snaps.mu.Lock()
+	defer snaps.mu.Unlock()
+	if len(snaps.commitReqs) != 0 {
+		t.Errorf("Commit was called %d times on mismatched bootstrap, want 0", len(snaps.commitReqs))
+	}
+	if len(snaps.removed) != 1 || !strings.HasSuffix(snaps.removed[0], "-l1-prep") {
+		t.Errorf("removed snapshots = %v, want failed -l1-prep cleaned up", snaps.removed)
+	}
+}
+
+func TestDualFormatIndexPrefersNydusManifest(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		nydusOSFeature bool
+	}{
+		{name: "without_index_hint", nydusOSFeature: false},
+		{name: "with_os_feature_hint", nydusOSFeature: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := httptest.NewServer(registry.New())
+			defer reg.Close()
+			host := strings.TrimPrefix(reg.URL, "http://")
+
+			plainTar := layerTar(t, map[string]string{"etc/hello": "plain"})
+			plainLayer, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(plainTar)), nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plainImg, err := mutate.AppendLayers(empty.Image, plainLayer)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			bootTar := layerTar(t, map[string]string{"image/image.boot": "dual-bootstrap"})
+			bootLayer, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(bootTar)), nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			nydusImg, err := mutate.Append(empty.Image, mutate.Addendum{
+				Layer: bootLayer,
+				Annotations: map[string]string{
+					labelNydusBootstrap: "true",
+					labelNydusFSVersion: "6",
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			nydusManifestDigest, err := nydusImg.Digest()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			hostPlat := v1.Platform{OS: runtime.GOOS, Architecture: runtime.GOARCH}
+			nydusPlat := hostPlat
+			if tc.nydusOSFeature {
+				nydusPlat.OSFeatures = []string{nydusOSFeature}
+			}
+			// Put plain OCI first, matching nydusify convert --merge-manifest.
+			idx := mutate.AppendManifests(empty.Index,
+				mutate.IndexAddendum{Add: plainImg, Descriptor: v1.Descriptor{Platform: &hostPlat}},
+				mutate.IndexAddendum{Add: nydusImg, Descriptor: v1.Descriptor{Platform: &nydusPlat}},
+			)
+			idxDigest, err := idx.Digest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tag, err := name.NewTag(host+"/sandbox:dual", name.Insecure)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := remote.WriteIndex(tag, idx); err != nil {
+				t.Fatal(err)
+			}
+
+			activeDir := t.TempDir()
+			fuseDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(fuseDir, "ok"), []byte("ok"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			snaps := &fakeNydusSnapshots{
+				committed:  make(map[string]bool),
+				activeDir:  activeDir,
+				viewMounts: []*types.Mount{{Type: "bind", Source: fuseDir, Options: []string{"ro", "rbind"}}},
+			}
+			d, mountRoot, _ := newTestDriver(t, config{InsecureRegistry: true}, snaps)
+			c := serve(t, d, mountRoot)
+
+			res, err := c.PrepareImage(t.Context(), &client.PrepareRequest{
+				ImageRef: tag.String(),
+				Form:     imageproviderpb.ImageForm_IMAGE_FORM_ROOTFS,
+				HolderID: "h1",
+			})
+			if err != nil {
+				t.Fatalf("PrepareImage on dual-format index: %v", err)
+			}
+			if res.ImageDigest != idxDigest.String() {
+				t.Errorf("ImageDigest = %q, want top-level index digest %q", res.ImageDigest, idxDigest.String())
+			}
+			snaps.mu.Lock()
+			defer snaps.mu.Unlock()
+			if len(snaps.prepReqs) != 1 {
+				t.Fatalf("Prepare calls = %d, want 1", len(snaps.prepReqs))
+			}
+			if got := snaps.prepReqs[0].GetLabels()["containerd.io/snapshot/cri.manifest-digest"]; got != nydusManifestDigest.String() {
+				t.Errorf("cri.manifest-digest = %q, want Nydus platform manifest digest %q", got, nydusManifestDigest.String())
+			}
+			if got, err := os.ReadFile(filepath.Join(activeDir, "image", "image.boot")); err != nil || string(got) != "dual-bootstrap" {
+				t.Errorf("unpacked bootstrap = (%q, %v), want dual-bootstrap", got, err)
 			}
 		})
 	}

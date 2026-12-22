@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -24,6 +25,8 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -76,6 +79,11 @@ const (
 
 	// nydusBlobMediaType is the media type of a Nydus data blob layer.
 	nydusBlobMediaType = "application/vnd.oci.image.layer.nydus.blob.v1"
+
+	// nydusOSFeature and labelNydusFeatures are index descriptor hints set by
+	// nydusify --merge-manifest on the Nydus entry of a dual-format index.
+	nydusOSFeature     = "nydus.remoteimage.v1"
+	labelNydusFeatures = "containerd.io/snapshot/nydus-features"
 )
 
 // allowedNydusAnnotations lists the only manifest layer annotations forwarded
@@ -296,6 +304,90 @@ func (nd *nydusDriver) getCachedAnnotations(digest string) ([]map[string]string,
 	return anns, ok
 }
 
+func matchesHostPlatform(p *v1.Platform) bool {
+	if p == nil {
+		return runtime.GOOS == "linux" && runtime.GOARCH == "amd64"
+	}
+	return p.OS == runtime.GOOS && p.Architecture == runtime.GOARCH
+}
+
+func hasNydusIndexHint(d v1.Descriptor) bool {
+	if d.Platform != nil && slices.Contains(d.Platform.OSFeatures, nydusOSFeature) {
+		return true
+	}
+	return d.Annotations[labelNydusFeatures] != ""
+}
+
+// selectHostImage selects the host-platform image and manifest from desc. For
+// an OCI image index (such as a dual-format index built by nydusify
+// --merge-manifest), it prefers a host-platform manifest whose layers pass
+// Nydus RAFS v6 validation before falling back to the first matching platform
+// manifest.
+func selectHostImage(imageRef string, desc *remote.Descriptor) (v1.Image, *v1.Manifest, error) {
+	if desc.MediaType.IsIndex() {
+		idx, err := desc.ImageIndex()
+		if err != nil {
+			return nil, nil, fmt.Errorf("reading image index: %w", err)
+		}
+		idxManifest, err := idx.IndexManifest()
+		if err != nil {
+			return nil, nil, fmt.Errorf("reading index manifest: %w", err)
+		}
+		var preferred, others []v1.Descriptor
+		for _, child := range idxManifest.Manifests {
+			if !matchesHostPlatform(child.Platform) {
+				continue
+			}
+			if hasNydusIndexHint(child) {
+				preferred = append(preferred, child)
+			} else {
+				others = append(others, child)
+			}
+		}
+		var fallbackImg v1.Image
+		var fallbackManifest *v1.Manifest
+		var firstErr error
+		for _, child := range append(preferred, others...) {
+			img, err := idx.Image(child.Digest)
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			manifest, err := img.Manifest()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if fallbackImg == nil {
+				fallbackImg = img
+				fallbackManifest = manifest
+			}
+			if _, err := validateNydusAnnotations(imageRef, manifestAnnotations(manifest)); err == nil {
+				return img, manifest, nil
+			}
+		}
+		if fallbackImg != nil {
+			return fallbackImg, fallbackManifest, nil
+		}
+		if firstErr != nil {
+			return nil, nil, firstErr
+		}
+	}
+	img, err := desc.Image()
+	if err != nil {
+		return nil, nil, err
+	}
+	manifest, err := img.Manifest()
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading image manifest: %w", err)
+	}
+	return img, manifest, nil
+}
+
 // resolveImage resolves refStr using nd.parseReference and caches its Nydus
 // layer annotations by digest so mountLayers avoids a second manifest fetch.
 func (nd *nydusDriver) resolveImage(ctx context.Context, refStr string, keychain authn.Keychain, authConfig *client.AuthConfig) (*plugin.ResolvedImage, error) {
@@ -307,7 +399,7 @@ func (nd *nydusDriver) resolveImage(ctx context.Context, refStr string, keychain
 	if err != nil {
 		return nil, fmt.Errorf("fetching image: %w", err)
 	}
-	img, err := desc.Image()
+	img, manifest, err := selectHostImage(refStr, desc)
 	if err != nil {
 		return nil, fmt.Errorf("resolving host-platform image: %w", err)
 	}
@@ -318,10 +410,6 @@ func (nd *nydusDriver) resolveImage(ctx context.Context, refStr string, keychain
 	cfg, err := img.ConfigFile()
 	if err != nil {
 		return nil, fmt.Errorf("reading image config: %w", err)
-	}
-	manifest, err := img.Manifest()
-	if err != nil {
-		return nil, fmt.Errorf("reading image manifest: %w", err)
 	}
 	nd.cacheAnnotations(desc.Digest.String(), manifestAnnotations(manifest))
 	layerDigests := make([]string, len(manifest.Layers))
@@ -369,7 +457,8 @@ func (nd *nydusDriver) mountLayers(ctx context.Context, env *plugin.MountEnv) (*
 	// credential write (or unsupported credential type) must fail the mount
 	// instead of starting an actor that hits EIO on its first file read.
 	// Anonymous prepares have both env.Keychain == nil and env.AuthConfig.Empty(),
-	// for which Sync returns nil without writing.
+	// for which Sync clears any stale host entry from an existing config.json
+	// without creating the file if absent.
 	if err := nd.dockerSyncer.Sync(ctx, env.Keychain, ref, env.AuthConfig, true); err != nil {
 		return nil, err
 	}
@@ -517,16 +606,23 @@ func (nd *nydusDriver) commitLayer(nsCtx context.Context, snaps snapshotsapi.Sna
 			return false, fmt.Errorf("fetching the bootstrap layer: %w", err)
 		}
 		defer func() { _ = rc.Close() }()
-		limited := &io.LimitedReader{R: rc, N: maxUnpackTotalBytes + 1}
+		hasher := sha256.New()
+		limited := &io.LimitedReader{R: io.TeeReader(rc, hasher), N: maxUnpackTotalBytes + 1}
 		if err := unpackLayerTarToDir(nsCtx, limited, dir); err != nil {
 			return false, fmt.Errorf("unpacking the bootstrap layer: %w", err)
 		}
-		// Read to the end so the reader verifies the layer digest.
+		// Read to the end so the reader verifies the compressed layer digest
+		// and hasher covers the entire uncompressed tar stream.
 		if _, err := io.Copy(io.Discard, limited); err != nil {
 			return false, fmt.Errorf("reading the bootstrap layer: %w", err)
 		}
 		if limited.N == 0 {
 			return false, fmt.Errorf("bootstrap layer exceeds %d bytes", maxUnpackTotalBytes)
+		}
+		actualDiffID := "sha256:" + hex.EncodeToString(hasher.Sum(nil))
+		actualChainID := computeLayerChainID(c.ParentChainID, actualDiffID)
+		if actualChainID != c.ChainID {
+			return false, fmt.Errorf("bootstrap layer chain ID mismatch: got %s (diff ID %s), want %s", actualChainID, actualDiffID, c.ChainID)
 		}
 	}
 	labels["containerd.io/snapshot.ref"] = c.ChainID
@@ -607,6 +703,15 @@ func (nd *nydusDriver) layerLabels(imageRef string, ann map[string]string) map[s
 	return out
 }
 
+// computeLayerChainID computes the OCI ChainID for diffID atop parentChainID.
+func computeLayerChainID(parentChainID, diffID string) string {
+	if parentChainID == "" {
+		return diffID
+	}
+	h := sha256.Sum256([]byte(parentChainID + " " + diffID))
+	return "sha256:" + hex.EncodeToString(h[:])
+}
+
 // registryLayerAnnotations reads the layer annotations from the image's
 // manifest and marks Nydus data blob layers.
 func (nd *nydusDriver) registryLayerAnnotations(ctx context.Context, imageRef string, keychain authn.Keychain, auth *client.AuthConfig) ([]map[string]string, error) {
@@ -614,11 +719,11 @@ func (nd *nydusDriver) registryLayerAnnotations(ctx context.Context, imageRef st
 	if err != nil {
 		return nil, err
 	}
-	img, err := remote.Image(ref, plugin.RemoteOptions(ctx, keychain, auth)...)
+	desc, err := remote.Get(ref, plugin.RemoteOptions(ctx, keychain, auth)...)
 	if err != nil {
 		return nil, fmt.Errorf("fetching image %s: %w", imageRef, wrapRegistryAuthError(err, auth))
 	}
-	m, err := img.Manifest()
+	_, m, err := selectHostImage(imageRef, desc)
 	if err != nil {
 		return nil, fmt.Errorf("reading the manifest of %s: %w", imageRef, wrapRegistryAuthError(err, auth))
 	}
