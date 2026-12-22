@@ -44,7 +44,7 @@ class TestStorageStub(unittest.TestCase):
 
     def test_workloads_mapping(self):
         mod = _load_stub()
-        cfg = {"externalVolumeClassName": "filestore-pool"}
+        cfg = {"externalVolumeClassName": "storage-bench"}
         self.assertEqual(
             mod.workloads({"name": "storage_latency", "workloads": cfg}),
             [("storage", cfg)],
