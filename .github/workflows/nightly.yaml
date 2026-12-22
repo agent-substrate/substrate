@@ -16,7 +16,7 @@
 # early preview testing (see docs/dev/releasing.md and #4531).
 #
 # Runs daily after upgrade-e2e (05:23 UTC) and publishes the newest commit on
-# main with green pr-workflow and upgrade-e2e suites (skipping if none). Does
+# main with green CI and upgrade-e2e suites (skipping if none). Does
 # not create v* git tags; images are tagged vX.Y.0-nightly.YYYYMMDD.g<short-sha>
 # in ghcr.io/agent-substrate/substrate and binaries are uploaded to the rolling
 # "nightly" GitHub pre-release.

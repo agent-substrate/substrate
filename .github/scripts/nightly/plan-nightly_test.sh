@@ -136,9 +136,9 @@ cat >"${suites_green}" <<'EOF'
 EOF
 cat >"${runs_green}" <<'EOF'
 {"check_runs":[
-  {"id":101,"name":"run-tests","status":"completed","conclusion":"success","check_suite":{"id":10}},
-  {"id":102,"name":"verify","status":"completed","conclusion":"success","check_suite":{"id":10}},
-  {"id":103,"name":"e2e-test","status":"completed","conclusion":"success","check_suite":{"id":10}},
+  {"id":101,"name":"ci / run-tests","status":"completed","conclusion":"success","check_suite":{"id":10}},
+  {"id":102,"name":"ci / verify","status":"completed","conclusion":"success","check_suite":{"id":10}},
+  {"id":103,"name":"ci / e2e-test","status":"completed","conclusion":"success","check_suite":{"id":10}},
   {"id":201,"name":"Plan upgrade lanes","status":"completed","conclusion":"success","check_suite":{"id":20}},
   {"id":202,"name":"Upgrade e2e (newest-tag, gvisor)","status":"completed","conclusion":"success","check_suite":{"id":20}}
 ]}

@@ -29,7 +29,7 @@
 #   Walks up to MAX_COMMITS (default: 25) commits back from HEAD on BRANCH
 #   (default: main) and picks the newest commit where both required GitHub
 #   Actions check suites succeeded (matching hack/release/cut-release.sh):
-#     - pr-workflow: run-tests, verify, e2e-test
+#     - CI: ci / run-tests, ci / verify, ci / e2e-test (also matches unprefixed)
 #     - upgrade-e2e: Plan upgrade lanes, Upgrade e2e (* (excluding from-input*)
 #   Walking recent commits avoids skipping a nightly when a PR merges to main
 #   between upgrade-e2e's 05:23 UTC cron and nightly's 07:00 UTC cron.
@@ -49,9 +49,10 @@ SKIP_CI_CHECK="${SKIP_CI_CHECK:-false}"
 MAX_COMMITS="${MAX_COMMITS:-25}"
 NIGHTLY_DATE="${NIGHTLY_DATE:-$(date -u +%Y%m%d)}"
 
-# Matches REQUIRED_SUITES in hack/release/cut-release.sh.
+# Matches REQUIRED_SUITES in hack/release/cut-release.sh:
+#   <label>|<check-run names>[|<disqualifying names>[|<optional caller-job prefix>]]
 REQUIRED_SUITES=(
-  "pr-workflow|run-tests,verify,e2e-test|"
+  "CI|run-tests,verify,e2e-test||ci"
   "upgrade-e2e|Plan upgrade lanes,Upgrade e2e (*|Upgrade e2e (from-input*"
 )
 
@@ -141,15 +142,16 @@ commit_is_green() {
     | jq -s '[.[].check_runs[] | {id, name, status, conclusion, suite_id: .check_suite.id}]' \
     >"${runs_file}"
 
-  local entry label check_csv exclude_csv suite_summary status detail
+  local entry label check_csv exclude_csv prefix suite_summary status detail
   for entry in "${REQUIRED_SUITES[@]}"; do
-    IFS='|' read -r label check_csv exclude_csv <<<"${entry}"
+    IFS='|' read -r label check_csv exclude_csv prefix <<<"${entry}"
     suite_summary="$(
-      jq -r --slurpfile runs_wrap "${runs_file}" --arg csv "${check_csv}" --arg exclude_csv "${exclude_csv}" \
+      jq -r --slurpfile runs_wrap "${runs_file}" --arg csv "${check_csv}" --arg exclude_csv "${exclude_csv}" --arg prefix "${prefix}" \
         '($runs_wrap[0]) as $runs
          | ($csv | split(",")) as $want
          | ($exclude_csv | split(",") | map(select(. != ""))) as $exclude
-         | def matches($w): if ($w | endswith("*")) then startswith($w[:-1]) else . == $w end;
+         | def matches_one($w): if ($w | endswith("*")) then startswith($w[:-1]) else . == $w end;
+           def matches($w): matches_one($w) or ($prefix != "" and startswith($prefix + " / ") and (ltrimstr($prefix + " / ") | matches_one($w)));
          [ .[] as $s
              | ($runs | map(select(.suite_id == $s.id))) as $sruns
              | select($sruns | any(.name as $n | $want | any(. as $w | $n | matches($w))))
