@@ -232,13 +232,17 @@ func (t *Tracker) BeginStart(ctx context.Context, actorUID string) (end func(), 
 // UndoStart puts Started and DetachAt back as they were when the actor's Run
 // or Restore in progress began, and saves them. Call it before that start's
 // end, for a start the worker refused before it started the workload: no
-// workload uses the local snapshot, so its detach is scheduled again. It puts
-// back only what this start changed: if an earlier failed Run or Restore since
-// the last checkpoint left the start recorded, it stays recorded, since that
-// start's workload may still use the local snapshot. For an actor the tracker
-// held no state for when BeginStart ran, it is a no-op, so calling it after
-// RemoveActorDirs does not touch the filesystem. If the save fails, it leaves
-// the start recorded and returns the error.
+// workload uses the local snapshot, so its detach is scheduled again. If an
+// in-flight detach report was acknowledged (or refused with NotFound) while
+// this start was held and undoing the start leaves the actor detached with no
+// upload or report pending, it removes the detached actor's state file and
+// empty directory. It puts back only what this start changed: if an earlier
+// failed Run or Restore since the last checkpoint left the start recorded, it
+// stays recorded, since that start's workload may still use the local
+// snapshot. For an actor the tracker held no state for when BeginStart ran, it
+// is a no-op, so calling it after RemoveActorDirs does not touch the
+// filesystem. If the save fails, it leaves the start recorded and returns the
+// error.
 func (t *Tracker) UndoStart(actorUID string) error {
 	t.lock(actorUID)
 	defer t.unlock(actorUID)
@@ -254,6 +258,14 @@ func (t *Tracker) UndoStart(actorUID string) error {
 		return nil
 	}
 	a.setStartState(a.beforeStart)
+	if a.forgetDeferred && !a.Started && a.LatestLocal == nil && a.Uploading == nil && !a.reportDue() {
+		a.forgetDeferred = false
+		a.unsaved = false
+		t.undurableActorsTally.forget(a.actorUID)
+		removeDetachedActorState(a.actorUID)
+		t.dropLocked(a.actorUID)
+		return nil
+	}
 	if err := t.writeStateLocked(a); err != nil {
 		a.setStartState(started)
 		a.unsaved = unsaved
@@ -383,6 +395,9 @@ func (t *Tracker) holdLocked(actorUID string, a *actorSnapshots, kind holdKind) 
 	t.addLocked(a)
 	prev := a.hold
 	a.hold = kind
+	if kind == holdStart {
+		a.forgetDeferred = false
+	}
 	return func() {
 		t.lock(actorUID)
 		defer t.unlock(actorUID)
@@ -390,6 +405,9 @@ func (t *Tracker) holdLocked(actorUID string, a *actorSnapshots, kind holdKind) 
 			// Forget dropped the actor, as a Terminate does while it holds
 			// the actor.
 			return
+		}
+		if a.hold == holdStart {
+			a.forgetDeferred = false
 		}
 		a.hold = prev
 		if a.hold != holdNone {

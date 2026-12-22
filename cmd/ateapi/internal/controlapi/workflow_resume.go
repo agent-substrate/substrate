@@ -971,7 +971,7 @@ func (w *ActorWorkflow) releaseRefusedResume(ctx context.Context, actorRef resou
 		slog.String("worker", workerName),
 		slog.String("node", node),
 		slog.String("rpc", rpc))
-	return apierror.ResourceExhausted("atelet %s: worker %s has no room for actor %s, please retry", rpc, workerName, actorRef).WithCause(refusal)
+	return apierror.ResourceExhausted("%w", errNoWorkerRoom).WithCause(refusal)
 }
 
 // logRuntimeFallback records a resume that restores without memory state

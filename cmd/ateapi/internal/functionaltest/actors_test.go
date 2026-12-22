@@ -1242,7 +1242,7 @@ func TestResumeActor_RestoreUnavailable(t *testing.T) {
 // no sandbox. A later resume succeeds (OK), retrying while ate-api catches up.
 func TestResumeActor_RestoreResourceExhausted(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	as := h.CreateAtespace("team-a")
 	pool := h.CreateWorkerPool("pool1", nil)
 	node := h.Node("a")

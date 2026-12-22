@@ -535,6 +535,51 @@ func TestReleaseRefusedResume_VersionChanged(t *testing.T) {
 	}
 }
 
+// A refused Run or Restore returns errNoWorkerRoom as ResourceExhausted without
+// exposing the internal worker name, atelet RPC name, or underlying refusal
+// text in the client-facing status description.
+func TestReleaseRefusedResume_ErrorHidesInternals(t *testing.T) {
+	ctx := context.Background()
+	persistence := newTestPersistence(t)
+	ref := resources.ActorRef{Atespace: "team-a", Name: "id1"}
+	seedFinalizeActor(t, ctx, persistence, 1, []string{"10.0.0.1"})
+	before, err := persistence.GetActor(ctx, ref)
+	if err != nil {
+		t.Fatalf("GetActor: %v", err)
+	}
+	before = mustUpdateActorStatus(t, ctx, persistence, before, func(s *ateapi.ActorStatus) {
+		s.WorkerAssignment.WorkerEpoch = 0
+		s.WorkerAssignment.ActorActivationUid = ""
+	})
+	workerName := before.GetStatus().GetWorkerAssignment().GetWorker().GetName()
+	preRPC := store.PreconditionFrom(before)
+
+	w := &ActorWorkflow{gates: testGates, store: persistence}
+	err = w.releaseRefusedResume(ctx, ref, preRPC, &ateapi.ActorTemplate{}, "Restore", status.Error(codes.ResourceExhausted, "worker is full: 1 actors"))
+	if got := apierror.Code(err); got != codes.ResourceExhausted {
+		t.Fatalf("releaseRefusedResume() code = %v (err: %v), want %v", got, err, codes.ResourceExhausted)
+	}
+	if !errors.Is(err, errNoWorkerRoom) {
+		t.Errorf("errors.Is(%v, errNoWorkerRoom) = false, want true", err)
+	}
+	st, ok := apierror.FromError(err)
+	if !ok {
+		t.Fatalf("apierror.FromError(%v) ok = false, want true", err)
+	}
+	if st.Code() != codes.ResourceExhausted {
+		t.Errorf("gRPC status code = %v, want %v", st.Code(), codes.ResourceExhausted)
+	}
+	msg := st.Message()
+	if msg != errNoWorkerRoom.Error() {
+		t.Errorf("gRPC status message = %q, want %q", msg, errNoWorkerRoom.Error())
+	}
+	for _, secret := range []string{workerName, "Restore", "worker is full"} {
+		if strings.Contains(msg, secret) {
+			t.Errorf("gRPC status message %q leaks internal detail %q", msg, secret)
+		}
+	}
+}
+
 // A restore from the upload of a snapshot on a deleted node commits RUNNING
 // even when the record can't take the upload, since the workload already runs.
 func TestFinalizeRunning_UnrecordableUploadStillRuns(t *testing.T) {

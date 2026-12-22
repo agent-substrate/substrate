@@ -1971,12 +1971,14 @@ func workerRunError(err error) error {
 //
 // It deregisters the actor's system-info volumes and unmounts its external
 // volumes. It then cleans up the actor's directories from what the tracker
-// held before the start:
-//   - A local snapshot kept here: it resets them.
-//   - Only a durable snapshot: it removes the actor's files except
-//     snapshot-state.json, which a pending report still needs.
-//   - Nothing: it removes them. If local checkpoint files are left anyway, it
-//     resets them instead and keeps those files.
+// held before the start and what is left on disk:
+//   - A local snapshot kept here, or any local checkpoint files still on disk
+//     (such as when snapshot-state.json lost track of a newer local snapshot):
+//     it resets them, keeping those files.
+//   - Only a durable snapshot with no local checkpoint files: it removes the
+//     actor's files except snapshot-state.json, which a pending report still
+//     needs.
+//   - Nothing tracked and no local checkpoint files: it removes them.
 //
 // Last, it undoes the start in the snapshot tracker, so a local snapshot can
 // be detached again (see Tracker.UndoStart).
@@ -1997,23 +1999,21 @@ func (s *Atelet) cleanUpAfterRefusal(ctx context.Context, actorUID string, volum
 	}
 	tracked, keepLocal := s.snapshots.Tracked(actorUID)
 	var derr error
-	switch {
-	case keepLocal:
-		derr = actordirs.ResetActorDirs(actorUID)
-	case tracked:
-		derr = actordirs.RemoveActorFilesExceptState(actorUID)
-	default:
-		// The tracker can lose a local snapshot it saved, such as when its
-		// state file is unreadable, and Restore reads a local copy without
-		// it. ateapi may still keep the actor here for that copy.
-		var hasLocal bool
-		if hasLocal, derr = dirHasEntries(ateletpath.LocalCheckpointsDir(actorUID)); derr != nil {
-			break
-		}
-		if hasLocal {
-			derr = actordirs.ResetActorDirs(actorUID)
-		} else {
-			derr = actordirs.RemoveActorDirs(actorUID)
+	if !keepLocal {
+		// The tracker can lose a local snapshot it saved (for example when its
+		// state file is unreadable or holds only an older durable snapshot),
+		// and Restore reads a local copy without it. ateapi may still keep the
+		// actor here for that copy.
+		keepLocal, derr = dirHasEntries(ateletpath.LocalCheckpointsDir(actorUID))
+	}
+	if derr == nil {
+		switch {
+		case keepLocal:
+			derr = s.actorDirs.ResetActorDirs(ctx, actorUID)
+		case tracked:
+			derr = s.actorDirs.RemoveActorFilesExceptState(ctx, actorUID)
+		default:
+			derr = s.actorDirs.RemoveActorDirs(ctx, actorUID)
 		}
 	}
 	if derr != nil {

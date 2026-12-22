@@ -61,6 +61,10 @@ const (
 type WorkerClient interface {
 	// RunWorkload tells the worker to begin running a new workload (one or more
 	// containers, potentially with shared filesystems).
+	//
+	// Workers must only return RESOURCE_EXHAUSTED before starting any part of
+	// the activation, because atelet cleans up the actor's directories on
+	// refusal.
 	RunWorkload(ctx context.Context, in *RunWorkloadRequest, opts ...grpc.CallOption) (*RunWorkloadResponse, error)
 	// CheckpointWorkload tells the worker to save the current state of the running
 	// workload to object storage, and then completely reset itself to a blank
@@ -69,6 +73,10 @@ type WorkerClient interface {
 	// RestoreWorkload restores a workload from checkpoint that was previously
 	// written by CheckpointWorkload.  The worker will handle downloading the correct
 	// gVisor / runsc version to match the checkpoint.
+	//
+	// Workers must only return RESOURCE_EXHAUSTED before starting any part of
+	// the activation, because atelet cleans up the actor's directories on
+	// refusal.
 	RestoreWorkload(ctx context.Context, in *RestoreWorkloadRequest, opts ...grpc.CallOption) (*RestoreWorkloadResponse, error)
 	// GetWorkloadStats returns a point-in-time resource-usage sample for the
 	// workload this worker is currently executing.
@@ -215,6 +223,10 @@ func (c *workerClient) TerminateWorkload(ctx context.Context, in *TerminateWorkl
 type WorkerServer interface {
 	// RunWorkload tells the worker to begin running a new workload (one or more
 	// containers, potentially with shared filesystems).
+	//
+	// Workers must only return RESOURCE_EXHAUSTED before starting any part of
+	// the activation, because atelet cleans up the actor's directories on
+	// refusal.
 	RunWorkload(context.Context, *RunWorkloadRequest) (*RunWorkloadResponse, error)
 	// CheckpointWorkload tells the worker to save the current state of the running
 	// workload to object storage, and then completely reset itself to a blank
@@ -223,6 +235,10 @@ type WorkerServer interface {
 	// RestoreWorkload restores a workload from checkpoint that was previously
 	// written by CheckpointWorkload.  The worker will handle downloading the correct
 	// gVisor / runsc version to match the checkpoint.
+	//
+	// Workers must only return RESOURCE_EXHAUSTED before starting any part of
+	// the activation, because atelet cleans up the actor's directories on
+	// refusal.
 	RestoreWorkload(context.Context, *RestoreWorkloadRequest) (*RestoreWorkloadResponse, error)
 	// GetWorkloadStats returns a point-in-time resource-usage sample for the
 	// workload this worker is currently executing.

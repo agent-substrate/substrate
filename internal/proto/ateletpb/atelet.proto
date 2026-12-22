@@ -484,6 +484,10 @@ message MintActorCertificateResponse {
 service Atelet {
   // Run tells atelet to create a new containerized workload from scratch on a
   // worker.
+  //
+  // RESOURCE_EXHAUSTED means the worker refused the workload before starting
+  // any part of the activation and atelet has already cleaned up the actor's
+  // volumes and directories, so ateapi may safely release the actor.
   rpc Run(RunRequest) returns (RunResponse) {}
 
   // Checkpoint saves the workload's state as a new snapshot of the actor and
@@ -500,6 +504,10 @@ service Atelet {
   rpc Checkpoint(CheckpointRequest) returns (CheckpointResponse) {}
 
   // Restore restores a workload from a snapshot onto a worker.
+  //
+  // RESOURCE_EXHAUSTED means the worker refused the workload before starting
+  // any part of the activation and atelet has already cleaned up the actor's
+  // volumes and directories, so ateapi may safely release the actor.
   rpc Restore(RestoreRequest) returns (RestoreResponse) {}
 
   // PromoteSnapshot makes `snapshot` durable in object storage while keeping

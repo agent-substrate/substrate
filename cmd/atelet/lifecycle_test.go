@@ -3933,6 +3933,32 @@ func TestWorkerRefusalDirCleanup(t *testing.T) {
 			wantSnapshotDir:   true,
 			wantSandboxAssets: true,
 		},
+		{
+			name: "Restore, untracked local snapshot with older durable state",
+			setup: func(t *testing.T, a *pluginActor) *ateletpb.Snapshot {
+				// Leave snapshot-state.json holding only an older LatestDurable
+				// (tracked == true, keepLocal == false), while a newer local
+				// checkpoint exists on disk.
+				snap1 := a.checkpointed(t, "pause-snap-1", 1)
+				detach(t, a)
+				stateBytes, err := os.ReadFile(ateletpath.ActorSnapshotStateFile(pluginActorUID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := a.s.Restore(t.Context(), a.restoreRequest(t, snap1)); err != nil {
+					t.Fatalf("Restore: %v", err)
+				}
+				snap2 := a.checkpointed(t, "pause-snap-2", 2)
+				if err := os.WriteFile(ateletpath.ActorSnapshotStateFile(pluginActorUID), stateBytes, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				a.s.snapshots = snapshottracker.New(t.Context(), &trackerStore{s: a.s}, clock.RealClock{})
+				return snap2
+			},
+			wantActorDir:      true,
+			wantSnapshotDir:   true,
+			wantSandboxAssets: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := runPluginActor(t)
@@ -3981,6 +4007,11 @@ func TestWorkerRefusalDirCleanup(t *testing.T) {
 			_, snapErr := os.Stat(ateletpath.LocalCheckpointsDir(pluginActorUID))
 			if got := snapErr == nil; got != tc.wantSnapshotDir {
 				t.Errorf("local checkpoints dir exists = %v (err: %v), want %v", got, snapErr, tc.wantSnapshotDir)
+			}
+			if tc.wantSnapshotDir && snap != nil {
+				if _, err := os.Stat(ateletpath.LocalSnapshotDir(pluginActorUID, snap.GetSnapshotUuid())); err != nil {
+					t.Errorf("local snapshot %s dir stat = %v, want preserved", snap.GetSnapshotUuid(), err)
+				}
 			}
 
 			_, assetsErr := os.Stat(ateletpath.SandboxAssetsDir(pluginActorUID))

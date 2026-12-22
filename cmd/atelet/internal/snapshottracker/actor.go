@@ -260,6 +260,11 @@ type actorSnapshots struct {
 	// reportDeferred is set when a report of the actor's state is held back
 	// while hold is set, so holdLocked queues it once the RPC ends.
 	reportDeferred bool
+	// forgetDeferred is set when an in-flight detach report is acknowledged
+	// (or refused with NotFound) while a Run or Restore holds the actor, so
+	// UndoStart removes the detached actor's state if the worker refuses that
+	// start.
+	forgetDeferred bool
 	// retryAt holds the actor's next background upload or detach back after
 	// one failed. The entry stays in memory while retryAt is set.
 	retryAt time.Time
