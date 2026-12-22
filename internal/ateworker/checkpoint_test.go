@@ -100,8 +100,10 @@ func TestReuseCheckpointDataSnapshotFilesByFidelity(t *testing.T) {
 	}
 
 	// MEMORY fidelity rejects DataSnapshotFiles not present in SnapshotFiles.
+	// The lists differ in length, so the rejection must come from the
+	// membership check, not the length check in front of it.
 	badSubset := &ateworkerpb.CheckpointWorkloadResponse{
-		SnapshotFiles:     []string{"checkpoint.img"},
+		SnapshotFiles:     []string{"checkpoint.img", "fs/multitar.img"},
 		DataSnapshotFiles: []string{"fs/fscheckpoint.pb"},
 	}
 	if err := RecordCheckpoint(checkpointDir, testBootID, ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, badSubset); err != nil {
