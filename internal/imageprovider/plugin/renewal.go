@@ -29,6 +29,10 @@ import (
 // credentials of its held images.
 const DefaultSelfRenewalInterval = time.Minute
 
+// selfRenewalPerImageTimeout bounds one authRefreshHook call during self
+// renewal so a hung refresh on one image cannot stall all other images.
+const selfRenewalPerImageTimeout = 30 * time.Second
+
 // Values for a plugin's --credential-renewal flag.
 const (
 	// CredentialRenewalClient makes the caller keep credentials fresh with
@@ -61,6 +65,7 @@ func CredentialRenewalOptions(mode string) ([]Option, error) {
 func (d *Driver) startSelfRenewal() {
 	ctx, cancel := context.WithCancel(context.Background())
 	d.stopRenewal = cancel
+	d.renewNow = make(chan struct{}, 1)
 	d.renewalDone = make(chan struct{})
 	go func() {
 		defer close(d.renewalDone)
@@ -70,11 +75,25 @@ func (d *Driver) startSelfRenewal() {
 			select {
 			case <-ctx.Done():
 				return
+			case <-d.renewNow:
+				d.renewCredentials(ctx)
 			case <-t.C:
 				d.renewCredentials(ctx)
 			}
 		}
 	}()
+}
+
+// triggerSelfRenewal requests an immediate credential renewal pass when self
+// renewal is enabled.
+func (d *Driver) triggerSelfRenewal() {
+	if d.renewNow == nil {
+		return
+	}
+	select {
+	case d.renewNow <- struct{}{}:
+	default:
+	}
 }
 
 // renewCredentials calls the auth refresh hook with no credentials for each
@@ -108,7 +127,10 @@ func (d *Driver) renewCredentials(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := d.authRefreshHook(ctx, t.imageKey, t.imageRef, nil); err != nil {
+		callCtx, cancel := context.WithTimeout(ctx, selfRenewalPerImageTimeout)
+		err := d.authRefreshHook(callCtx, t.imageKey, t.imageRef, nil)
+		cancel()
+		if err != nil {
 			slog.WarnContext(ctx, "Failed to renew registry credentials",
 				slog.String("provider", d.name),
 				slog.String("image", t.imageRef),

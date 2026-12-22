@@ -191,8 +191,8 @@ func TestBackendDriverIntegration(t *testing.T) {
 		plugin.WithMounter(nopMounter{}),
 		plugin.WithIdleTTL(0),
 		plugin.WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED),
-		plugin.WithImageResolver(func(context.Context, string, authn.Keychain, *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
-			return "sha256:deadbeef", &v1.Config{Entrypoint: []string{"/bin/app"}}, testDiffIDs, testDiffIDs, nil
+		plugin.WithImageResolver(func(context.Context, string, authn.Keychain, *client.AuthConfig) (*plugin.ResolvedImage, error) {
+			return &plugin.ResolvedImage{Digest: "sha256:deadbeef", Config: &v1.Config{Entrypoint: []string{"/bin/app"}}, DiffIDs: testDiffIDs, LayerDigests: testDiffIDs}, nil
 		}),
 	)
 	d, err := plugin.NewDriver("test-provider", opts...)

@@ -148,8 +148,8 @@ func newTestDriver(t *testing.T, cfg config, snaps snapshotsapi.SnapshotsClient,
 		plugin.WithMounter(mounter),
 	}
 	if !cfg.InsecureRegistry {
-		baseOpts = append(baseOpts, plugin.WithImageResolver(func(context.Context, string, authn.Keychain, *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
-			return "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", &v1.Config{}, testDiffIDs, testLayerDigests, nil
+		baseOpts = append(baseOpts, plugin.WithImageResolver(func(context.Context, string, authn.Keychain, *client.AuthConfig) (*plugin.ResolvedImage, error) {
+			return &plugin.ResolvedImage{Digest: "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", Config: &v1.Config{}, DiffIDs: testDiffIDs, LayerDigests: testLayerDigests}, nil
 		}))
 	}
 	cfg.DriverOpts = append(baseOpts, opts...)

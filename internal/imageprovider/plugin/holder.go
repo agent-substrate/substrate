@@ -120,6 +120,9 @@ func (d *Driver) PrepareImage(ctx context.Context, mountRoot string, req *client
 	if warm != nil && req.AuthKey != "" {
 		err = d.syncWarmImageCredsLocked(ctx, warm, plan.ref)
 	}
+	if err == nil && d.closed {
+		err = ErrClosed
+	}
 	if err == nil && (warm == nil || needBind) {
 		var bindRoots []string
 		remount := false
@@ -183,15 +186,16 @@ func (d *Driver) PrepareImage(ctx context.Context, mountRoot string, req *client
 // preparePlan holds the resolved metadata and credential state for one
 // PrepareImage call.
 type preparePlan struct {
-	ref        string
-	imageKey   string
-	meta       *resolvedImageMeta
-	keychain   authn.Keychain
-	auth       *client.AuthConfig
-	authGen    int64
-	authFailed bool
-	checked    bool
-	pinned     bool
+	ref             string
+	imageKey        string
+	meta            *resolvedImageMeta
+	keychain        authn.Keychain
+	auth            *client.AuthConfig
+	authGen         int64
+	verifiedAuthGen int64
+	authFailed      bool
+	checked         bool
+	pinned          bool
 }
 
 // pinnedImageMetaLocked returns the mounted image key and metadata for an
@@ -250,6 +254,7 @@ func (d *Driver) resolveForPrepare(ctx context.Context, mountRoot string, key ho
 		}
 		plan.auth = c.auth
 		plan.authGen = c.generation
+		plan.verifiedAuthGen = c.generation
 		plan.authFailed = c.failed
 	}
 	// A reconcile keeps the holder from now on, though it is not added yet.
@@ -343,7 +348,7 @@ func (d *Driver) acquireImageSlotLocked(ctx context.Context, mountRoot string, k
 					curGen = c.generation
 				}
 				sameCreds := active.mountRoot == mountRoot && active.authKey == scope.authKey &&
-					(scope.authKey == "" || (active.authGen == plan.authGen && curGen == active.authGen))
+					(scope.authKey == "" || curGen == active.authGen)
 				if imageDecline || sameCreds {
 					return nil, false, false, holderInfo{}, false, nil, active.err
 				}
@@ -416,7 +421,7 @@ func (d *Driver) completePrepareLocked(ctx context.Context, mountRoot string, ke
 	var res *client.PrepareResult
 	if err == nil {
 		img := d.images[plan.imageKey]
-		res, _, _ = d.recordHolderLocked(img, key, holder)
+		res = d.recordHolderLocked(img, key, holder)
 		d.mu.Unlock()
 		if saveErr := d.saveHolders(img); saveErr != nil {
 			err = fmt.Errorf("recording holder %q: %w", key.holderID, saveErr)
@@ -462,7 +467,8 @@ func (d *Driver) completePrepareLocked(ctx context.Context, mountRoot string, ke
 		imageDecline := errors.Is(err, client.ErrNotSupported) && !errors.Is(err, ErrCredentialsNotSupported)
 		if err != nil && (!imageDecline || d.declineTTL <= 0) {
 			// A moved tag resolves again on the next call. An image decline
-			// with a positive TTL keeps the resolution so CanProvide finds it.
+			// with a positive TTL keeps the resolution so subsequent
+			// PrepareImage calls hit the decline cache.
 			d.forgetResolvedLocked(plan.imageKey)
 		}
 		if imageDecline && d.declineTTL > 0 {
@@ -477,6 +483,7 @@ func (d *Driver) completePrepareLocked(ctx context.Context, mountRoot string, ke
 			op.err = err
 		}
 	}
+	d.drainPendingUnbindsLocked(context.WithoutCancel(ctx), plan.imageKey)
 	var idle *mountedImage
 	var teardown *imageOp
 	if img := d.images[plan.imageKey]; !d.closed && img != nil && !d.inUseLocked(img) && !d.startIdleTimerLocked(img) {
@@ -503,7 +510,7 @@ func (d *Driver) checkHolderLocked(key holderKey, holder holderInfo) error {
 // resolveImage resolves ref with keychain or auth. It returns an error wrapping
 // client.ErrCredentialsRejected when the registry answers 401 or 403 to auth.
 func (d *Driver) resolveImage(ctx context.Context, ref string, keychain authn.Keychain, auth *client.AuthConfig) (*resolvedImageMeta, error) {
-	digest, cfg, diffIDs, layerDigests, err := d.imageResolver(ctx, ref, keychain, auth)
+	resolved, err := d.imageResolver(ctx, ref, keychain, auth)
 	var terr *transport.Error
 	if errors.As(err, &terr) && (terr.StatusCode == http.StatusUnauthorized || terr.StatusCode == http.StatusForbidden) {
 		if auth == nil {
@@ -528,13 +535,23 @@ func (d *Driver) resolveImage(ctx context.Context, ref string, keychain authn.Ke
 	if err != nil {
 		return nil, fmt.Errorf("resolving image %s: %w", ref, err)
 	}
-	if digest == "" || cfg == nil {
+	if resolved == nil || resolved.Digest == "" || resolved.Config == nil {
 		return nil, fmt.Errorf("resolving image %s: no digest or image config", ref)
 	}
-	if len(diffIDs) == 0 {
+	if len(resolved.DiffIDs) == 0 {
 		return nil, fmt.Errorf("image %s has no layers", ref)
 	}
-	return &resolvedImageMeta{digest: digest, config: cfg, diffIDs: diffIDs, layerDigests: layerDigests}, nil
+	manifestDigest := resolved.ManifestDigest
+	if manifestDigest == "" {
+		manifestDigest = resolved.Digest
+	}
+	return &resolvedImageMeta{
+		digest:         resolved.Digest,
+		manifestDigest: manifestDigest,
+		config:         resolved.Config,
+		diffIDs:        resolved.DiffIDs,
+		layerDigests:   resolved.LayerDigests,
+	}, nil
 }
 
 // recordResolvedLocked caches plan.meta and the verified credential generation
@@ -546,19 +563,17 @@ func (d *Driver) recordResolvedLocked(scope authScope, plan *preparePlan) {
 	if !plan.checked {
 		if scope.authKey == "" || d.selfRenewal > 0 {
 			d.checked[accessKey{mountRoot: scope.mountRoot, authKey: scope.authKey, imageKey: plan.imageKey}] = 0
-		} else if c := d.creds[scope]; c != nil && c.generation == plan.authGen && !c.failed {
+		} else if c := d.creds[scope]; c != nil && c.generation == plan.verifiedAuthGen && !c.failed {
 			d.checked[accessKey{mountRoot: scope.mountRoot, authKey: scope.authKey, imageKey: plan.imageKey}] = c.generation
 		}
 	}
 }
 
 // recordHolderLocked records holder in memory on a mounted image that is
-// bind-mounted under key.mountRoot and returns the result along with the
-// previous holder state for rollback if persistence fails.
-func (d *Driver) recordHolderLocked(img *mountedImage, key holderKey, holder holderInfo) (*client.PrepareResult, holderInfo, bool) {
+// bind-mounted under key.mountRoot and returns the prepare result.
+func (d *Driver) recordHolderLocked(img *mountedImage, key holderKey, holder holderInfo) *client.PrepareResult {
 	stopIdleTimer(img)
-	prev, held := d.holders[key]
-	if held {
+	if prev, held := d.holders[key]; held {
 		holder.sequence = max(holder.sequence, prev.sequence)
 	}
 	d.holders[key] = holder
@@ -569,7 +584,7 @@ func (d *Driver) recordHolderLocked(img *mountedImage, key holderKey, holder hol
 		Rootfs:       &client.Rootfs{Dir: d.bindDir(key.mountRoot, img.workDir)},
 		ProviderName: d.name,
 		AuthRefresh:  d.prepareAuthRefresh(holder.authKey),
-	}, prev, held
+	}
 }
 
 func (d *Driver) rollbackHolderLocked(key holderKey, holder, prev holderInfo, held bool) bool {
@@ -624,6 +639,7 @@ func (d *Driver) inUseLocked(img *mountedImage) bool {
 }
 
 func stopIdleTimer(img *mountedImage) {
+	img.idleTimerGen++
 	if img.idleTimer != nil {
 		img.idleTimer.Stop()
 		img.idleTimer = nil
@@ -766,12 +782,28 @@ func (d *Driver) unmountDir(dir string) error {
 
 // unmountImage unmounts the image's bind mounts under roots and its overlay.
 func (d *Driver) unmountImage(workDir string, roots []string) error {
+	_, _, err := d.unmountImageDetailed(workDir, roots)
+	return err
+}
+
+// unmountImageDetailed unmounts the image's bind mounts under roots and its
+// overlay, reporting which bind roots and whether the overlay actually
+// unmounted so callers can update in-memory mount state on partial failures.
+func (d *Driver) unmountImageDetailed(workDir string, roots []string) (unmountedRoots []string, overlayUnmounted bool, err error) {
 	var errs []error
 	for _, r := range roots {
-		errs = append(errs, d.unmountDir(d.bindDir(r, workDir)))
+		if uerr := d.unmountDir(d.bindDir(r, workDir)); uerr != nil {
+			errs = append(errs, uerr)
+		} else {
+			unmountedRoots = append(unmountedRoots, r)
+		}
 	}
-	errs = append(errs, d.mounter.Unmount(filepath.Join(workDir, rootfsDir)))
-	return errors.Join(errs...)
+	if uerr := d.mounter.Unmount(filepath.Join(workDir, rootfsDir)); uerr != nil {
+		errs = append(errs, uerr)
+	} else {
+		overlayUnmounted = true
+	}
+	return unmountedRoots, overlayUnmounted, errors.Join(errs...)
 }
 
 // prepareImageCold mounts the image that ref resolved to as meta, and
@@ -803,20 +835,44 @@ func (d *Driver) prepareImageCold(ctx context.Context, mountRoot, ref string, me
 	if prev != nil {
 		// The previous mount lost its layers. Its overlay and bind mounts
 		// are in the way of the new ones.
-		if err := d.unmountImage(imageWorkDir, prevRoots); err != nil {
+		unmountedRoots, overlayUnmounted, err := d.unmountImageDetailed(imageWorkDir, prevRoots)
+		if err != nil {
+			if len(unmountedRoots) > 0 || overlayUnmounted {
+				d.mu.Lock()
+				for _, r := range unmountedRoots {
+					delete(prev.bindRoots, r)
+					delete(prev.staleRoots, r)
+				}
+				if overlayUnmounted {
+					prev.layers = nil
+					prev.remount = false
+					if len(prev.bindRoots) > 0 && prev.staleRoots == nil {
+						prev.staleRoots = make(map[string]bool, len(prev.bindRoots))
+					}
+					for r := range prev.bindRoots {
+						prev.staleRoots[r] = true
+					}
+				}
+				d.mu.Unlock()
+			}
 			return fmt.Errorf("unmounting image %s: %w", digest, err)
 		}
 	}
 
+	manifestDigest := meta.manifestDigest
+	if manifestDigest == "" {
+		manifestDigest = digest
+	}
 	env := &MountEnv{
-		ImageRef:     ref,
-		CanonicalRef: imageKey,
-		ImageDigest:  digest,
-		ImageWorkDir: imageWorkDir,
-		AuthConfig:   auth,
-		Keychain:     keychain,
-		ChainInfos:   ComputeChainIDs(meta.diffIDs),
-		LayerDigests: meta.layerDigests,
+		ImageRef:       ref,
+		CanonicalRef:   imageKey,
+		ImageDigest:    digest,
+		ManifestDigest: manifestDigest,
+		ImageWorkDir:   imageWorkDir,
+		AuthConfig:     auth,
+		Keychain:       keychain,
+		ChainInfos:     ComputeChainIDs(meta.diffIDs),
+		LayerDigests:   meta.layerDigests,
 	}
 
 	mounted, err := d.layerMounter(ctx, env)
@@ -871,14 +927,15 @@ func (d *Driver) prepareImageCold(ctx context.Context, mountRoot, ref string, me
 		d.mu.Unlock()
 	}
 	writeErr := writeImageMetadata(imageWorkDir, &persistedImage{
-		ImageRef:      ref,
-		Digest:        digest,
-		Config:        meta.config,
-		DiffIDs:       meta.diffIDs,
-		LayerDigests:  meta.layerDigests,
-		ProviderState: providerState,
-		MountDirs:     layerDirs,
-		UnknownRoots:  unknownRoots,
+		ImageRef:       ref,
+		Digest:         digest,
+		ManifestDigest: manifestDigest,
+		Config:         meta.config,
+		DiffIDs:        meta.diffIDs,
+		LayerDigests:   meta.layerDigests,
+		ProviderState:  providerState,
+		MountDirs:      layerDirs,
+		UnknownRoots:   unknownRoots,
 	})
 	pl.Unlock()
 	if writeErr != nil {
@@ -899,25 +956,30 @@ func (d *Driver) prepareImageCold(ctx context.Context, mountRoot, ref string, me
 
 	d.mu.Lock()
 	var staleState json.RawMessage
-	var unknown map[string]bool
+	var unknown, pendingUnbinds map[string]bool
+	var pendingUnknownSave bool
 	if prev, ok := d.images[imageKey]; ok {
-		// The previous mount lost its layers. Its holders and unknown roots
-		// move to this one.
+		// The previous mount lost its layers. Its holders, unknown roots, and
+		// any deferred reconcile cleanups move to this one.
 		stopIdleTimer(prev)
 		prev.evicted = true
 		staleState = prev.providerState
 		unknown = prev.unknownRoots
+		pendingUnbinds = prev.pendingUnbinds
+		pendingUnknownSave = prev.pendingUnknownSave
 	}
 	d.images[imageKey] = &mountedImage{
-		key:           imageKey,
-		imageRef:      ref,
-		meta:          meta,
-		providerState: providerState,
-		layers:        layerDirs,
-		workDir:       imageWorkDir,
-		rootfs:        rootfs,
-		bindRoots:     bindRoots,
-		unknownRoots:  unknown,
+		key:                imageKey,
+		imageRef:           ref,
+		meta:               meta,
+		providerState:      providerState,
+		layers:             layerDirs,
+		workDir:            imageWorkDir,
+		rootfs:             rootfs,
+		bindRoots:          bindRoots,
+		unknownRoots:       unknown,
+		pendingUnbinds:     pendingUnbinds,
+		pendingUnknownSave: pendingUnknownSave,
 	}
 	d.mu.Unlock()
 
@@ -994,6 +1056,9 @@ func (d *Driver) ReleaseImage(ctx context.Context, mountRoot string, req *client
 	if mountRoot == "" {
 		return errors.New("mount root is required")
 	}
+	if !d.servedRoots[mountRoot] {
+		return fmt.Errorf("mount root %s is not served: %w", mountRoot, client.ErrNotSupported)
+	}
 	key := holderKey{mountRoot: mountRoot, holderID: req.HolderID}
 
 	d.mu.Lock()
@@ -1058,6 +1123,7 @@ func (d *Driver) ReleaseImage(ctx context.Context, mountRoot string, req *client
 				delete(img.staleRoots, mountRoot)
 			}
 		}
+		d.drainPendingUnbindsLocked(context.WithoutCancel(ctx), img.key)
 		d.endOpLocked(img.key, op)
 		if d.closed {
 			d.mu.Unlock()
@@ -1096,8 +1162,9 @@ func (d *Driver) startIdleTimerLocked(img *mountedImage) bool {
 		return false
 	}
 	stopIdleTimer(img)
+	gen := img.idleTimerGen
 	img.idleTimer = time.AfterFunc(d.idleTTL, func() {
-		d.evictIdleImage(img)
+		d.evictIdleImage(img, gen)
 	})
 	return true
 }
@@ -1199,7 +1266,7 @@ func (d *Driver) teardownWorkDir(ctx context.Context, imageKey, workDir string, 
 // evictIdleImage unmounts img when its idle TTL expires, unless a holder was
 // added or the image replaced. It waits for an in-flight operation on img
 // first, since a preparation in flight has a holder it may drop.
-func (d *Driver) evictIdleImage(img *mountedImage) {
+func (d *Driver) evictIdleImage(img *mountedImage, gen uint64) {
 	d.mu.Lock()
 	for {
 		op, ok := d.ops[img.key]
@@ -1210,7 +1277,7 @@ func (d *Driver) evictIdleImage(img *mountedImage) {
 		<-op.done
 		d.mu.Lock()
 	}
-	if d.closed || img.evicted || d.images[img.key] != img || d.inUseLocked(img) {
+	if d.closed || img.evicted || img.idleTimerGen != gen || d.images[img.key] != img || d.inUseLocked(img) {
 		d.mu.Unlock()
 		return
 	}
@@ -1248,6 +1315,7 @@ func (d *Driver) Close() error {
 		return nil
 	}
 	d.closed = true
+	close(d.closedCh)
 	if d.credsTimer != nil {
 		d.credsTimer.Stop()
 		d.credsTimer = nil

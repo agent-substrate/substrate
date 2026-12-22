@@ -61,9 +61,13 @@ func (b *Backend) MountLayers(ctx context.Context, env *plugin.MountEnv) (*plugi
 	runID := fmt.Sprintf("%s-%x", mountRunPrefix, mountRunSeq.Add(1))
 	nsCtx := b.WithNamespaceContext(ctx)
 
+	manifestDigest := env.ManifestDigest
+	if manifestDigest == "" {
+		manifestDigest = env.ImageDigest
+	}
 	for i, c := range env.ChainInfos {
 		prepKey := fmt.Sprintf("%s-%s-l%d-prep", imgKey, runID, i)
-		labels := StandardCRILayerLabels(env.CanonicalRef, env.ImageDigest, env.LayerDigests, i, c.ChainID)
+		labels := StandardCRILayerLabels(env.CanonicalRef, manifestDigest, env.LayerDigests, i, c.ChainID)
 		if err := b.prepareRemoteLayer(nsCtx, snapClient, c, prepKey, labels); err != nil {
 			return nil, fmt.Errorf("layer %d (%s): %w", i, c.ChainID, err)
 		}

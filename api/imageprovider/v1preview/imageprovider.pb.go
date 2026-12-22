@@ -442,14 +442,15 @@ type GetPluginInfoResponse struct {
 	// mount_root whose holders need credentials now, for example because the
 	// plugin restarted or the registry rejected the credentials it holds.
 	// Omitted when GetPluginInfoRequest.mount_root is empty.
-	AuthKeysNeedingCredentials []*AuthKeyRef `protobuf:"bytes,4,rep,name=auth_keys_needing_credentials,json=authKeysNeedingCredentials,proto3" json:"auth_keys_needing_credentials,omitempty"`
+	AuthKeysNeedingCredentials []string `protobuf:"bytes,4,rep,name=auth_keys_needing_credentials,json=authKeysNeedingCredentials,proto3" json:"auth_keys_needing_credentials,omitempty"`
 	// supported_forms lists the ImageForm values the plugin can serve.
 	SupportedForms []ImageForm `protobuf:"varint,5,rep,packed,name=supported_forms,json=supportedForms,proto3,enum=substrate.imageprovider.v1preview.ImageForm" json:"supported_forms,omitempty"`
-	// max_sequence is the highest PrepareImageRequest.sequence the plugin holds
-	// for the requested mount_root (0 when none exist or when mount_root is
-	// empty). Callers advance their local sequence counter above max_sequence so
-	// a backward wall-clock step across a caller restart cannot pin leaked
-	// holders during ReconcileImages.
+	// max_sequence is the highest PrepareImageRequest.sequence or
+	// SetCredentialsRequest.generation the plugin holds for the requested
+	// mount_root (0 when none exist or when mount_root is empty). Callers
+	// advance their local sequence counter above max_sequence so a backward
+	// wall-clock step across a caller restart cannot pin leaked holders during
+	// ReconcileImages or drop refreshed credentials in SetCredentials.
 	MaxSequence   int64 `protobuf:"varint,6,opt,name=max_sequence,json=maxSequence,proto3" json:"max_sequence,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -506,7 +507,7 @@ func (x *GetPluginInfoResponse) GetInstanceId() string {
 	return ""
 }
 
-func (x *GetPluginInfoResponse) GetAuthKeysNeedingCredentials() []*AuthKeyRef {
+func (x *GetPluginInfoResponse) GetAuthKeysNeedingCredentials() []string {
 	if x != nil {
 		return x.AuthKeysNeedingCredentials
 	}
@@ -525,61 +526,6 @@ func (x *GetPluginInfoResponse) GetMaxSequence() int64 {
 		return x.MaxSequence
 	}
 	return 0
-}
-
-// AuthKeyRef identifies an auth_key under a mount_root.
-type AuthKeyRef struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// mount_root is the mount root that scopes auth_key.
-	MountRoot string `protobuf:"bytes,1,opt,name=mount_root,json=mountRoot,proto3" json:"mount_root,omitempty"`
-	// auth_key is the caller-chosen credential key needing SetCredentials.
-	AuthKey       string `protobuf:"bytes,2,opt,name=auth_key,json=authKey,proto3" json:"auth_key,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *AuthKeyRef) Reset() {
-	*x = AuthKeyRef{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[3]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *AuthKeyRef) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*AuthKeyRef) ProtoMessage() {}
-
-func (x *AuthKeyRef) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[3]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use AuthKeyRef.ProtoReflect.Descriptor instead.
-func (*AuthKeyRef) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{3}
-}
-
-func (x *AuthKeyRef) GetMountRoot() string {
-	if x != nil {
-		return x.MountRoot
-	}
-	return ""
-}
-
-func (x *AuthKeyRef) GetAuthKey() string {
-	if x != nil {
-		return x.AuthKey
-	}
-	return ""
 }
 
 // PrepareImageRequest asks the plugin to prepare an OCI image in a specific
@@ -644,7 +590,7 @@ type PrepareImageRequest struct {
 
 func (x *PrepareImageRequest) Reset() {
 	*x = PrepareImageRequest{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[4]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -656,7 +602,7 @@ func (x *PrepareImageRequest) String() string {
 func (*PrepareImageRequest) ProtoMessage() {}
 
 func (x *PrepareImageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[4]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -669,7 +615,7 @@ func (x *PrepareImageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareImageRequest.ProtoReflect.Descriptor instead.
 func (*PrepareImageRequest) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{4}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *PrepareImageRequest) GetImageRef() string {
@@ -734,7 +680,7 @@ type Rootfs struct {
 
 func (x *Rootfs) Reset() {
 	*x = Rootfs{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[5]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -746,7 +692,7 @@ func (x *Rootfs) String() string {
 func (*Rootfs) ProtoMessage() {}
 
 func (x *Rootfs) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[5]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -759,7 +705,7 @@ func (x *Rootfs) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Rootfs.ProtoReflect.Descriptor instead.
 func (*Rootfs) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{5}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Rootfs) GetDir() string {
@@ -803,7 +749,7 @@ type PrepareImageResponse struct {
 
 func (x *PrepareImageResponse) Reset() {
 	*x = PrepareImageResponse{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[6]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -815,7 +761,7 @@ func (x *PrepareImageResponse) String() string {
 func (*PrepareImageResponse) ProtoMessage() {}
 
 func (x *PrepareImageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[6]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -828,7 +774,7 @@ func (x *PrepareImageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareImageResponse.ProtoReflect.Descriptor instead.
 func (*PrepareImageResponse) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{6}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *PrepareImageResponse) GetImageDigest() string {
@@ -879,7 +825,7 @@ type ReleaseImageRequest struct {
 
 func (x *ReleaseImageRequest) Reset() {
 	*x = ReleaseImageRequest{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[7]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -891,7 +837,7 @@ func (x *ReleaseImageRequest) String() string {
 func (*ReleaseImageRequest) ProtoMessage() {}
 
 func (x *ReleaseImageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[7]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -904,7 +850,7 @@ func (x *ReleaseImageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseImageRequest.ProtoReflect.Descriptor instead.
 func (*ReleaseImageRequest) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{7}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ReleaseImageRequest) GetHolderId() string {
@@ -930,7 +876,7 @@ type ReleaseImageResponse struct {
 
 func (x *ReleaseImageResponse) Reset() {
 	*x = ReleaseImageResponse{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[8]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -942,7 +888,7 @@ func (x *ReleaseImageResponse) String() string {
 func (*ReleaseImageResponse) ProtoMessage() {}
 
 func (x *ReleaseImageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[8]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -955,7 +901,7 @@ func (x *ReleaseImageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseImageResponse.ProtoReflect.Descriptor instead.
 func (*ReleaseImageResponse) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{8}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{7}
 }
 
 // ActiveHolder is a holder that a surviving workload still needs. The plugin
@@ -971,7 +917,7 @@ type ActiveHolder struct {
 
 func (x *ActiveHolder) Reset() {
 	*x = ActiveHolder{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[9]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -983,7 +929,7 @@ func (x *ActiveHolder) String() string {
 func (*ActiveHolder) ProtoMessage() {}
 
 func (x *ActiveHolder) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[9]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -996,7 +942,7 @@ func (x *ActiveHolder) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActiveHolder.ProtoReflect.Descriptor instead.
 func (*ActiveHolder) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{9}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ActiveHolder) GetHolderId() string {
@@ -1027,7 +973,7 @@ type ReconcileImagesRequest struct {
 
 func (x *ReconcileImagesRequest) Reset() {
 	*x = ReconcileImagesRequest{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[10]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1039,7 +985,7 @@ func (x *ReconcileImagesRequest) String() string {
 func (*ReconcileImagesRequest) ProtoMessage() {}
 
 func (x *ReconcileImagesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[10]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1052,7 +998,7 @@ func (x *ReconcileImagesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReconcileImagesRequest.ProtoReflect.Descriptor instead.
 func (*ReconcileImagesRequest) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{10}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ReconcileImagesRequest) GetActiveHolders() []*ActiveHolder {
@@ -1090,7 +1036,7 @@ type LostHolder struct {
 
 func (x *LostHolder) Reset() {
 	*x = LostHolder{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[11]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1102,7 +1048,7 @@ func (x *LostHolder) String() string {
 func (*LostHolder) ProtoMessage() {}
 
 func (x *LostHolder) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[11]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1115,7 +1061,7 @@ func (x *LostHolder) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LostHolder.ProtoReflect.Descriptor instead.
 func (*LostHolder) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{11}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *LostHolder) GetHolderId() string {
@@ -1152,7 +1098,7 @@ type ReconcileImagesResponse struct {
 
 func (x *ReconcileImagesResponse) Reset() {
 	*x = ReconcileImagesResponse{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[12]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1164,7 +1110,7 @@ func (x *ReconcileImagesResponse) String() string {
 func (*ReconcileImagesResponse) ProtoMessage() {}
 
 func (x *ReconcileImagesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[12]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1177,7 +1123,7 @@ func (x *ReconcileImagesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReconcileImagesResponse.ProtoReflect.Descriptor instead.
 func (*ReconcileImagesResponse) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{12}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ReconcileImagesResponse) GetLostHolders() []*LostHolder {
@@ -1219,7 +1165,7 @@ type SetCredentialsRequest struct {
 
 func (x *SetCredentialsRequest) Reset() {
 	*x = SetCredentialsRequest{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[13]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1231,7 +1177,7 @@ func (x *SetCredentialsRequest) String() string {
 func (*SetCredentialsRequest) ProtoMessage() {}
 
 func (x *SetCredentialsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[13]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1244,7 +1190,7 @@ func (x *SetCredentialsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetCredentialsRequest.ProtoReflect.Descriptor instead.
 func (*SetCredentialsRequest) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{13}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *SetCredentialsRequest) GetMountRoot() string {
@@ -1292,7 +1238,7 @@ type SetCredentialsResponse struct {
 
 func (x *SetCredentialsResponse) Reset() {
 	*x = SetCredentialsResponse{}
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[14]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1304,7 +1250,7 @@ func (x *SetCredentialsResponse) String() string {
 func (*SetCredentialsResponse) ProtoMessage() {}
 
 func (x *SetCredentialsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[14]
+	mi := &file_api_imageprovider_v1preview_imageprovider_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1317,7 +1263,7 @@ func (x *SetCredentialsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetCredentialsResponse.ProtoReflect.Descriptor instead.
 func (*SetCredentialsResponse) Descriptor() ([]byte, []int) {
-	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{14}
+	return file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *SetCredentialsResponse) GetGeneration() int64 {
@@ -1348,20 +1294,15 @@ const file_api_imageprovider_v1preview_imageprovider_proto_rawDesc = "" +
 	"\x0eregistry_token\x18\x06 \x01(\tB\x03\x80\x01\x01R\rregistryToken\"5\n" +
 	"\x14GetPluginInfoRequest\x12\x1d\n" +
 	"\n" +
-	"mount_root\x18\x01 \x01(\tR\tmountRoot\"\x8f\x03\n" +
+	"mount_root\x18\x01 \x01(\tR\tmountRoot\"\xe0\x02\n" +
 	"\x15GetPluginInfoResponse\x12#\n" +
 	"\rprovider_name\x18\x01 \x01(\tR\fproviderName\x12D\n" +
 	"\x05state\x18\x02 \x01(\x0e2..substrate.imageprovider.v1preview.PluginStateR\x05state\x12\x1f\n" +
 	"\vinstance_id\x18\x03 \x01(\tR\n" +
-	"instanceId\x12p\n" +
-	"\x1dauth_keys_needing_credentials\x18\x04 \x03(\v2-.substrate.imageprovider.v1preview.AuthKeyRefR\x1aauthKeysNeedingCredentials\x12U\n" +
+	"instanceId\x12A\n" +
+	"\x1dauth_keys_needing_credentials\x18\x04 \x03(\tR\x1aauthKeysNeedingCredentials\x12U\n" +
 	"\x0fsupported_forms\x18\x05 \x03(\x0e2,.substrate.imageprovider.v1preview.ImageFormR\x0esupportedForms\x12!\n" +
-	"\fmax_sequence\x18\x06 \x01(\x03R\vmaxSequence\"F\n" +
-	"\n" +
-	"AuthKeyRef\x12\x1d\n" +
-	"\n" +
-	"mount_root\x18\x01 \x01(\tR\tmountRoot\x12\x19\n" +
-	"\bauth_key\x18\x02 \x01(\tR\aauthKey\"\xe7\x01\n" +
+	"\fmax_sequence\x18\x06 \x01(\x03R\vmaxSequence\"\xe7\x01\n" +
 	"\x13PrepareImageRequest\x12\x1b\n" +
 	"\timage_ref\x18\x01 \x01(\tR\bimageRef\x12@\n" +
 	"\x04form\x18\x02 \x01(\x0e2,.substrate.imageprovider.v1preview.ImageFormR\x04form\x12\x1b\n" +
@@ -1446,7 +1387,7 @@ func file_api_imageprovider_v1preview_imageprovider_proto_rawDescGZIP() []byte {
 }
 
 var file_api_imageprovider_v1preview_imageprovider_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_api_imageprovider_v1preview_imageprovider_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_api_imageprovider_v1preview_imageprovider_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_api_imageprovider_v1preview_imageprovider_proto_goTypes = []any{
 	(ErrorReason)(0),                // 0: substrate.imageprovider.v1preview.ErrorReason
 	(ImageForm)(0),                  // 1: substrate.imageprovider.v1preview.ImageForm
@@ -1455,45 +1396,43 @@ var file_api_imageprovider_v1preview_imageprovider_proto_goTypes = []any{
 	(*RegistryAuth)(nil),            // 4: substrate.imageprovider.v1preview.RegistryAuth
 	(*GetPluginInfoRequest)(nil),    // 5: substrate.imageprovider.v1preview.GetPluginInfoRequest
 	(*GetPluginInfoResponse)(nil),   // 6: substrate.imageprovider.v1preview.GetPluginInfoResponse
-	(*AuthKeyRef)(nil),              // 7: substrate.imageprovider.v1preview.AuthKeyRef
-	(*PrepareImageRequest)(nil),     // 8: substrate.imageprovider.v1preview.PrepareImageRequest
-	(*Rootfs)(nil),                  // 9: substrate.imageprovider.v1preview.Rootfs
-	(*PrepareImageResponse)(nil),    // 10: substrate.imageprovider.v1preview.PrepareImageResponse
-	(*ReleaseImageRequest)(nil),     // 11: substrate.imageprovider.v1preview.ReleaseImageRequest
-	(*ReleaseImageResponse)(nil),    // 12: substrate.imageprovider.v1preview.ReleaseImageResponse
-	(*ActiveHolder)(nil),            // 13: substrate.imageprovider.v1preview.ActiveHolder
-	(*ReconcileImagesRequest)(nil),  // 14: substrate.imageprovider.v1preview.ReconcileImagesRequest
-	(*LostHolder)(nil),              // 15: substrate.imageprovider.v1preview.LostHolder
-	(*ReconcileImagesResponse)(nil), // 16: substrate.imageprovider.v1preview.ReconcileImagesResponse
-	(*SetCredentialsRequest)(nil),   // 17: substrate.imageprovider.v1preview.SetCredentialsRequest
-	(*SetCredentialsResponse)(nil),  // 18: substrate.imageprovider.v1preview.SetCredentialsResponse
+	(*PrepareImageRequest)(nil),     // 7: substrate.imageprovider.v1preview.PrepareImageRequest
+	(*Rootfs)(nil),                  // 8: substrate.imageprovider.v1preview.Rootfs
+	(*PrepareImageResponse)(nil),    // 9: substrate.imageprovider.v1preview.PrepareImageResponse
+	(*ReleaseImageRequest)(nil),     // 10: substrate.imageprovider.v1preview.ReleaseImageRequest
+	(*ReleaseImageResponse)(nil),    // 11: substrate.imageprovider.v1preview.ReleaseImageResponse
+	(*ActiveHolder)(nil),            // 12: substrate.imageprovider.v1preview.ActiveHolder
+	(*ReconcileImagesRequest)(nil),  // 13: substrate.imageprovider.v1preview.ReconcileImagesRequest
+	(*LostHolder)(nil),              // 14: substrate.imageprovider.v1preview.LostHolder
+	(*ReconcileImagesResponse)(nil), // 15: substrate.imageprovider.v1preview.ReconcileImagesResponse
+	(*SetCredentialsRequest)(nil),   // 16: substrate.imageprovider.v1preview.SetCredentialsRequest
+	(*SetCredentialsResponse)(nil),  // 17: substrate.imageprovider.v1preview.SetCredentialsResponse
 }
 var file_api_imageprovider_v1preview_imageprovider_proto_depIdxs = []int32{
 	2,  // 0: substrate.imageprovider.v1preview.GetPluginInfoResponse.state:type_name -> substrate.imageprovider.v1preview.PluginState
-	7,  // 1: substrate.imageprovider.v1preview.GetPluginInfoResponse.auth_keys_needing_credentials:type_name -> substrate.imageprovider.v1preview.AuthKeyRef
-	1,  // 2: substrate.imageprovider.v1preview.GetPluginInfoResponse.supported_forms:type_name -> substrate.imageprovider.v1preview.ImageForm
-	1,  // 3: substrate.imageprovider.v1preview.PrepareImageRequest.form:type_name -> substrate.imageprovider.v1preview.ImageForm
-	9,  // 4: substrate.imageprovider.v1preview.PrepareImageResponse.rootfs:type_name -> substrate.imageprovider.v1preview.Rootfs
-	3,  // 5: substrate.imageprovider.v1preview.PrepareImageResponse.auth_refresh:type_name -> substrate.imageprovider.v1preview.AuthRefresh
-	13, // 6: substrate.imageprovider.v1preview.ReconcileImagesRequest.active_holders:type_name -> substrate.imageprovider.v1preview.ActiveHolder
-	15, // 7: substrate.imageprovider.v1preview.ReconcileImagesResponse.lost_holders:type_name -> substrate.imageprovider.v1preview.LostHolder
-	4,  // 8: substrate.imageprovider.v1preview.SetCredentialsRequest.auth:type_name -> substrate.imageprovider.v1preview.RegistryAuth
-	3,  // 9: substrate.imageprovider.v1preview.SetCredentialsResponse.auth_refresh:type_name -> substrate.imageprovider.v1preview.AuthRefresh
-	5,  // 10: substrate.imageprovider.v1preview.ImageProviderPlugin.GetPluginInfo:input_type -> substrate.imageprovider.v1preview.GetPluginInfoRequest
-	8,  // 11: substrate.imageprovider.v1preview.ImageProviderPlugin.PrepareImage:input_type -> substrate.imageprovider.v1preview.PrepareImageRequest
-	11, // 12: substrate.imageprovider.v1preview.ImageProviderPlugin.ReleaseImage:input_type -> substrate.imageprovider.v1preview.ReleaseImageRequest
-	14, // 13: substrate.imageprovider.v1preview.ImageProviderPlugin.ReconcileImages:input_type -> substrate.imageprovider.v1preview.ReconcileImagesRequest
-	17, // 14: substrate.imageprovider.v1preview.ImageProviderPlugin.SetCredentials:input_type -> substrate.imageprovider.v1preview.SetCredentialsRequest
-	6,  // 15: substrate.imageprovider.v1preview.ImageProviderPlugin.GetPluginInfo:output_type -> substrate.imageprovider.v1preview.GetPluginInfoResponse
-	10, // 16: substrate.imageprovider.v1preview.ImageProviderPlugin.PrepareImage:output_type -> substrate.imageprovider.v1preview.PrepareImageResponse
-	12, // 17: substrate.imageprovider.v1preview.ImageProviderPlugin.ReleaseImage:output_type -> substrate.imageprovider.v1preview.ReleaseImageResponse
-	16, // 18: substrate.imageprovider.v1preview.ImageProviderPlugin.ReconcileImages:output_type -> substrate.imageprovider.v1preview.ReconcileImagesResponse
-	18, // 19: substrate.imageprovider.v1preview.ImageProviderPlugin.SetCredentials:output_type -> substrate.imageprovider.v1preview.SetCredentialsResponse
-	15, // [15:20] is the sub-list for method output_type
-	10, // [10:15] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	1,  // 1: substrate.imageprovider.v1preview.GetPluginInfoResponse.supported_forms:type_name -> substrate.imageprovider.v1preview.ImageForm
+	1,  // 2: substrate.imageprovider.v1preview.PrepareImageRequest.form:type_name -> substrate.imageprovider.v1preview.ImageForm
+	8,  // 3: substrate.imageprovider.v1preview.PrepareImageResponse.rootfs:type_name -> substrate.imageprovider.v1preview.Rootfs
+	3,  // 4: substrate.imageprovider.v1preview.PrepareImageResponse.auth_refresh:type_name -> substrate.imageprovider.v1preview.AuthRefresh
+	12, // 5: substrate.imageprovider.v1preview.ReconcileImagesRequest.active_holders:type_name -> substrate.imageprovider.v1preview.ActiveHolder
+	14, // 6: substrate.imageprovider.v1preview.ReconcileImagesResponse.lost_holders:type_name -> substrate.imageprovider.v1preview.LostHolder
+	4,  // 7: substrate.imageprovider.v1preview.SetCredentialsRequest.auth:type_name -> substrate.imageprovider.v1preview.RegistryAuth
+	3,  // 8: substrate.imageprovider.v1preview.SetCredentialsResponse.auth_refresh:type_name -> substrate.imageprovider.v1preview.AuthRefresh
+	5,  // 9: substrate.imageprovider.v1preview.ImageProviderPlugin.GetPluginInfo:input_type -> substrate.imageprovider.v1preview.GetPluginInfoRequest
+	7,  // 10: substrate.imageprovider.v1preview.ImageProviderPlugin.PrepareImage:input_type -> substrate.imageprovider.v1preview.PrepareImageRequest
+	10, // 11: substrate.imageprovider.v1preview.ImageProviderPlugin.ReleaseImage:input_type -> substrate.imageprovider.v1preview.ReleaseImageRequest
+	13, // 12: substrate.imageprovider.v1preview.ImageProviderPlugin.ReconcileImages:input_type -> substrate.imageprovider.v1preview.ReconcileImagesRequest
+	16, // 13: substrate.imageprovider.v1preview.ImageProviderPlugin.SetCredentials:input_type -> substrate.imageprovider.v1preview.SetCredentialsRequest
+	6,  // 14: substrate.imageprovider.v1preview.ImageProviderPlugin.GetPluginInfo:output_type -> substrate.imageprovider.v1preview.GetPluginInfoResponse
+	9,  // 15: substrate.imageprovider.v1preview.ImageProviderPlugin.PrepareImage:output_type -> substrate.imageprovider.v1preview.PrepareImageResponse
+	11, // 16: substrate.imageprovider.v1preview.ImageProviderPlugin.ReleaseImage:output_type -> substrate.imageprovider.v1preview.ReleaseImageResponse
+	15, // 17: substrate.imageprovider.v1preview.ImageProviderPlugin.ReconcileImages:output_type -> substrate.imageprovider.v1preview.ReconcileImagesResponse
+	17, // 18: substrate.imageprovider.v1preview.ImageProviderPlugin.SetCredentials:output_type -> substrate.imageprovider.v1preview.SetCredentialsResponse
+	14, // [14:19] is the sub-list for method output_type
+	9,  // [9:14] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_api_imageprovider_v1preview_imageprovider_proto_init() }
@@ -1507,7 +1446,7 @@ func file_api_imageprovider_v1preview_imageprovider_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_imageprovider_v1preview_imageprovider_proto_rawDesc), len(file_api_imageprovider_v1preview_imageprovider_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   15,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

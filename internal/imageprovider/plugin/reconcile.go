@@ -51,12 +51,13 @@ const (
 // persistedImage is what a restarted plugin needs to take over a mounted
 // image.
 type persistedImage struct {
-	ImageRef      string          `json:"imageRef"`
-	Digest        string          `json:"digest"`
-	Config        *v1.Config      `json:"config,omitempty"`
-	DiffIDs       []string        `json:"diffIDs,omitempty"`
-	LayerDigests  []string        `json:"layerDigests,omitempty"`
-	ProviderState json.RawMessage `json:"providerState,omitempty"`
+	ImageRef       string          `json:"imageRef"`
+	Digest         string          `json:"digest"`
+	ManifestDigest string          `json:"manifestDigest,omitempty"`
+	Config         *v1.Config      `json:"config,omitempty"`
+	DiffIDs        []string        `json:"diffIDs,omitempty"`
+	LayerDigests   []string        `json:"layerDigests,omitempty"`
+	ProviderState  json.RawMessage `json:"providerState,omitempty"`
 	// MountDirs are the layers' mount dirs, bottom first.
 	MountDirs []string `json:"mountDirs,omitempty"`
 	// MountRoots are the mount roots the image is bind-mounted under.
@@ -240,11 +241,16 @@ func readHolderRecords(dir string) ([]holderRecord, error) {
 func (d *Driver) restoreImageLocked(meta *persistedImage, liveMounts []mountInfo) *mountedImage {
 	imageKey := CanonicalImageRef(meta.ImageRef, meta.Digest)
 	workDir := d.imageWorkDir(imageKey)
+	manifestDigest := meta.ManifestDigest
+	if manifestDigest == "" {
+		manifestDigest = meta.Digest
+	}
 	resolved := &resolvedImageMeta{
-		digest:       meta.Digest,
-		config:       meta.Config,
-		diffIDs:      meta.DiffIDs,
-		layerDigests: meta.LayerDigests,
+		digest:         meta.Digest,
+		manifestDigest: manifestDigest,
+		config:         meta.Config,
+		diffIDs:        meta.DiffIDs,
+		layerDigests:   meta.LayerDigests,
 	}
 	img := &mountedImage{
 		key:           imageKey,
@@ -357,6 +363,9 @@ func (d *Driver) restoreImages(ctx context.Context) error {
 	for _, t := range idle {
 		d.finishImageTeardown(ctx, t.img, t.op)
 	}
+	if d.selfRenewal > 0 {
+		d.triggerSelfRenewal()
+	}
 	return nil
 }
 
@@ -391,11 +400,6 @@ func (d *Driver) ReconcileImages(ctx context.Context, mountRoot string, holderID
 	}
 	if !d.servedRoots[mountRoot] {
 		return nil, fmt.Errorf("mount root %s is not served: %w", mountRoot, client.ErrNotSupported)
-	}
-	for _, id := range holderIDs {
-		if id == "" {
-			return nil, errors.New("holder ID cannot be empty")
-		}
 	}
 	res := &client.ReconcileResult{}
 	kept := make(map[holderKey]bool)
@@ -517,9 +521,18 @@ func (d *Driver) ReconcileImages(ctx context.Context, mountRoot string, holderID
 		unknown := img.unknownRoots[mountRoot]
 		delete(img.unknownRoots, mountRoot)
 		if _, busy := d.ops[imageKey]; busy {
-			// The operation writes image.json without d.mu. A stale image.json
-			// only keeps the image after a restart until the client's next
-			// ReconcileImages.
+			// Defer persistence and unbind to the in-flight op so
+			// ReconcileImages does not block on another mount root's operation
+			// and zero-holder binds under mountRoot are not leaked.
+			if unknown {
+				img.pendingUnknownSave = true
+			}
+			if img.bindRoots[mountRoot] && d.rootHolderCountLocked(mountRoot, imageKey) == 0 {
+				if img.pendingUnbinds == nil {
+					img.pendingUnbinds = make(map[string]bool)
+				}
+				img.pendingUnbinds[mountRoot] = true
+			}
 			continue
 		}
 		if unknown {
@@ -568,6 +581,7 @@ func (d *Driver) ReconcileImages(ctx context.Context, mountRoot string, holderID
 			delete(u.img.bindRoots, mountRoot)
 			delete(u.img.staleRoots, mountRoot)
 		}
+		d.drainPendingUnbindsLocked(context.WithoutCancel(ctx), u.img.key)
 		d.endOpLocked(u.img.key, u.op)
 		// A ReconcileImages under another mount root may have cleared the
 		// image's last unknown root during the unbind.
@@ -597,6 +611,65 @@ func (d *Driver) ReconcileImages(ctx context.Context, mountRoot string, holderID
 		d.pushImageCreds(ctx, f.scope, f.imageKey)
 	}
 	return res, nil
+}
+
+// drainPendingUnbindsLocked processes deferred reconcile unbinds and unknown
+// root metadata updates recorded while the caller held d.ops[imageKey]. Caller
+// holds d.mu and owns d.ops[imageKey]; d.mu may be released across mount I/O.
+func (d *Driver) drainPendingUnbindsLocked(ctx context.Context, imageKey string) {
+	for {
+		if d.closed {
+			return
+		}
+		img := d.images[imageKey]
+		if img == nil || img.evicted {
+			return
+		}
+		saveUnknown := img.pendingUnknownSave
+		img.pendingUnknownSave = false
+		var toUnbind []string
+		for r := range img.pendingUnbinds {
+			delete(img.pendingUnbinds, r)
+			if img.bindRoots[r] && !img.unknownRoots[r] && d.rootHolderCountLocked(r, imageKey) == 0 {
+				toUnbind = append(toUnbind, r)
+			}
+		}
+		if !saveUnknown && len(toUnbind) == 0 {
+			return
+		}
+		slices.Sort(toUnbind)
+		for _, r := range toUnbind {
+			if d.closed || d.images[imageKey] != img || img.evicted {
+				return
+			}
+			if !img.bindRoots[r] || img.unknownRoots[r] || d.rootHolderCountLocked(r, imageKey) > 0 {
+				continue
+			}
+			remaining := slices.DeleteFunc(rootList(img.bindRoots), func(root string) bool { return root == r })
+			d.mu.Unlock()
+			if saveUnknown {
+				d.saveUnknownRootsOrWarn(ctx, img)
+				saveUnknown = false
+			}
+			err := d.unbindRootfs(img, r, remaining)
+			d.mu.Lock()
+			if err != nil {
+				slog.WarnContext(ctx, "Failed to unmount an image from a mount root",
+					slog.String("provider", d.name),
+					slog.String("digest", img.meta.digest),
+					slog.String("mountRoot", r),
+					slog.Any("err", err))
+			} else {
+				delete(img.bindRoots, r)
+				delete(img.staleRoots, r)
+			}
+		}
+		if saveUnknown {
+			d.mu.Unlock()
+			d.saveUnknownRootsOrWarn(ctx, img)
+			d.mu.Lock()
+		}
+	}
 }
 
 // dropImagelessHoldersLocked drops the holders on the image imageKey when the

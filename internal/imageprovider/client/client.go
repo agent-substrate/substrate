@@ -580,14 +580,14 @@ func (c *GRPCClient) Info(ctx context.Context) (*PluginInfo, error) {
 	}
 	seen := make(map[string]struct{})
 	for _, k := range res.GetAuthKeysNeedingCredentials() {
-		if k.GetMountRoot() != c.mountRoot || k.GetAuthKey() == "" {
+		if k == "" {
 			continue
 		}
-		if _, dup := seen[k.GetAuthKey()]; dup {
+		if _, dup := seen[k]; dup {
 			continue
 		}
-		seen[k.GetAuthKey()] = struct{}{}
-		info.AuthKeysNeedingCredentials = append(info.AuthKeysNeedingCredentials, k.GetAuthKey())
+		seen[k] = struct{}{}
+		info.AuthKeysNeedingCredentials = append(info.AuthKeysNeedingCredentials, k)
 	}
 	return info, nil
 }
@@ -806,6 +806,10 @@ func (c *GRPCClient) SetCredentials(ctx context.Context, req *SetCredentialsRequ
 	if gen < 0 {
 		return nil, status.Errorf(codes.InvalidArgument, "credential generation %d must not be negative", gen)
 	}
+	auth := req.AuthConfig
+	if auth == nil && req.ImageRef == "" {
+		return nil, status.Error(codes.InvalidArgument, "set credentials request needs AuthConfig or ImageRef")
+	}
 	ok, _, err := c.checkSocket()
 	if err != nil {
 		return nil, err
@@ -813,11 +817,12 @@ func (c *GRPCClient) SetCredentials(ctx context.Context, req *SetCredentialsRequ
 	if !ok {
 		return nil, ErrNoPlugin
 	}
-	auth := req.AuthConfig
+	if gen == 0 {
+		// Stamp generation before keychainAuth so a slower earlier lookup
+		// cannot overwrite fresher credentials from a faster later one.
+		gen = c.Sequence()
+	}
 	if auth == nil {
-		if req.ImageRef == "" {
-			return nil, status.Error(codes.InvalidArgument, "set credentials request needs AuthConfig or ImageRef")
-		}
 		var err error
 		if auth, err = c.keychainAuth(ctx, req.ImageRef); err != nil {
 			return nil, err
@@ -825,9 +830,6 @@ func (c *GRPCClient) SetCredentials(ctx context.Context, req *SetCredentialsRequ
 	}
 	if auth.Empty() {
 		return nil, ErrNoCredentials
-	}
-	if gen == 0 {
-		gen = c.Sequence()
 	}
 	res, err := c.client.SetCredentials(ctx, &imageprovider.SetCredentialsRequest{
 		MountRoot:  c.mountRoot,
@@ -842,6 +844,7 @@ func (c *GRPCClient) SetCredentials(ctx context.Context, req *SetCredentialsRequ
 		}
 		return nil, fmt.Errorf("calling SetCredentials on image provider: %w", err)
 	}
+	c.advanceSequence(res.GetGeneration())
 	return &SetCredentialsResult{Generation: res.GetGeneration(), AuthRefresh: normalizeAuthRefresh(res.GetAuthRefresh())}, nil
 }
 

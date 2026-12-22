@@ -58,10 +58,10 @@ func (d *Driver) notifyDrainedLocked() {
 	}
 }
 
-// StartDrain stops the driver from adding new holders: CanProvide returns
-// false and PrepareImage declines every image. Images no workload uses are
-// unmounted now, and each image in use is unmounted when its last holder is
-// released.
+// StartDrain stops the driver from adding new holders: GetPluginInfo reports
+// PLUGIN_STATE_DRAINING and PrepareImage declines every image. Images no
+// workload uses are unmounted now, and each image in use is unmounted when its
+// last holder is released.
 func (d *Driver) StartDrain(ctx context.Context) {
 	type teardown struct {
 		img *mountedImage
@@ -91,11 +91,15 @@ func (d *Driver) Drain(ctx context.Context) bool {
 	d.StartDrain(ctx)
 
 	d.mu.Lock()
+	closed := d.closed
 	drained := d.isDrainedLocked()
 	active := d.activeHoldersLocked()
 	remainingImages := len(d.images)
 	remainingInflight := len(d.ops)
 	d.mu.Unlock()
+	if closed {
+		return false
+	}
 	if drained {
 		slog.InfoContext(ctx, "Drained; no holder", slog.String("provider", d.name))
 		return true
@@ -113,6 +117,7 @@ func (d *Driver) Drain(ctx context.Context) bool {
 	case <-d.drained:
 		slog.InfoContext(ctx, "Drained; every holder was released", slog.String("provider", d.name))
 		return true
+	case <-d.closedCh:
 	case <-timer.C:
 	case <-ctx.Done():
 	}

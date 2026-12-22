@@ -75,9 +75,11 @@ func isCleanMountRoot(mountRoot string) bool {
 }
 
 // GetPluginInfo returns the provider name, the instance ID, supported image
-// forms, PLUGIN_STATE_DRAINING once the driver drains, and (when mount_root is
-// set) mount_root-scoped auth keys needing credentials and high-water sequence.
-func (s *Server) GetPluginInfo(_ context.Context, req *imageprovider.GetPluginInfoRequest) (*imageprovider.GetPluginInfoResponse, error) {
+// forms, PLUGIN_STATE_DRAINING once the driver drains (or
+// PLUGIN_STATE_UNSPECIFIED if the provider health check fails), and (when
+// mount_root is set) mount_root-scoped auth keys needing credentials and
+// high-water sequence.
+func (s *Server) GetPluginInfo(ctx context.Context, req *imageprovider.GetPluginInfoRequest) (*imageprovider.GetPluginInfoResponse, error) {
 	mountRoot := req.GetMountRoot()
 	if mountRoot != "" {
 		if !isCleanMountRoot(mountRoot) {
@@ -90,6 +92,8 @@ func (s *Server) GetPluginInfo(_ context.Context, req *imageprovider.GetPluginIn
 	state := imageprovider.PluginState_PLUGIN_STATE_SERVING
 	if s.driver.Draining() {
 		state = imageprovider.PluginState_PLUGIN_STATE_DRAINING
+	} else if err := s.driver.probeCached(ctx); err != nil {
+		state = imageprovider.PluginState_PLUGIN_STATE_UNSPECIFIED
 	}
 	resp := &imageprovider.GetPluginInfoResponse{
 		ProviderName:   s.driver.Name(),
@@ -98,8 +102,7 @@ func (s *Server) GetPluginInfo(_ context.Context, req *imageprovider.GetPluginIn
 		SupportedForms: []imageprovider.ImageForm{imageprovider.ImageForm_IMAGE_FORM_ROOTFS},
 	}
 	if mountRoot != "" {
-		resp.AuthKeysNeedingCredentials = s.driver.AuthKeysNeedingCredentialsFor(mountRoot)
-		resp.MaxSequence = s.driver.MaxSequence(mountRoot)
+		resp.AuthKeysNeedingCredentials, resp.MaxSequence = s.driver.MountRootInfo(mountRoot)
 	}
 	return resp, nil
 }

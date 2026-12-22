@@ -74,6 +74,10 @@ service ImageProviderPlugin {
   // After a PrepareImage error other than ALREADY_EXISTS or
   // INVALID_ARGUMENT, the plugin may have added the holder, so the caller
   // calls ReleaseImage for holder_id.
+  //
+  // PrepareImage returns INVALID_ARGUMENT if image_ref, holder_id, or
+  // mount_root is empty (or mount_root is not a cleaned absolute path), if
+  // sequence is not positive, or if form is IMAGE_FORM_UNSPECIFIED.
   rpc PrepareImage(PrepareImageRequest) returns (PrepareImageResponse);
 
   // ReleaseImage removes a holder when a workload checkpoints, suspends or
@@ -269,26 +273,18 @@ message GetPluginInfoResponse {
   // mount_root whose holders need credentials now, for example because the
   // plugin restarted or the registry rejected the credentials it holds.
   // Omitted when GetPluginInfoRequest.mount_root is empty.
-  repeated AuthKeyRef auth_keys_needing_credentials = 4;
+  repeated string auth_keys_needing_credentials = 4;
 
   // supported_forms lists the ImageForm values the plugin can serve.
   repeated ImageForm supported_forms = 5;
 
-  // max_sequence is the highest PrepareImageRequest.sequence the plugin holds
-  // for the requested mount_root (0 when none exist or when mount_root is
-  // empty). Callers advance their local sequence counter above max_sequence so
-  // a backward wall-clock step across a caller restart cannot pin leaked
-  // holders during ReconcileImages.
+  // max_sequence is the highest PrepareImageRequest.sequence or
+  // SetCredentialsRequest.generation the plugin holds for the requested
+  // mount_root (0 when none exist or when mount_root is empty). Callers
+  // advance their local sequence counter above max_sequence so a backward
+  // wall-clock step across a caller restart cannot pin leaked holders during
+  // ReconcileImages or drop refreshed credentials in SetCredentials.
   int64 max_sequence = 6;
-}
-
-// AuthKeyRef identifies an auth_key under a mount_root.
-message AuthKeyRef {
-  // mount_root is the mount root that scopes auth_key.
-  string mount_root = 1;
-
-  // auth_key is the caller-chosen credential key needing SetCredentials.
-  string auth_key = 2;
 }
 
 // AuthRefresh says whether the caller must keep setting credentials for an

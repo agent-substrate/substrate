@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/authn"
-	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	imageprovider "go.ate.dev/substrate/api/imageprovider/v1preview"
 	"go.ate.dev/substrate/internal/imageprovider/client"
@@ -78,7 +77,7 @@ func TestDriverSelfRenewal(t *testing.T) {
 			renewed       []string
 			mountKeychain = make(map[string]bool)
 		)
-		resolver := func(ctx context.Context, ref string, keychain authn.Keychain, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+		resolver := func(ctx context.Context, ref string, keychain authn.Keychain, auth *client.AuthConfig) (*ResolvedImage, error) {
 			mu.Lock()
 			resolved = append(resolved, resolveCall{keychain: keychain != nil, auth: auth})
 			mu.Unlock()
@@ -182,8 +181,8 @@ func TestDriverSelfRenewalDeclinesUnreadableImage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, _ := newTestDriver(t,
-				WithImageResolver(func(context.Context, string, authn.Keychain, *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
-					return "", nil, nil, nil, tc.err
+				WithImageResolver(func(context.Context, string, authn.Keychain, *client.AuthConfig) (*ResolvedImage, error) {
+					return nil, tc.err
 				}),
 				WithSelfRenewal(time.Minute),
 				WithAuthRefreshHook(func(context.Context, string, string, *client.AuthConfig) error { return nil }))
@@ -193,4 +192,83 @@ func TestDriverSelfRenewalDeclinesUnreadableImage(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Restored authenticated images trigger an immediate self-renewal pass on startup,
+// and a hung per-image refresh times out without stalling later images.
+func TestDriverSelfRenewalRestoredImmediateAndTimeout(t *testing.T) {
+	t.Run("immediate pass after restoreImages", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			d, snap := newTestDriver(t)
+			prepare(t, d, "example.com/app:v1", "h1")
+			_ = d.Close()
+
+			renewed := make(chan string, 1)
+			d2, err := NewDriver(d.name, append(snap.options(),
+				WithWorkDir(d.workDir),
+				WithMountRoots(d.mountRoots...),
+				WithMounter(d.mounter),
+				WithImageResolver(staticResolver(testDiffIDs)),
+				WithAuthRefresh(imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED),
+				WithSelfRenewal(time.Hour),
+				WithAuthRefreshHook(func(_ context.Context, _, imageRef string, _ *client.AuthConfig) error {
+					renewed <- imageRef
+					return nil
+				}),
+			)...)
+			if err != nil {
+				t.Fatalf("NewDriver: %v", err)
+			}
+			defer func() { _ = d2.Close() }()
+			if err := d2.prepareWorkDir(t.Context()); err != nil {
+				t.Fatalf("prepareWorkDir: %v", err)
+			}
+			synctest.Wait()
+			select {
+			case got := <-renewed:
+				if got != "example.com/app:v1" {
+					t.Errorf("renewed = %q, want example.com/app:v1", got)
+				}
+			default:
+				t.Fatal("self-renewal did not run immediately after restoreImages")
+			}
+		})
+	})
+
+	t.Run("per-image timeout unblocks subsequent images", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var mu sync.Mutex
+			var renewed []string
+			d, _ := newTestDriver(t,
+				WithSelfRenewal(time.Hour),
+				WithAuthRefreshHook(func(ctx context.Context, _, imageRef string, _ *client.AuthConfig) error {
+					if imageRef == "example.com/a:v1" {
+						<-ctx.Done()
+						return ctx.Err()
+					}
+					mu.Lock()
+					renewed = append(renewed, imageRef)
+					mu.Unlock()
+					return nil
+				}))
+			prepare(t, d, "example.com/a:v1", "h1")
+			prepare(t, d, "example.com/b:v1", "h2")
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				d.renewCredentials(t.Context())
+			}()
+			time.Sleep(selfRenewalPerImageTimeout + time.Second)
+			synctest.Wait()
+			<-done
+
+			mu.Lock()
+			got := slices.Clone(renewed)
+			mu.Unlock()
+			if !slices.Equal(got, []string{"example.com/b:v1"}) {
+				t.Errorf("renewed = %v, want [example.com/b:v1]", got)
+			}
+		})
+	})
 }

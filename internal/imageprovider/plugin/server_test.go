@@ -1015,15 +1015,15 @@ func TestCredentialsAndRenewalReviewFixes(t *testing.T) {
 			done <- err
 		}()
 		<-entered
-		if got := d2.AuthKeysNeedingCredentials(); len(got) != 1 || got[0].GetAuthKey() != testAuthKey {
-			t.Errorf("AuthKeysNeedingCredentials during initial push = %v, want [%s]", got, testAuthKey)
+		if got := d2.AuthKeysNeedingCredentialsFor(rootA(d2)); len(got) != 1 || got[0] != testAuthKey {
+			t.Errorf("AuthKeysNeedingCredentialsFor during initial push = %v, want [%s]", got, testAuthKey)
 		}
 		close(release)
 		if err := <-done; err != nil {
 			t.Fatalf("SetCredentials: %v", err)
 		}
-		if got := d2.AuthKeysNeedingCredentials(); len(got) != 0 {
-			t.Errorf("AuthKeysNeedingCredentials after initial push = %v, want empty", got)
+		if got := d2.AuthKeysNeedingCredentialsFor(rootA(d2)); len(got) != 0 {
+			t.Errorf("AuthKeysNeedingCredentialsFor after initial push = %v, want empty", got)
 		}
 	})
 

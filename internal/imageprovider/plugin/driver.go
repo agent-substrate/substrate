@@ -58,8 +58,12 @@ const (
 	DefaultDeclineTTL = 10 * time.Minute
 
 	// DefaultProbeTimeout bounds one health check of the provider, so a hung
-	// provider makes callers fall back quickly.
+	// provider fails GetPluginInfo readiness probes quickly.
 	DefaultProbeTimeout = 500 * time.Millisecond
+
+	// defaultProbeCacheTTL bounds how long GetPluginInfo reuses a probe result
+	// before invoking probe hooks again.
+	defaultProbeCacheTTL = 2 * time.Second
 
 	// DefaultStartupTimeout is how long the plugin waits at startup for the
 	// provider to pass its health check.
@@ -88,6 +92,10 @@ type MountEnv struct {
 	ImageRef     string
 	CanonicalRef string
 	ImageDigest  string
+	// ManifestDigest is the host-platform image manifest digest (distinct from
+	// ImageDigest when the image is a multi-arch OCI Image Index). Remote
+	// snapshotters use it for containerd.io/snapshot/cri.manifest-digest.
+	ManifestDigest string
 	// ImageWorkDir is the image's private work dir. The driver keeps
 	// image.json, holders.json and rootfs in it.
 	ImageWorkDir string
@@ -133,10 +141,24 @@ type CleanupHookFunc func(ctx context.Context, state json.RawMessage)
 // CloseHookFunc releases provider-owned resources when Driver.Close runs.
 type CloseHookFunc func() error
 
-// ImageResolverFunc resolves an image reference to its manifest digest,
-// config, layer DiffIDs and layer digests. It reads the image with auth if
-// set, else with keychain if set, and otherwise anonymously.
-type ImageResolverFunc func(ctx context.Context, ref string, keychain authn.Keychain, auth *client.AuthConfig) (digest string, cfg *v1.Config, diffIDs, layerDigests []string, err error)
+// ResolvedImage holds the registry metadata resolved for an image reference.
+type ResolvedImage struct {
+	// Digest is the top-level descriptor digest (the OCI Image Index digest
+	// for multi-arch images, or the manifest digest for single-arch images).
+	Digest string
+	// ManifestDigest is the host-platform image manifest digest. When empty,
+	// it defaults to Digest.
+	ManifestDigest string
+	Config         *v1.Config
+	DiffIDs        []string
+	LayerDigests   []string
+}
+
+// ImageResolverFunc resolves an image reference to its top-level digest,
+// host-platform manifest digest, config, layer DiffIDs, and layer digests. It
+// reads the image with auth if set, else with keychain if set, and otherwise
+// anonymously.
+type ImageResolverFunc func(ctx context.Context, ref string, keychain authn.Keychain, auth *client.AuthConfig) (*ResolvedImage, error)
 
 // Option configures a Driver.
 type Option func(*Driver)
@@ -319,8 +341,14 @@ type mountedImage struct {
 	// driver could not read. It keeps the image, bound under them, until a
 	// ReconcileImages under each. image.json records them.
 	unknownRoots map[string]bool
-	idleTimer    *time.Timer
-	evicted      bool
+	// pendingUnbinds holds mount roots that ReconcileImages marked for unbind
+	// while an operation on this image was in flight. The in-flight operation
+	// drains them before releasing d.ops[key].
+	pendingUnbinds     map[string]bool
+	pendingUnknownSave bool
+	idleTimer          *time.Timer
+	idleTimerGen       uint64
+	evicted            bool
 }
 
 // holderKey names a holder. Each client has its own mount root, which scopes
@@ -349,10 +377,11 @@ type accessKey struct {
 }
 
 type resolvedImageMeta struct {
-	digest       string
-	config       *v1.Config
-	diffIDs      []string
-	layerDigests []string
+	digest         string
+	manifestDigest string
+	config         *v1.Config
+	diffIDs        []string
+	layerDigests   []string
 }
 
 // pushLock serializes auth refresh hook calls for one image key.
@@ -411,6 +440,8 @@ type Driver struct {
 
 	mu     sync.Mutex
 	closed bool
+	// closedCh is closed when Close runs, waking an in-progress Drain.
+	closedCh chan struct{}
 	// draining is read without mu, so GetPluginInfo answers while mu is busy.
 	draining atomic.Bool
 	// drained is closed once the driver is draining and no holder is in use.
@@ -446,10 +477,19 @@ type Driver struct {
 	ops          map[string]*imageOp
 	persistLocks [persistLockStripes]sync.Mutex
 
-	// stopRenewal stops the self renewal loop, and renewalDone is closed
-	// when it returns. Both are nil without self renewal.
+	// stopRenewal stops the self renewal loop, renewNow triggers an immediate
+	// pass (for example after restoreImages), and renewalDone is closed when
+	// the loop returns. All are nil without self renewal.
 	stopRenewal context.CancelFunc
+	renewNow    chan struct{}
 	renewalDone chan struct{}
+
+	// Cached live probe state for GetPluginInfo.
+	probeMu       sync.Mutex
+	probeCacheTTL time.Duration
+	probeAt       time.Time
+	probeErr      error
+	probeInFlight chan struct{}
 }
 
 // NewDriver returns a Driver for the provider name. Callers must supply at
@@ -467,6 +507,8 @@ func NewDriver(name string, opts ...Option) (*Driver, error) {
 		declineTTL:      DefaultDeclineTTL,
 		startupTimeout:  DefaultStartupTimeout,
 		drainTimeout:    DefaultDrainTimeout,
+		probeCacheTTL:   defaultProbeCacheTTL,
+		closedCh:        make(chan struct{}),
 		drained:         make(chan struct{}),
 		images:          make(map[string]*mountedImage),
 		holders:         make(map[holderKey]holderInfo),
@@ -561,26 +603,30 @@ func (d *Driver) persistLock(imageKey string) *sync.Mutex {
 	return &d.persistLocks[h.Sum32()%persistLockStripes]
 }
 
-func defaultImageResolver(ctx context.Context, refStr string, keychain authn.Keychain, authConfig *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+func defaultImageResolver(ctx context.Context, refStr string, keychain authn.Keychain, authConfig *client.AuthConfig) (*ResolvedImage, error) {
 	ref, err := name.ParseReference(refStr)
 	if err != nil {
-		return "", nil, nil, nil, fmt.Errorf("parsing reference %q: %w", refStr, err)
+		return nil, fmt.Errorf("parsing reference %q: %w", refStr, err)
 	}
 	desc, err := remote.Get(ref, RemoteOptions(ctx, keychain, authConfig)...)
 	if err != nil {
-		return "", nil, nil, nil, fmt.Errorf("fetching image: %w", err)
+		return nil, fmt.Errorf("fetching image: %w", err)
 	}
 	img, err := desc.Image()
 	if err != nil {
-		return "", nil, nil, nil, fmt.Errorf("resolving host-platform image: %w", err)
+		return nil, fmt.Errorf("resolving host-platform image: %w", err)
+	}
+	imgDigest, err := img.Digest()
+	if err != nil {
+		return nil, fmt.Errorf("reading host-platform image digest: %w", err)
 	}
 	cfg, err := img.ConfigFile()
 	if err != nil {
-		return "", nil, nil, nil, fmt.Errorf("reading image config: %w", err)
+		return nil, fmt.Errorf("reading image config: %w", err)
 	}
 	manifest, err := img.Manifest()
 	if err != nil {
-		return "", nil, nil, nil, fmt.Errorf("reading image manifest: %w", err)
+		return nil, fmt.Errorf("reading image manifest: %w", err)
 	}
 	layerDigests := make([]string, len(manifest.Layers))
 	for i, l := range manifest.Layers {
@@ -590,7 +636,13 @@ func defaultImageResolver(ctx context.Context, refStr string, keychain authn.Key
 	for i, diff := range cfg.RootFS.DiffIDs {
 		diffIDs[i] = diff.String()
 	}
-	return desc.Digest.String(), &cfg.Config, diffIDs, layerDigests, nil
+	return &ResolvedImage{
+		Digest:         desc.Digest.String(),
+		ManifestDigest: imgDigest.String(),
+		Config:         &cfg.Config,
+		DiffIDs:        diffIDs,
+		LayerDigests:   layerDigests,
+	}, nil
 }
 
 // ServesMountRoot reports whether mountRoot is configured on the driver.
@@ -598,7 +650,8 @@ func (d *Driver) ServesMountRoot(mountRoot string) bool {
 	return d.servedRoots[mountRoot]
 }
 
-// MaxSequence returns the highest holder sequence recorded under mountRoot.
+// MaxSequence returns the highest holder sequence or credential generation
+// recorded under mountRoot.
 func (d *Driver) MaxSequence(mountRoot string) int64 {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -610,6 +663,11 @@ func (d *Driver) maxSequenceLocked(mountRoot string) int64 {
 	for key, h := range d.holders {
 		if key.mountRoot == mountRoot && h.sequence > maxSeq {
 			maxSeq = h.sequence
+		}
+	}
+	for scope, c := range d.creds {
+		if scope.mountRoot == mountRoot && c != nil && c.generation > maxSeq {
+			maxSeq = c.generation
 		}
 	}
 	return maxSeq

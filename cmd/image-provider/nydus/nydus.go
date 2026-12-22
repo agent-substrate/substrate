@@ -298,26 +298,30 @@ func (nd *nydusDriver) getCachedAnnotations(digest string) ([]map[string]string,
 
 // resolveImage resolves refStr using nd.parseReference and caches its Nydus
 // layer annotations by digest so mountLayers avoids a second manifest fetch.
-func (nd *nydusDriver) resolveImage(ctx context.Context, refStr string, keychain authn.Keychain, authConfig *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+func (nd *nydusDriver) resolveImage(ctx context.Context, refStr string, keychain authn.Keychain, authConfig *client.AuthConfig) (*plugin.ResolvedImage, error) {
 	ref, err := nd.parseReference(refStr)
 	if err != nil {
-		return "", nil, nil, nil, fmt.Errorf("parsing reference %q: %w", refStr, err)
+		return nil, fmt.Errorf("parsing reference %q: %w", refStr, err)
 	}
 	desc, err := remote.Get(ref, plugin.RemoteOptions(ctx, keychain, authConfig)...)
 	if err != nil {
-		return "", nil, nil, nil, fmt.Errorf("fetching image: %w", err)
+		return nil, fmt.Errorf("fetching image: %w", err)
 	}
 	img, err := desc.Image()
 	if err != nil {
-		return "", nil, nil, nil, fmt.Errorf("resolving host-platform image: %w", err)
+		return nil, fmt.Errorf("resolving host-platform image: %w", err)
+	}
+	imgDigest, err := img.Digest()
+	if err != nil {
+		return nil, fmt.Errorf("reading host-platform image digest: %w", err)
 	}
 	cfg, err := img.ConfigFile()
 	if err != nil {
-		return "", nil, nil, nil, fmt.Errorf("reading image config: %w", err)
+		return nil, fmt.Errorf("reading image config: %w", err)
 	}
 	manifest, err := img.Manifest()
 	if err != nil {
-		return "", nil, nil, nil, fmt.Errorf("reading image manifest: %w", err)
+		return nil, fmt.Errorf("reading image manifest: %w", err)
 	}
 	nd.cacheAnnotations(desc.Digest.String(), manifestAnnotations(manifest))
 	layerDigests := make([]string, len(manifest.Layers))
@@ -328,7 +332,13 @@ func (nd *nydusDriver) resolveImage(ctx context.Context, refStr string, keychain
 	for i, diff := range cfg.RootFS.DiffIDs {
 		diffIDs[i] = diff.String()
 	}
-	return desc.Digest.String(), &cfg.Config, diffIDs, layerDigests, nil
+	return &plugin.ResolvedImage{
+		Digest:         desc.Digest.String(),
+		ManifestDigest: imgDigest.String(),
+		Config:         &cfg.Config,
+		DiffIDs:        diffIDs,
+		LayerDigests:   layerDigests,
+	}, nil
 }
 
 // onAuthRefresh writes fresh registry credentials for containerd-nydus-grpc.
@@ -392,7 +402,11 @@ func (nd *nydusDriver) mountLayers(ctx context.Context, env *plugin.MountEnv) (*
 		labels := nd.layerLabels(ref, anns[i])
 		// Apply CRI and snapshot.ref labels last so manifest annotations cannot
 		// overwrite snapshotter control labels.
-		maps.Copy(labels, snapshotter.StandardCRILayerLabels(ref, env.ImageDigest, env.LayerDigests, i, c.ChainID))
+		manifestDigest := env.ManifestDigest
+		if manifestDigest == "" {
+			manifestDigest = env.ImageDigest
+		}
+		maps.Copy(labels, snapshotter.StandardCRILayerLabels(ref, manifestDigest, env.LayerDigests, i, c.ChainID))
 
 		if _, err := nd.prepareLayer(nsCtx, snapClient, snapName, env, ref, i, layerDigest, c, prepKey, labels); err != nil {
 			cleanupOnErr()

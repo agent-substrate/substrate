@@ -99,6 +99,10 @@ type ImageProviderPluginClient interface {
 	// After a PrepareImage error other than ALREADY_EXISTS or
 	// INVALID_ARGUMENT, the plugin may have added the holder, so the caller
 	// calls ReleaseImage for holder_id.
+	//
+	// PrepareImage returns INVALID_ARGUMENT if image_ref, holder_id, or
+	// mount_root is empty (or mount_root is not a cleaned absolute path), if
+	// sequence is not positive, or if form is IMAGE_FORM_UNSPECIFIED.
 	PrepareImage(ctx context.Context, in *PrepareImageRequest, opts ...grpc.CallOption) (*PrepareImageResponse, error)
 	// ReleaseImage removes a holder when a workload checkpoints, suspends or
 	// terminates. Removing a holder the plugin does not have succeeds, so the
@@ -289,6 +293,10 @@ type ImageProviderPluginServer interface {
 	// After a PrepareImage error other than ALREADY_EXISTS or
 	// INVALID_ARGUMENT, the plugin may have added the holder, so the caller
 	// calls ReleaseImage for holder_id.
+	//
+	// PrepareImage returns INVALID_ARGUMENT if image_ref, holder_id, or
+	// mount_root is empty (or mount_root is not a cleaned absolute path), if
+	// sequence is not positive, or if form is IMAGE_FORM_UNSPECIFIED.
 	PrepareImage(context.Context, *PrepareImageRequest) (*PrepareImageResponse, error)
 	// ReleaseImage removes a holder when a workload checkpoints, suspends or
 	// terminates. Removing a holder the plugin does not have succeeds, so the

@@ -51,6 +51,47 @@ func (d *Driver) probe(ctx context.Context) error {
 	return nil
 }
 
+// probeCached runs d.probe with a bounded timeout and short TTL cache,
+// deduplicating concurrent callers so GetPluginInfo heartbeats and readiness
+// probes detect backend failures without hammering the provider.
+func (d *Driver) probeCached(ctx context.Context) error {
+	if len(d.probeHooks) == 0 {
+		return nil
+	}
+	for {
+		d.probeMu.Lock()
+		if d.probeCacheTTL > 0 && !d.probeAt.IsZero() && time.Since(d.probeAt) < d.probeCacheTTL {
+			err := d.probeErr
+			d.probeMu.Unlock()
+			return err
+		}
+		if wait := d.probeInFlight; wait != nil {
+			d.probeMu.Unlock()
+			select {
+			case <-wait:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			continue
+		}
+		inFlight := make(chan struct{})
+		d.probeInFlight = inFlight
+		d.probeMu.Unlock()
+
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), DefaultProbeTimeout)
+		err := d.probe(probeCtx)
+		cancel()
+
+		d.probeMu.Lock()
+		d.probeAt = time.Now()
+		d.probeErr = err
+		d.probeInFlight = nil
+		close(inFlight)
+		d.probeMu.Unlock()
+		return err
+	}
+}
+
 // waitReady checks the provider's health until it passes, or until the
 // startup timeout or ctx ends. A zero startup timeout or no probe hooks skips
 // the checks.

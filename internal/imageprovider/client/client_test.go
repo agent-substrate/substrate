@@ -64,6 +64,7 @@ type fakeServer struct {
 	lastReleaseCtxErr   error
 	lastReconcile       *imageprovider.ReconcileImagesRequest
 	lastSetCreds        *imageprovider.SetCredentialsRequest
+	setCredsLog         []*imageprovider.SetCredentialsRequest
 }
 
 func (s *fakeServer) GetPluginInfo(_ context.Context, req *imageprovider.GetPluginInfoRequest) (*imageprovider.GetPluginInfoResponse, error) {
@@ -87,6 +88,7 @@ func (s *fakeServer) SetCredentials(_ context.Context, req *imageprovider.SetCre
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastSetCreds = req
+	s.setCredsLog = append(s.setCredsLog, req)
 	if s.setCredsErr != nil {
 		return nil, s.setCredsErr
 	}
@@ -173,11 +175,11 @@ func TestGRPCClientInfo(t *testing.T) {
 				ProviderName: "test-provider",
 				State:        state,
 				InstanceId:   "instance-1",
-				AuthKeysNeedingCredentials: []*imageprovider.AuthKeyRef{
-					{MountRoot: testMountRoot, AuthKey: "gcr.io/proj/a"},
-					{MountRoot: "/var/lib/other-client", AuthKey: "gcr.io/proj/b"},
-					{MountRoot: testMountRoot, AuthKey: "gcr.io/proj/a"},
-					{MountRoot: testMountRoot, AuthKey: "gcr.io/proj/c"},
+				AuthKeysNeedingCredentials: []string{
+					"gcr.io/proj/a",
+					"",
+					"gcr.io/proj/a",
+					"gcr.io/proj/c",
 				},
 			}})
 			if c.Name() != "unknown" {
@@ -1437,4 +1439,121 @@ func TestGRPCClientSocketRestartAndRenameRecovery(t *testing.T) {
 			}
 		})
 	}
+}
+
+type blockingKeychain struct {
+	mu       sync.Mutex
+	calls    int
+	started1 chan struct{}
+	unblock1 chan struct{}
+}
+
+func (k *blockingKeychain) Resolve(_ authn.Resource) (authn.Authenticator, error) {
+	k.mu.Lock()
+	k.calls++
+	n := k.calls
+	k.mu.Unlock()
+	if n == 1 {
+		close(k.started1)
+		<-k.unblock1
+		return authn.FromConfig(authn.AuthConfig{Username: "u", Password: "older"}), nil
+	}
+	return authn.FromConfig(authn.AuthConfig{Username: "u", Password: "newer"}), nil
+}
+
+func TestGRPCClientSetCredentialsSequenceAndValidation(t *testing.T) {
+	t.Run("validates missing AuthConfig and ImageRef before checking socket", func(t *testing.T) {
+		sock := filepath.Join(socketDir(t), "missing.sock")
+		c, err := client.NewGRPCClient(sock, testMountRoot)
+		if err != nil {
+			t.Fatalf("NewGRPCClient: %v", err)
+		}
+		defer c.Close()
+		_, err = c.SetCredentials(t.Context(), &client.SetCredentialsRequest{AuthKey: "k"})
+		if got := status.Code(err); got != codes.InvalidArgument {
+			t.Fatalf("SetCredentials without AuthConfig/ImageRef = %v (code %v), want InvalidArgument", err, got)
+		}
+	})
+
+	t.Run("advances sequence floor from response generation, Info, and Reconcile", func(t *testing.T) {
+		farFuture := time.Now().Add(24 * time.Hour).UnixNano()
+		fake := &fakeServer{
+			setCredsResp:  &imageprovider.SetCredentialsResponse{Generation: farFuture},
+			infoResp:      &imageprovider.GetPluginInfoResponse{MaxSequence: farFuture + 100},
+			reconcileResp: &imageprovider.ReconcileImagesResponse{MaxSequence: farFuture + 200},
+		}
+		c := startFakeServer(t, fake)
+
+		if _, err := c.SetCredentials(t.Context(), &client.SetCredentialsRequest{
+			AuthKey:    "k",
+			AuthConfig: &client.AuthConfig{Username: "u", Password: "p"},
+		}); err != nil {
+			t.Fatalf("SetCredentials: %v", err)
+		}
+		if seq := c.Sequence(); seq <= farFuture {
+			t.Errorf("Sequence after SetCredentials = %d, want > %d", seq, farFuture)
+		}
+		if _, err := c.Info(t.Context()); err != nil {
+			t.Fatalf("Info: %v", err)
+		}
+		if seq := c.Sequence(); seq <= farFuture+100 {
+			t.Errorf("Sequence after Info = %d, want > %d", seq, farFuture+100)
+		}
+		if _, err := c.ReconcileImages(t.Context(), nil, c.Sequence()); err != nil {
+			t.Fatalf("ReconcileImages: %v", err)
+		}
+		if seq := c.Sequence(); seq <= farFuture+200 {
+			t.Errorf("Sequence after ReconcileImages = %d, want > %d", seq, farFuture+200)
+		}
+	})
+
+	t.Run("stamps generation before keychain lookup", func(t *testing.T) {
+		kc := &blockingKeychain{
+			started1: make(chan struct{}),
+			unblock1: make(chan struct{}),
+		}
+		fake := &fakeServer{
+			setCredsResp: &imageprovider.SetCredentialsResponse{Generation: 1},
+		}
+		c := startFakeServer(t, fake, client.WithKeychain(kc))
+
+		done1 := make(chan error, 1)
+		go func() {
+			_, err := c.SetCredentials(t.Context(), &client.SetCredentialsRequest{
+				AuthKey:  "k",
+				ImageRef: "gcr.io/proj/img:v1",
+			})
+			done1 <- err
+		}()
+		<-kc.started1
+		if _, err := c.SetCredentials(t.Context(), &client.SetCredentialsRequest{
+			AuthKey:  "k",
+			ImageRef: "gcr.io/proj/img:v1",
+		}); err != nil {
+			t.Fatalf("second SetCredentials: %v", err)
+		}
+		close(kc.unblock1)
+		if err := <-done1; err != nil {
+			t.Fatalf("first SetCredentials: %v", err)
+		}
+
+		fake.mu.Lock()
+		log := append([]*imageprovider.SetCredentialsRequest(nil), fake.setCredsLog...)
+		fake.mu.Unlock()
+		if len(log) != 2 {
+			t.Fatalf("recorded %d SetCredentials RPCs, want 2", len(log))
+		}
+		var olderGen, newerGen int64
+		for _, r := range log {
+			switch r.GetAuth().GetPassword() {
+			case "older":
+				olderGen = r.GetGeneration()
+			case "newer":
+				newerGen = r.GetGeneration()
+			}
+		}
+		if olderGen <= 0 || newerGen <= 0 || olderGen >= newerGen {
+			t.Errorf("olderGen=%d, newerGen=%d; want 0 < olderGen < newerGen", olderGen, newerGen)
+		}
+	})
 }

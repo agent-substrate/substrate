@@ -767,7 +767,7 @@ func TestDriverReconcileKeepsResolvingHolder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		block := make(chan struct{})
 		resolve := staticResolver(testDiffIDs)
-		d, _ := newTestDriver(t, WithImageResolver(func(ctx context.Context, ref string, keychain authn.Keychain, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+		d, _ := newTestDriver(t, WithImageResolver(func(ctx context.Context, ref string, keychain authn.Keychain, auth *client.AuthConfig) (*ResolvedImage, error) {
 			<-block
 			return resolve(ctx, ref, keychain, auth)
 		}))
@@ -1057,7 +1057,7 @@ func TestDriverCloseDuringReconcileStat(t *testing.T) {
 func TestLifecycleReviewFixes(t *testing.T) {
 	t.Run("draining declines before creds and resolve", func(t *testing.T) {
 		var resolved atomic.Bool
-		d, _ := newTestDriver(t, WithImageResolver(func(ctx context.Context, ref string, k authn.Keychain, auth *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
+		d, _ := newTestDriver(t, WithImageResolver(func(ctx context.Context, ref string, k authn.Keychain, auth *client.AuthConfig) (*ResolvedImage, error) {
 			resolved.Store(true)
 			return staticResolver(testDiffIDs)(ctx, ref, k, auth)
 		}))
@@ -1079,8 +1079,8 @@ func TestLifecycleReviewFixes(t *testing.T) {
 		var d *Driver
 		d, fake = newTestDriver(t,
 			WithDeclineTTL(0),
-			WithImageResolver(func(_ context.Context, _ string, _ authn.Keychain, _ *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
-				return *cur.Load(), &v1.Config{}, testDiffIDs, testDiffIDs, nil
+			WithImageResolver(func(_ context.Context, _ string, _ authn.Keychain, _ *client.AuthConfig) (*ResolvedImage, error) {
+				return &ResolvedImage{Digest: *cur.Load(), Config: &v1.Config{}, DiffIDs: testDiffIDs, LayerDigests: testDiffIDs}, nil
 			}),
 			WithLayerMounter(func(ctx context.Context, env *MountEnv) (*MountedLayers, error) {
 				if env.ImageDigest == d1 {
@@ -1168,5 +1168,85 @@ func TestLifecycleReviewFixes(t *testing.T) {
 		if started {
 			t.Error("startIdleTimerLocked returned true after Close")
 		}
+	})
+
+	t.Run("reconcile unbinds busy image root once other root op completes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const ref = "example.com/busy-unbind:v1"
+			d, _ := newTestDriver(t, WithIdleTTL(0))
+			prepareIn(t, d, rootA(d), ref, "a")
+			prepareIn(t, d, rootB(d), ref, "b")
+			workDir := workDirOf(d, ref)
+			bindA := d.bindDir(rootA(d), workDir)
+			bindB := d.bindDir(rootB(d), workDir)
+
+			// Start an op on rootB (ReleaseImage) that blocks inside unmountHook,
+			// keeping d.ops[imageKey] busy while rootA reconciles to zero holders.
+			blockB := make(chan struct{})
+			enteredB := make(chan struct{})
+			mounts(d).unmountHook = func(target string) {
+				if target == bindB {
+					close(enteredB)
+					<-blockB
+				}
+			}
+			relErr := make(chan error, 1)
+			go func() {
+				relErr <- d.ReleaseImage(t.Context(), rootB(d), &client.ReleaseRequest{HolderID: "b"})
+			}()
+			<-enteredB
+
+			// Reconcile rootA to empty while rootB's op holds d.ops[imageKey].
+			// Must return immediately without blocking on rootB's op.
+			reconcile(t, d, rootA(d))
+
+			// Unblock rootB's op; it should drain rootA's deferred unbind and tear down
+			// the now-unused image.
+			close(blockB)
+			if err := <-relErr; err != nil {
+				t.Fatalf("ReleaseImage(rootB): %v", err)
+			}
+			if mounts(d).source(bindA) != "" {
+				t.Errorf("bindA %s still mounted after rootB op completed", bindA)
+			}
+			if exists(workDir) {
+				t.Errorf("workDir %s still exists after all holders gone", workDir)
+			}
+		})
+	})
+
+	t.Run("reconcile unbinds busy image root while other root retains holder", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const ref = "example.com/busy-unbind-keep:v1"
+			d, _ := newTestDriver(t, WithIdleTTL(0))
+			prepareIn(t, d, rootA(d), ref, "a")
+			prepareIn(t, d, rootB(d), ref, "b1")
+			prepareIn(t, d, rootB(d), ref, "b2")
+			workDir := workDirOf(d, ref)
+			bindA := d.bindDir(rootA(d), workDir)
+
+			// Hold d.ops[imageKey] via a synthetic op (representing a concurrent op on
+			// rootB) while ReconcileImages clears rootA's last holder, then simulate
+			// a second op on rootB releasing b1 while b2 stays active.
+			imageKey := CanonicalImageRef(ref, digestOf(ref))
+			d.mu.Lock()
+			op := d.beginOpLocked(imageKey)
+			d.mu.Unlock()
+
+			reconcile(t, d, rootA(d))
+
+			// Drain pending unbinds as the owning op completes (rootB still holds b1+b2).
+			d.mu.Lock()
+			d.drainPendingUnbindsLocked(t.Context(), imageKey)
+			d.endOpLocked(imageKey, op)
+			d.mu.Unlock()
+
+			if mounts(d).source(bindA) != "" {
+				t.Errorf("bindA %s still mounted after pending unbind drained", bindA)
+			}
+			if !exists(workDir) {
+				t.Errorf("workDir %s removed while rootB still has holders", workDir)
+			}
+		})
 	})
 }

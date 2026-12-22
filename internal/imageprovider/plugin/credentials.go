@@ -212,6 +212,10 @@ func (d *Driver) pushCreds(ctx context.Context, scope authScope, initialCreds *s
 	var lockedKeys []string
 	for {
 		d.mu.Lock()
+		if d.closed {
+			d.mu.Unlock()
+			return ErrClosed
+		}
 		if d.creds[scope] != initialCreds {
 			d.mu.Unlock()
 			return nil
@@ -241,6 +245,11 @@ func (d *Driver) pushCreds(ctx context.Context, scope authScope, initialCreds *s
 			return err
 		}
 		d.mu.Lock()
+		if d.closed {
+			d.releasePushLocksLocked(imageKeys)
+			d.mu.Unlock()
+			return ErrClosed
+		}
 		if c = d.creds[scope]; c != initialCreds {
 			d.releasePushLocksLocked(imageKeys)
 			d.mu.Unlock()
@@ -383,7 +392,7 @@ func (d *Driver) pushImageCreds(ctx context.Context, scope authScope, imageKey s
 
 // syncWarmImageCredsLocked pushes the winning scope's credentials for img when
 // warm PrepareImage activates a scope or generation different from what was
-// last delivered to the provider. Caller holds d.mu and d.inflight[img.key].
+// last delivered to the provider. Caller holds d.mu and d.ops[img.key].
 func (d *Driver) syncWarmImageCredsLocked(ctx context.Context, img *mountedImage, ref string) error {
 	if d.authRefreshHook == nil || d.selfRenewal > 0 {
 		return nil
@@ -401,7 +410,11 @@ func (d *Driver) syncWarmImageCredsLocked(ctx context.Context, img *mountedImage
 		return fmt.Errorf("giving the provider the credentials of auth key %q under %s: %w (%w)", winScope.authKey, winScope.mountRoot, err, ErrUnavailable)
 	}
 	d.mu.Lock()
-	if d.closed || d.credsScopeLocked(img.key) != winScope || d.creds[winScope] != winCreds || (img.hasPushed && img.pushedScope == winScope && img.pushedGen == winCreds.generation) {
+	if d.closed {
+		d.releasePushLocksLocked(keys)
+		return ErrClosed
+	}
+	if d.credsScopeLocked(img.key) != winScope || d.creds[winScope] != winCreds || (img.hasPushed && img.pushedScope == winScope && img.pushedGen == winCreds.generation) {
 		d.releasePushLocksLocked(keys)
 		return nil
 	}
@@ -412,6 +425,9 @@ func (d *Driver) syncWarmImageCredsLocked(ctx context.Context, img *mountedImage
 	err := d.authRefreshHook(ctx, img.key, ref, auth)
 	d.mu.Lock()
 	d.releasePushLocksLocked(keys)
+	if d.closed {
+		return ErrClosed
+	}
 	if err != nil {
 		if d.creds[winScope] == winCreds && len(d.scopeImageKeysLocked(winScope)) > 0 {
 			winCreds.failed = true
@@ -526,51 +542,47 @@ func boolInt(b bool) int {
 	return 0
 }
 
-// AuthKeysNeedingCredentialsFor returns the auth keys under mountRoot whose
-// holders need credentials.
-func (d *Driver) AuthKeysNeedingCredentialsFor(mountRoot string) []*imageprovider.AuthKeyRef {
+// MountRootInfo returns the sorted auth keys needing credentials and the
+// highest holder sequence or credential generation recorded under mountRoot,
+// taking d.mu once.
+func (d *Driver) MountRootInfo(mountRoot string) ([]string, int64) {
 	if mountRoot == "" {
-		return nil
+		return nil, 0
 	}
-	all := d.AuthKeysNeedingCredentials()
-	var out []*imageprovider.AuthKeyRef
-	for _, ref := range all {
-		if ref.GetMountRoot() == mountRoot {
-			out = append(out, ref)
-		}
-	}
-	return out
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.authKeysNeedingCredentialsLocked(mountRoot), d.maxSequenceLocked(mountRoot)
 }
 
-// AuthKeysNeedingCredentials returns the auth keys whose holders need
-// credentials now, sorted: those without credentials, for example after a
-// restart, and those whose credentials the provider did not take or the
-// registry rejected. It returns none when the driver reports
-// AUTH_REFRESH_NOT_NEEDED or renews credentials itself.
-func (d *Driver) AuthKeysNeedingCredentials() []*imageprovider.AuthKeyRef {
-	if d.authRefresh != imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED || d.selfRenewal > 0 {
+// AuthKeysNeedingCredentialsFor returns the sorted auth keys under mountRoot
+// whose holders need credentials now.
+func (d *Driver) AuthKeysNeedingCredentialsFor(mountRoot string) []string {
+	if mountRoot == "" {
 		return nil
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	need := make(map[authScope]bool)
+	return d.authKeysNeedingCredentialsLocked(mountRoot)
+}
+
+func (d *Driver) authKeysNeedingCredentialsLocked(mountRoot string) []string {
+	if d.authRefresh != imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED || d.selfRenewal > 0 {
+		return nil
+	}
+	need := make(map[string]bool)
 	for k, h := range d.holders {
-		if h.authKey == "" {
+		if k.mountRoot != mountRoot || h.authKey == "" {
 			continue
 		}
 		s := authScope{mountRoot: k.mountRoot, authKey: h.authKey}
 		if c := d.creds[s]; c == nil || c.failed {
-			need[s] = true
+			need[h.authKey] = true
 		}
 	}
-	scopes := slices.SortedFunc(maps.Keys(need), func(a, b authScope) int {
-		return cmp.Or(cmp.Compare(a.mountRoot, b.mountRoot), cmp.Compare(a.authKey, b.authKey))
-	})
-	refs := make([]*imageprovider.AuthKeyRef, 0, len(scopes))
-	for _, s := range scopes {
-		refs = append(refs, &imageprovider.AuthKeyRef{MountRoot: s.mountRoot, AuthKey: s.authKey})
+	if len(need) == 0 {
+		return nil
 	}
-	return refs
+	return slices.Sorted(maps.Keys(need))
 }
 
 // credsLocked returns the credentials of scope, or nil. It first drops the

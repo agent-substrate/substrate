@@ -25,6 +25,7 @@ import (
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	imageprovider "go.ate.dev/substrate/api/imageprovider/v1preview"
 	"go.ate.dev/substrate/internal/imageprovider/client"
 )
 
@@ -136,8 +137,8 @@ func TestDriverExpiredDeclineReResolvesMovedTag(t *testing.T) {
 		cur.Store(digestOf("plain-v1"))
 		d, snap := newTestDriver(t,
 			WithDeclineTTL(time.Minute),
-			WithImageResolver(func(_ context.Context, _ string, _ authn.Keychain, _ *client.AuthConfig) (string, *v1.Config, []string, []string, error) {
-				return cur.Load().(string), &v1.Config{Entrypoint: []string{"/bin/agent"}}, testDiffIDs, testDiffIDs, nil
+			WithImageResolver(func(_ context.Context, _ string, _ authn.Keychain, _ *client.AuthConfig) (*ResolvedImage, error) {
+				return &ResolvedImage{Digest: cur.Load().(string), Config: &v1.Config{Entrypoint: []string{"/bin/agent"}}, DiffIDs: testDiffIDs, LayerDigests: testDiffIDs}, nil
 			}))
 		const ref = "example.com/app:latest"
 		snap.declinePrep = true
@@ -146,7 +147,7 @@ func TestDriverExpiredDeclineReResolvesMovedTag(t *testing.T) {
 		}
 
 		// Update tag to a streamable digest and wait past declineTTL. Calling
-		// PrepareImage directly (without CanProvide first) must still re-resolve.
+		// PrepareImage must re-resolve the tag.
 		cur.Store(digestOf("streamable-v2"))
 		snap.declinePrep = false
 		time.Sleep(2 * time.Minute)
@@ -180,4 +181,58 @@ func TestDriverCredentialsNotSupportedDoesNotPoisonDeclineCache(t *testing.T) {
 	if _, err := d.PrepareImage(t.Context(), rootA(d), &client.PrepareRequest{ImageRef: ref, HolderID: "b", AuthKey: testAuthKey}); err != nil {
 		t.Errorf("PrepareImage with valid key after ErrCredentialsNotSupported: %v", err)
 	}
+}
+
+// GetPluginInfo runs a bounded, short-TTL cached probe when not draining and
+// reports PLUGIN_STATE_UNSPECIFIED when the probe fails.
+func TestServerGetPluginInfoLiveProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var probeCalls atomic.Int32
+		var failProbe atomic.Bool
+		d, _ := newTestDriver(t, WithProbeHook(func(context.Context) error {
+			probeCalls.Add(1)
+			if failProbe.Load() {
+				return errors.New("snapshotter unhealthy")
+			}
+			return nil
+		}))
+		s := NewServer(d)
+
+		res, err := s.GetPluginInfo(t.Context(), &imageprovider.GetPluginInfoRequest{})
+		if err != nil {
+			t.Fatalf("GetPluginInfo: %v", err)
+		}
+		if res.GetState() != imageprovider.PluginState_PLUGIN_STATE_SERVING {
+			t.Errorf("state = %v, want SERVING", res.GetState())
+		}
+		// Second call within cache TTL reuses cached result without re-probing.
+		if _, err := s.GetPluginInfo(t.Context(), &imageprovider.GetPluginInfoRequest{}); err != nil {
+			t.Fatalf("second GetPluginInfo: %v", err)
+		}
+		if got := probeCalls.Load(); got != 1 {
+			t.Errorf("probeCalls within TTL = %d, want 1", got)
+		}
+
+		// After TTL expires, failing probe switches state to UNSPECIFIED.
+		failProbe.Store(true)
+		time.Sleep(defaultProbeCacheTTL + time.Millisecond)
+		res, err = s.GetPluginInfo(t.Context(), &imageprovider.GetPluginInfoRequest{})
+		if err != nil {
+			t.Fatalf("GetPluginInfo with failing probe: %v", err)
+		}
+		if res.GetState() != imageprovider.PluginState_PLUGIN_STATE_UNSPECIFIED {
+			t.Errorf("state with failing probe = %v, want UNSPECIFIED", res.GetState())
+		}
+
+		// Once probe recovers past TTL, state returns to SERVING.
+		failProbe.Store(false)
+		time.Sleep(defaultProbeCacheTTL + time.Millisecond)
+		res, err = s.GetPluginInfo(t.Context(), &imageprovider.GetPluginInfoRequest{})
+		if err != nil {
+			t.Fatalf("GetPluginInfo after recovery: %v", err)
+		}
+		if res.GetState() != imageprovider.PluginState_PLUGIN_STATE_SERVING {
+			t.Errorf("state after recovery = %v, want SERVING", res.GetState())
+		}
+	})
 }
