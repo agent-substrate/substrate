@@ -100,6 +100,16 @@ func (m *providerAuthModes) clearUnsupported() {
 	m.resets++
 }
 
+// reset clears all recorded auth_refresh answers and the unsupported flag, for
+// example when the plugin socket disappears.
+func (m *providerAuthModes) reset() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clear(m.modes)
+	m.unsupported = false
+	m.resets++
+}
+
 // needsRefresh reports whether atelet must refresh authKey, and what it read
 // about the auth key. It refreshes any auth key not marked
 // AUTH_REFRESH_NOT_NEEDED.
@@ -182,22 +192,20 @@ func (s *Atelet) refreshProviderAuth(ctx context.Context, actorsDir string) {
 	if err != nil {
 		slog.WarnContext(ctx, "Failed to read some overlay specs; refreshing the image provider holders of the others", slog.Any("err", err))
 	}
-	// refs maps each auth key to the image of one of its holders, which the
-	// keychain resolves credentials for.
+	// refs maps each non-empty auth key to the image of one of its holders,
+	// which the keychain resolves credentials for. Holders prepared anonymously
+	// (empty AuthKey) are skipped.
 	refs := make(map[string]string)
 	for _, h := range holders {
+		if h.authKey == "" {
+			continue
+		}
 		ref := h.imageRef
 		if s.imageCache != nil {
 			ref = s.imageCache.RewriteRef(ref)
 		}
-		key, err := providerclient.AuthKey(ref)
-		if err != nil {
-			slog.WarnContext(ctx, "Failed to find the auth key of an image provider holder",
-				slog.String("holder", h.holderID), slog.Any("err", err))
-			continue
-		}
-		if _, ok := refs[key]; !ok {
-			refs[key] = ref
+		if _, ok := refs[h.authKey]; !ok {
+			refs[h.authKey] = ref
 		}
 	}
 	s.providerAuth.retain(refs)

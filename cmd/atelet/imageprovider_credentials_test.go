@@ -64,12 +64,16 @@ func TestRefreshProviderAuth(t *testing.T) {
 	// Each actor's images have their own auth key, registry.example/<actor>.
 	for _, actor := range []string{"lazy", "eager", "unknown", "failing"} {
 		writeTestBundle(t, actorsDir, actor, "main", &imagecache.OverlaySpec{
-			ImageRef: "registry.example/" + actor + ":1", ImageDigest: "sha256:aaa", HolderID: actor + "/main", LowerDirs: []string{"/plugin/0"},
+			ImageRef: "registry.example/" + actor + ":1", ImageDigest: "sha256:aaa", HolderID: actor + "/main", AuthKey: "registry.example/" + actor, LowerDirs: []string{"/plugin/0"},
 		})
 	}
 	// A second holder with the auth key of lazy/main shares its refresh.
 	writeTestBundle(t, actorsDir, "lazy", "sidecar", &imagecache.OverlaySpec{
-		ImageRef: "registry.example/lazy:2", ImageDigest: "sha256:bbb", HolderID: "lazy/sidecar", LowerDirs: []string{"/plugin/1"},
+		ImageRef: "registry.example/lazy:2", ImageDigest: "sha256:bbb", HolderID: "lazy/sidecar", AuthKey: "registry.example/lazy", LowerDirs: []string{"/plugin/1"},
+	})
+	// An anonymous/public holder has an empty AuthKey and is never refreshed.
+	writeTestBundle(t, actorsDir, "anon", "main", &imagecache.OverlaySpec{
+		ImageRef: "registry.example/anon:1", ImageDigest: "sha256:ccc", HolderID: "anon/main", LowerDirs: []string{"/plugin/2"},
 	})
 	// An image from the cache has no holder and is never refreshed.
 	writeTestBundle(t, actorsDir, "cached", "main", &imagecache.OverlaySpec{
@@ -160,7 +164,7 @@ func TestRefreshProviderAuthNoCredentials(t *testing.T) {
 	actorsDir := t.TempDir()
 	for _, actor := range []string{"public", "failing"} {
 		writeTestBundle(t, actorsDir, actor, "main", &imagecache.OverlaySpec{
-			ImageRef: "registry.example/" + actor + ":1", ImageDigest: "sha256:aaa", HolderID: actor + "/main", LowerDirs: []string{"/plugin/0"},
+			ImageRef: "registry.example/" + actor + ":1", ImageDigest: "sha256:aaa", HolderID: actor + "/main", AuthKey: "registry.example/" + actor, LowerDirs: []string{"/plugin/0"},
 		})
 	}
 	inst, reader := newTestInstruments(t)
@@ -192,7 +196,7 @@ func TestRefreshProviderAuthNoCredentials(t *testing.T) {
 func TestRefreshProviderAuthUnreadableSpec(t *testing.T) {
 	actorsDir := t.TempDir()
 	writeTestBundle(t, actorsDir, "actor-1", "main", &imagecache.OverlaySpec{
-		ImageRef: "registry.example/app:1", ImageDigest: "sha256:aaa", HolderID: "actor-1/main", LowerDirs: []string{"/plugin/app/0"},
+		ImageRef: "registry.example/app:1", ImageDigest: "sha256:aaa", HolderID: "actor-1/main", AuthKey: "registry.example/app", LowerDirs: []string{"/plugin/app/0"},
 	})
 	bad := filepath.Join(actorsDir, "actor-2", "bundles", "main")
 	if err := os.MkdirAll(bad, 0o700); err != nil {
@@ -272,7 +276,7 @@ func TestRefreshProviderAuthKeepsNewerAnswers(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			actorsDir := t.TempDir()
 			writeTestBundle(t, actorsDir, "actor", "main", &imagecache.OverlaySpec{
-				ImageRef: "registry.example/app:1", ImageDigest: "sha256:aaa", HolderID: "actor/main", LowerDirs: []string{"/plugin/app/0"},
+				ImageRef: "registry.example/app:1", ImageDigest: "sha256:aaa", HolderID: "actor/main", AuthKey: authKey, LowerDirs: []string{"/plugin/app/0"},
 			})
 			provider := providermock.New("nydus")
 			s := &Atelet{imageProvider: provider}
@@ -301,7 +305,7 @@ func TestRefreshProviderAuthKeepsNewerAnswers(t *testing.T) {
 func TestRefreshProviderAuthForgetsRemovedAuthKeys(t *testing.T) {
 	actorsDir := t.TempDir()
 	writeTestBundle(t, actorsDir, "actor", "main", &imagecache.OverlaySpec{
-		ImageRef: "registry.example/app:1", ImageDigest: "sha256:aaa", HolderID: "actor/main", LowerDirs: []string{"/plugin/app/0"},
+		ImageRef: "registry.example/app:1", ImageDigest: "sha256:aaa", HolderID: "actor/main", AuthKey: "registry.example/app", LowerDirs: []string{"/plugin/app/0"},
 	})
 	s := &Atelet{imageProvider: providermock.New("nydus")}
 	s.providerAuth.prepared("registry.example/removed", imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED)
@@ -315,7 +319,7 @@ func TestRefreshProviderAuthForgetsRemovedAuthKeys(t *testing.T) {
 func TestRunProviderAuthRefreshKick(t *testing.T) {
 	actorsDir := t.TempDir()
 	writeTestBundle(t, actorsDir, "actor", "main", &imagecache.OverlaySpec{
-		ImageRef: "registry.example/app:1", ImageDigest: "sha256:aaa", HolderID: "actor/main", LowerDirs: []string{"/plugin/app/0"},
+		ImageRef: "registry.example/app:1", ImageDigest: "sha256:aaa", HolderID: "actor/main", AuthKey: "registry.example/app", LowerDirs: []string{"/plugin/app/0"},
 	})
 	// Unix socket paths are short, so the socket goes in its own temp dir.
 	sockDir, err := os.MkdirTemp("", "provider-")
@@ -361,7 +365,7 @@ func TestRunProviderAuthRefreshKick(t *testing.T) {
 func TestRefreshProviderAuthRewritesLocalhostRegistry(t *testing.T) {
 	actorsDir := t.TempDir()
 	writeTestBundle(t, actorsDir, "actor", "main", &imagecache.OverlaySpec{
-		ImageRef: "localhost:5001/app:1", ImageDigest: "sha256:aaa", HolderID: "actor/main", LowerDirs: []string{"/plugin/app/0"},
+		ImageRef: "localhost:5001/app:1", ImageDigest: "sha256:aaa", HolderID: "actor/main", AuthKey: "kind-registry:5000/app", LowerDirs: []string{"/plugin/app/0"},
 	})
 	store, err := imagecache.New(t.TempDir(), imagecache.WithLocalhostRegistryReplacement("kind-registry:5000"))
 	if err != nil {

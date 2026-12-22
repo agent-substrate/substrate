@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -739,5 +740,168 @@ func TestImageSourceEnsureRewritesLocalhostRegistry(t *testing.T) {
 				t.Errorf("ProviderRootfs = %q, want %q", img.ProviderRootfs, rootfs)
 			}
 		})
+	}
+}
+
+// PrepareImage failures where the plugin definitely did not create our holder
+// (ALREADY_EXISTS, InvalidArgument, ErrNoPlugin) must not call ReleaseImage,
+// while uncertain failures (such as DeadlineExceeded) still release.
+func TestPrepareImageNoReleaseOnConflictInvalidOrNoPlugin(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		err         error
+		wantRelease bool
+	}{
+		{name: "holder conflict", err: providerclient.ErrHolderConflict, wantRelease: false},
+		{name: "invalid argument", err: status.Error(codes.InvalidArgument, "bad ref"), wantRelease: false},
+		{name: "no plugin", err: providerclient.ErrNoPlugin, wantRelease: false},
+		{name: "deadline exceeded", err: status.Error(codes.DeadlineExceeded, "timed out"), wantRelease: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := providermock.New("nydus")
+			provider.PrepareImageFunc = func(context.Context, *providerclient.PrepareRequest) (*providerclient.PrepareResult, error) {
+				return nil, tc.err
+			}
+			images := imageSource{
+				provider: provider,
+				holders:  &providerHolderTracker{},
+				creds:    &providerCredentials{},
+			}
+			_, err := images.prepareImage(t.Context(), "registry.example/app:1", "actor-1/app", "registry.example/app")
+			if err == nil {
+				t.Fatal("prepareImage succeeded, want error")
+			}
+			if got := len(provider.ReleaseCalls) > 0; got != tc.wantRelease {
+				t.Errorf("ReleaseImage called = %v (calls=%d), want %v", got, len(provider.ReleaseCalls), tc.wantRelease)
+			}
+		})
+	}
+}
+
+// When the monitor observed PLUGIN_STATE_DRAINING, imageSource skips
+// SetCredentials and PrepareImage and falls back directly to imagecache.
+func TestImageSourceSkipsPluginWhenDraining(t *testing.T) {
+	host := imageVolumeTestRegistry(t)
+	ref := pushTestImage(t, host+"/app:v1", singleFileLayer(t, "app-bin", "hello"))
+	store, err := imagecache.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := providermock.New("nydus")
+	var draining atomic.Bool
+	draining.Store(true)
+	images := imageSource{
+		cache:     store,
+		provider:  provider,
+		gates:     preview.NewForTest(t, string(preview.GateImageProviderPlugin)),
+		holders:   &providerHolderTracker{},
+		creds:     &providerCredentials{},
+		authModes: &providerAuthModes{},
+		draining:  &draining,
+	}
+	img, err := images.ensure(t.Context(), ref, "actor-1/app")
+	if err != nil {
+		t.Fatalf("ensure while draining: %v", err)
+	}
+	if len(provider.SetCredentialsCalls) != 0 || len(provider.PrepareCalls) != 0 {
+		t.Errorf("draining plugin received SetCredentials=%d PrepareImage=%d, want 0",
+			len(provider.SetCredentialsCalls), len(provider.PrepareCalls))
+	}
+	if img.ProviderRootfs != "" || len(img.LayerDirs) == 0 {
+		t.Errorf("ensure while draining = %+v, want cache fallback", img)
+	}
+}
+
+// handleActorCrashed releases the actor's image provider holders only once the
+// control plane accepts the crash report.
+func TestHandleActorCrashedReleasesProviderHolders(t *testing.T) {
+	useTempNodeDirs(t)
+	const actorUID = "actor-crash-1"
+	bundle := ateletpath.OCIBundlePath(actorUID, "app")
+	if err := os.MkdirAll(bundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := imagecache.WriteSpec(bundle, &imagecache.OverlaySpec{
+		ImageRef:    "registry.example/app:1",
+		ImageDigest: "sha256:aaa",
+		HolderID:    actorUID + "/app",
+		AuthKey:     "registry.example/app",
+		LowerDirs:   []string{"/plugin/0"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	provider := providermock.New("nydus")
+	s := &Atelet{imageProvider: provider}
+
+	// Rejected crash report must not release holders.
+	if err := s.handleActorCrashed(t.Context(), actorUID, func() error {
+		return status.Error(codes.FailedPrecondition, "stale activation")
+	}); err == nil {
+		t.Fatal("handleActorCrashed with error = nil, want error")
+	}
+	if len(provider.ReleaseCalls) != 0 {
+		t.Fatalf("rejected crash report released %d holders, want 0", len(provider.ReleaseCalls))
+	}
+
+	// Accepted crash report must not hold lockActor across forward(). If a
+	// newer Run/Restore bumps the actor generation while forward() runs,
+	// handleActorCrashed keeps the newer activation's holder.
+	if err := s.handleActorCrashed(t.Context(), actorUID, func() error {
+		unlock, err := s.lockActor(t.Context(), actorUID)
+		if err != nil {
+			return err
+		}
+		s.bumpActorGen(actorUID)
+		unlock()
+		return nil
+	}); err != nil {
+		t.Fatalf("handleActorCrashed during concurrent activation: %v", err)
+	}
+	if len(provider.ReleaseCalls) != 0 {
+		t.Fatalf("crash report released %d holders after newer activation started, want 0", len(provider.ReleaseCalls))
+	}
+
+	// Accepted crash report with unchanged generation removes spec and releases holder.
+	if err := s.handleActorCrashed(t.Context(), actorUID, func() error { return nil }); err != nil {
+		t.Fatalf("handleActorCrashed: %v", err)
+	}
+	if len(provider.ReleaseCalls) != 1 || provider.ReleaseCalls[0].HolderID != actorUID+"/app" {
+		t.Errorf("ReleaseCalls = %+v, want [%s/app]", provider.ReleaseCalls, actorUID)
+	}
+	if spec, err := imagecache.ReadSpec(bundle); err != nil || spec != nil {
+		t.Errorf("spec after crash = %+v, %v; want nil", spec, err)
+	}
+}
+
+// When CheckpointWorkload succeeds but snapshot upload fails afterwards,
+// Checkpoint still releases the actor's image provider holders immediately.
+func TestFailedCheckpointReleasesProviderHoldersEarly(t *testing.T) {
+	a := runPluginActor(t)
+	provider := providermock.New("nydus")
+	a.s.imageProvider = provider
+
+	bundle := ateletpath.OCIBundlePath(pluginActorUID, "app")
+	if err := os.MkdirAll(bundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := imagecache.WriteSpec(bundle, &imagecache.OverlaySpec{
+		ImageRef:    "registry.example/app:1",
+		ImageDigest: "sha256:aaa",
+		HolderID:    pluginActorUID + "/app",
+		AuthKey:     "registry.example/app",
+		LowerDirs:   []string{"/plugin/0"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	a.store.putErr = errors.New("object store unavailable")
+	if _, err := a.checkpoint(t, a.snapshot("failed-upload-snap", 1), ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE); err == nil {
+		t.Fatal("Checkpoint succeeded despite upload error, want error")
+	}
+	if len(provider.ReleaseCalls) != 1 || provider.ReleaseCalls[0].HolderID != pluginActorUID+"/app" {
+		t.Errorf("ReleaseCalls = %+v, want [%s/app]", provider.ReleaseCalls, pluginActorUID)
+	}
+	if spec, err := imagecache.ReadSpec(bundle); err != nil || spec != nil {
+		t.Errorf("spec after failed checkpoint = %+v, %v; want nil", spec, err)
 	}
 }

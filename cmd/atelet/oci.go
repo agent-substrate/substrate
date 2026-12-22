@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -94,7 +95,10 @@ type imageSource struct {
 	creds *providerCredentials
 	// authModes records what the provider reports in auth_refresh for each
 	// auth key.
-	authModes   *providerAuthModes
+	authModes *providerAuthModes
+	// draining tracks whether the monitor last saw PLUGIN_STATE_DRAINING,
+	// skipping SetCredentials and PrepareImage calls while the plugin drains.
+	draining    *atomic.Bool
 	instruments *Instruments
 }
 
@@ -161,6 +165,9 @@ func isCredentialError(err error) bool {
 // returns an error wrapping errProviderDeclined if the provider does not
 // serve ref, and providerclient.ErrNoPlugin if no plugin socket exists.
 func (s imageSource) prepare(ctx context.Context, ref, holderID string) (*imagecache.Image, time.Duration, error) {
+	if s.draining != nil && s.draining.Load() {
+		return nil, 0, fmt.Errorf("%w: plugin is draining", errProviderDeclined)
+	}
 	start := time.Now()
 	var res *providerclient.PrepareResult
 	authKey, err := s.setCredentials(ctx, ref, false)
@@ -186,7 +193,7 @@ func (s imageSource) prepare(ctx context.Context, ref, holderID string) (*imagec
 	if err != nil {
 		return nil, d, err
 	}
-	img, err := streamedImage(res, ref, holderID)
+	img, err := streamedImage(res, ref, holderID, authKey)
 	if err != nil {
 		s.release(ctx, holderID)
 		return nil, d, err
@@ -198,7 +205,8 @@ func (s imageSource) prepare(ctx context.Context, ref, holderID string) (*imagec
 }
 
 // prepareImage calls PrepareImage with authKey. On failure, it removes the
-// holder.
+// holder unless the plugin definitely did not create it (holder conflict,
+// invalid argument, or no plugin socket).
 func (s imageSource) prepareImage(ctx context.Context, ref, holderID, authKey string) (*providerclient.PrepareResult, error) {
 	// The holder is tracked before PrepareImage stamps its sequence, so a
 	// reconcile either lists it or snapshots an earlier sequence.
@@ -212,9 +220,13 @@ func (s imageSource) prepareImage(ctx context.Context, ref, holderID, authKey st
 	})
 	cancel()
 	if err != nil {
-		// The plugin may have added the holder before the call failed, for
-		// example on a timeout.
-		s.releaseWithin(ctx, holderID, providerFailedReleaseTimeout)
+		if errors.Is(err, providerclient.ErrHolderConflict) || status.Code(err) == codes.InvalidArgument || errors.Is(err, providerclient.ErrNoPlugin) {
+			s.holders.forget(holderID)
+		} else {
+			// The plugin may have added the holder before the call failed, for
+			// example on a timeout.
+			s.releaseWithin(ctx, holderID, providerFailedReleaseTimeout)
+		}
 		if authKey != "" && errors.Is(err, providerclient.ErrCredentialsRequired) {
 			s.creds.drop(authKey)
 		}
@@ -273,9 +285,9 @@ func (s imageSource) setCredentials(ctx context.Context, ref string, fresh bool)
 	return authKey, nil
 }
 
-// streamedImage converts the provider's result for ref, held by holderID. It
-// rejects a digest that differs from the one ref pins.
-func streamedImage(res *providerclient.PrepareResult, ref, holderID string) (*imagecache.Image, error) {
+// streamedImage converts the provider's result for ref, held by holderID with
+// authKey. It rejects a digest that differs from the one ref pins.
+func streamedImage(res *providerclient.PrepareResult, ref, holderID, authKey string) (*imagecache.Image, error) {
 	if res.Rootfs == nil || res.Rootfs.Dir == "" {
 		return nil, errors.New("the image provider plugin returned no rootfs")
 	}
@@ -289,7 +301,7 @@ func streamedImage(res *providerclient.PrepareResult, ref, holderID string) (*im
 	if pinned, err := name.NewDigest(ref); err == nil && pinned.DigestStr() != digest.String() {
 		return nil, fmt.Errorf("the image provider plugin returned digest %s for %s", digest, ref)
 	}
-	return &imagecache.Image{Digest: digest, Config: *res.Config, ProviderRootfs: res.Rootfs.Dir, HolderID: holderID}, nil
+	return &imagecache.Image{Digest: digest, Config: *res.Config, ProviderRootfs: res.Rootfs.Dir, HolderID: holderID, AuthKey: authKey}, nil
 }
 
 // release removes the provider holder holderID. A failed release is logged.
@@ -500,6 +512,7 @@ func prepareOCIDirectory(ctx context.Context, images imageSource, actorUID, cont
 		ImageDigest:  img.Digest.String(),
 		ImageRef:     ref,
 		HolderID:     img.HolderID,
+		AuthKey:      img.AuthKey,
 		LowerDirs:    img.LowerDirs(),
 		StoreLayers:  img.LayerDirs,
 		ExtraDirs:    extraDirs,
@@ -563,6 +576,7 @@ func resolveImageVolumes(ctx context.Context, images imageSource, actorUID, cont
 				ImageDigest: img.Digest.String(),
 				ImageRef:    volRef,
 				HolderID:    img.HolderID,
+				AuthKey:     img.AuthKey,
 				LowerDirs:   img.LowerDirs(),
 				StoreLayers: img.LayerDirs,
 			}

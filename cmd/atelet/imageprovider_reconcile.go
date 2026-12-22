@@ -60,7 +60,7 @@ func forEachOverlaySpec(actorsDir string, fn func(actorUID string, spec *imageca
 	}
 	var errs []error
 	for _, actor := range actors {
-		if !actor.IsDir() {
+		if !actor.IsDir() || strings.HasPrefix(actor.Name(), ".") {
 			continue
 		}
 		bundlesDir := filepath.Join(actorsDir, actor.Name(), "bundles")
@@ -93,6 +93,7 @@ func forEachOverlaySpec(actorsDir string, fn func(actorUID string, spec *imageca
 type providerHolder struct {
 	holderID string
 	imageRef string
+	authKey  string
 	actorUID string
 }
 
@@ -103,11 +104,11 @@ func activeProviderHolders(actorsDir string) ([]providerHolder, error) {
 	var holders []providerHolder
 	err := forEachOverlaySpec(actorsDir, func(actorUID string, spec *imagecache.OverlaySpec) {
 		if spec.HolderID != "" {
-			holders = append(holders, providerHolder{spec.HolderID, spec.ImageRef, actorUID})
+			holders = append(holders, providerHolder{spec.HolderID, spec.ImageRef, spec.AuthKey, actorUID})
 		}
 		for _, v := range spec.ImageVolumes {
 			if v.HolderID != "" {
-				holders = append(holders, providerHolder{v.HolderID, v.ImageRef, actorUID})
+				holders = append(holders, providerHolder{v.HolderID, v.ImageRef, v.AuthKey, actorUID})
 			}
 		}
 	})
@@ -116,13 +117,23 @@ func activeProviderHolders(actorsDir string) ([]providerHolder, error) {
 }
 
 // imageProviderNeeded reports whether atelet needs a client for the image
-// provider plugin: with the ImageProviderPlugin gate on, or to remove and
-// reconcile the holders that overlay specs under actorsDir record from when
-// the gate was on. It returns true with the error when it cannot read a
-// spec, since that spec may record a holder.
-func imageProviderNeeded(gateOn bool, actorsDir string) (bool, error) {
+// provider plugin: with the ImageProviderPlugin gate on, when a plugin socket
+// exists (so ReconcileImages clears any persisted holders left after a reboot
+// or failed release), or when overlay specs under actorsDir still record
+// holders from when the gate was on. It returns true with the error when it
+// cannot check the socket or read a spec.
+func imageProviderNeeded(gateOn bool, socket, actorsDir string) (bool, error) {
 	if gateOn {
 		return true, nil
+	}
+	if socket != "" {
+		avail, err := providerclient.IsSocketAvailable(socket)
+		if err != nil {
+			return true, err
+		}
+		if avail {
+			return true, nil
+		}
 	}
 	holders, err := activeProviderHolders(actorsDir)
 	if err != nil {
@@ -457,6 +468,7 @@ func (s *Atelet) checkImageProvider(ctx context.Context, actorsDir string, c *pr
 		return false, false
 	}
 	draining := info.State == imageprovider.PluginState_PLUGIN_STATE_DRAINING
+	s.providerDraining.Store(draining)
 	keys := slices.Sorted(slices.Values(info.AuthKeysNeedingCredentials))
 	if len(keys) > 0 {
 		s.providerCreds.drop(keys...)
@@ -473,7 +485,15 @@ func (s *Atelet) checkImageProvider(ctx context.Context, actorsDir string, c *pr
 	if info.InstanceID == "" {
 		// A zero info means there is no plugin socket.
 		noPlugin := info.ProviderName == "" && info.State == imageprovider.PluginState_PLUGIN_STATE_UNSPECIFIED && len(info.AuthKeysNeedingCredentials) == 0
-		if !noPlugin && !c.warnedNoInstance {
+		if noPlugin {
+			s.providerCreds.reset()
+			s.providerAuth.reset()
+			c.credsInstanceID = ""
+			c.instanceID = ""
+			c.failures = 0
+			c.retryAt = time.Time{}
+			c.warnedNoInstance = false
+		} else if !c.warnedNoInstance {
 			slog.WarnContext(ctx, "Image provider plugin reports no instance_id; not reconciling its holders",
 				slog.String("provider", info.ProviderName))
 			c.warnedNoInstance = true
@@ -484,10 +504,14 @@ func (s *Atelet) checkImageProvider(ctx context.Context, actorsDir string, c *pr
 		// A new plugin usually starts without the credentials atelet set, so
 		// forget them. If a plugin loses them some other way, PrepareImage
 		// returns ErrCredentialsRequired and atelet sets them again. A new
-		// plugin may also implement SetCredentials.
+		// plugin may also implement SetCredentials and should reconcile right
+		// away without inheriting retry backoff from the previous instance.
 		s.providerCreds.reset()
 		s.providerAuth.clearUnsupported()
 		c.credsInstanceID = info.InstanceID
+		c.failures = 0
+		c.retryAt = time.Time{}
+		c.warnedNoInstance = false
 	}
 	isNew := info.InstanceID != c.instanceID
 	due := isNew || c.failures > 0 || now.Sub(c.lastReconcile) >= providerReconcilePeriod
@@ -520,7 +544,11 @@ func (s *Atelet) checkImageProvider(ctx context.Context, actorsDir string, c *pr
 // reports PLUGIN_STATE_DRAINING, every actor with a provider holder.
 func (s *Atelet) monitorImageProvider(ctx context.Context, socket, actorsDir, workersDir string) {
 	refreshNow := make(chan struct{}, 1)
-	go s.runProviderAuthRefresh(ctx, socket, actorsDir, refreshNow)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		s.runProviderAuthRefresh(ctx, socket, actorsDir, refreshNow)
+	})
+	defer wg.Wait()
 	var c providerCheck
 	ticker := time.NewTicker(imageProviderMonitorPeriod)
 	defer ticker.Stop()

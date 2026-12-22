@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -310,9 +311,9 @@ func main() {
 	var imageProvider providerclient.Client
 	gateOn := previewGates.IsEnabled(preview.GateImageProviderPlugin)
 	if *imageProviderSocket != "" {
-		needed, err := imageProviderNeeded(gateOn, nodepath.ActorsDir)
+		needed, err := imageProviderNeeded(gateOn, *imageProviderSocket, nodepath.ActorsDir)
 		if err != nil {
-			slog.WarnContext(ctx, "Failed to read some overlay specs; keeping the image provider client to remove their holders", slog.Any("err", err))
+			slog.WarnContext(ctx, "Failed to check image provider state; keeping the image provider client to remove any holders", slog.Any("err", err))
 		}
 		if needed {
 			if gateOn {
@@ -499,8 +500,13 @@ func main() {
 	)
 	store.s = wmService
 	trashReaper.Start(ateletpath.ActorsTrashDir(), ateletpath.SnapshotsTrashDir())
+	var monitorDone chan struct{}
 	if imageProvider != nil {
-		go wmService.monitorImageProvider(ctx, *imageProviderSocket, nodepath.ActorsDir, nodepath.WorkersDir())
+		monitorDone = make(chan struct{})
+		go func() {
+			defer close(monitorDone)
+			wmService.monitorImageProvider(shutdownCtx, *imageProviderSocket, nodepath.ActorsDir, nodepath.WorkersDir())
+		}()
 	}
 	snapshots.Start()
 	go systemInfoVolumes.run(ctx)
@@ -588,8 +594,9 @@ func main() {
 	)
 
 	ateletpb.RegisterWorkerSupportServer(workerFacingSrv, &workerSupportServer{
-		workers: workerService,
-		control: ateapi.NewControlClient(ateapiConn),
+		workers:      workerService,
+		control:      ateapi.NewControlClient(ateapiConn),
+		onActorCrash: wmService.handleActorCrashed,
 	})
 	go func() {
 		if err := workerFacingSrv.Serve(workerFacingLis); err != nil {
@@ -625,6 +632,13 @@ func main() {
 	}
 	if err := trashReaper.Wait(waitCtx); err != nil {
 		slog.WarnContext(ctx, "Background trash cleanup did not stop in time; exiting anyway", slog.Any("err", err))
+	}
+	if monitorDone != nil {
+		select {
+		case <-monitorDone:
+		case <-waitCtx.Done():
+			slog.WarnContext(ctx, "Image provider monitor did not stop in time; exiting anyway")
+		}
 	}
 	cancelWait()
 	slog.InfoContext(ctx, "Shutdown complete")
@@ -779,6 +793,9 @@ type Atelet struct {
 	// providerAuth is what the plugin reported in auth_refresh for each
 	// auth key.
 	providerAuth providerAuthModes
+	// providerDraining records whether the monitor last observed
+	// PLUGIN_STATE_DRAINING so PrepareImage skips the draining plugin.
+	providerDraining atomic.Bool
 	// drain suspends the actors with provider holders while the plugin
 	// drains, and those whose holders the plugin lost.
 	drain *drainSuspender
@@ -821,6 +838,13 @@ type Atelet struct {
 	actorDirs *actordirs.Manager
 	// actorLocks serializes lifecycle RPCs per actor.
 	actorLocks actorlock.Locks
+	// actorGen tracks a monotonic activation generation per actor so
+	// handleActorCrashed can release provider holders after forwarding to
+	// ateapi without holding actorLocks across the RPC or releasing a newer
+	// Run/Restore activation's holders.
+	actorGenMu  sync.Mutex
+	actorGenSeq uint64
+	actorGen    map[string]uint64
 	// workerActorJWTs mints the JWT every snapshot transfer carries.
 	workerActorJWTs *workerActorJWTs
 
@@ -921,6 +945,7 @@ func (s *Atelet) Run(ctx context.Context, req *ateletpb.RunRequest) (resp *atele
 		return nil, err
 	}
 	defer unlockActor()
+	s.bumpActorGen(actorUID)
 	endStart, err := s.snapshots.BeginStart(ctx, actorUID)
 	if err != nil {
 		return nil, err
@@ -1229,6 +1254,10 @@ func (s *Atelet) Checkpoint(ctx context.Context, req *ateletpb.CheckpointRequest
 	}
 
 	s.systemInfoVolumes.Deregister(actorUID)
+	// CheckpointWorkload has already stopped and removed the workload on the
+	// worker, so release its image provider holders now before snapshot
+	// persistence or upload can fail and leave them stranded.
+	s.releaseProviderHolders(opCtx, actorUID)
 
 	sandboxRec.SnapshotFiles, sandboxRec.DataSnapshotFiles, err = checkpointSnapshotFiles(resp, shouldHaveSnapshots(req))
 	if err != nil {
@@ -1777,6 +1806,7 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 		return nil, err
 	}
 	defer unlockActor()
+	s.bumpActorGen(actorUID)
 	// End the actor's streak of retryable worker failures (see
 	// boundRetryableRestoreError) if this restore succeeds or fails with an
 	// error that crashes the actor. Registered after unlockActor, so it runs
@@ -2182,6 +2212,7 @@ func (s *Atelet) Terminate(ctx context.Context, req *ateletpb.TerminateRequest) 
 	// Deregister after teardown succeeds
 	s.systemInfoVolumes.Deregister(actorUID)
 	s.releaseProviderHolders(ctx, actorUID)
+	s.deleteActorGen(actorUID)
 
 	// Unmount external volumes
 	if err := s.unmountExternalVolumes(ctx, actorUID, req.GetSpec().GetVolumes()); err != nil {
@@ -2473,7 +2504,62 @@ func (s *Atelet) releaseProviderHolders(ctx context.Context, actorUID string) {
 }
 
 func (s *Atelet) imageSource() imageSource {
-	return imageSource{cache: s.imageCache, provider: s.imageProvider, gates: s.previewGates, holders: &s.providerHolders, creds: &s.providerCreds, authModes: &s.providerAuth, instruments: s.instruments}
+	return imageSource{
+		cache:       s.imageCache,
+		provider:    s.imageProvider,
+		gates:       s.previewGates,
+		holders:     &s.providerHolders,
+		creds:       &s.providerCreds,
+		authModes:   &s.providerAuth,
+		draining:    &s.providerDraining,
+		instruments: s.instruments,
+	}
+}
+
+func (s *Atelet) bumpActorGen(actorUID string) {
+	s.actorGenMu.Lock()
+	if s.actorGen == nil {
+		s.actorGen = make(map[string]uint64)
+	}
+	s.actorGenSeq++
+	s.actorGen[actorUID] = s.actorGenSeq
+	s.actorGenMu.Unlock()
+}
+
+func (s *Atelet) deleteActorGen(actorUID string) {
+	s.actorGenMu.Lock()
+	delete(s.actorGen, actorUID)
+	s.actorGenMu.Unlock()
+}
+
+func (s *Atelet) actorGenValue(actorUID string) uint64 {
+	s.actorGenMu.Lock()
+	defer s.actorGenMu.Unlock()
+	return s.actorGen[actorUID]
+}
+
+// handleActorCrashed forwards a worker crash report to ateapi without holding
+// the local per-actor lock across the RPC, then acquires the lock and releases
+// the crashed activation's image provider holders if no newer Run or Restore
+// replaced them in the meantime.
+func (s *Atelet) handleActorCrashed(ctx context.Context, actorUID string, forward func() error) error {
+	gen := s.actorGenValue(actorUID)
+	if err := forward(); err != nil {
+		return err
+	}
+	lockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), providerReleaseTimeout)
+	defer cancel()
+	unlock, err := s.lockActor(lockCtx, actorUID)
+	if err != nil {
+		slog.WarnContext(ctx, "Skipping post-crash provider holder release; could not lock actor",
+			slog.String("actor_uid", actorUID), slog.Any("err", err))
+		return nil
+	}
+	defer unlock()
+	if s.actorGenValue(actorUID) == gen {
+		s.releaseProviderHolders(lockCtx, actorUID)
+	}
+	return nil
 }
 
 // dialWorker opens (or reuses) a pooled gRPC connection to the target worker

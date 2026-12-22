@@ -77,6 +77,9 @@ type OverlaySpec struct {
 	// HolderID names the image provider plugin's holder on LowerDirs, which
 	// atelet removes on checkpoint and terminate.
 	HolderID string `json:"holderID,omitempty"`
+	// AuthKey is the credential auth key passed to PrepareImage for HolderID.
+	// Empty means the holder was prepared anonymously and needs no refresh.
+	AuthKey string `json:"authKey,omitempty"`
 	// LowerDirs are the image's overlayfs lowerdirs, bottom-most layer first,
 	// the order the image manifest lists them. Consumers reverse this into
 	// overlayfs's top-first lowerdir and use each as it is.
@@ -106,10 +109,11 @@ type ImageVolumeOverlay struct {
 	// same form and for the same reason as OverlaySpec.ImageDigest: the GC's
 	// root-set scan protects an image by digest.
 	ImageDigest string `json:"imageDigest,omitempty"`
-	// ImageRef, HolderID, LowerDirs and StoreLayers mean what they do in
-	// OverlaySpec, for the volume's image.
+	// ImageRef, HolderID, AuthKey, LowerDirs and StoreLayers mean what they do
+	// in OverlaySpec, for the volume's image.
 	ImageRef    string   `json:"imageRef,omitempty"`
 	HolderID    string   `json:"holderID,omitempty"`
+	AuthKey     string   `json:"authKey,omitempty"`
 	LowerDirs   []string `json:"lowerDirs,omitempty"`
 	StoreLayers []string `json:"layers,omitempty"`
 }

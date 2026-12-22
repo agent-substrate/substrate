@@ -319,6 +319,9 @@ type Image struct {
 	ProviderRootfs string
 	// HolderID names the image provider plugin's holder on ProviderRootfs.
 	HolderID string
+	// AuthKey is the credential auth key passed to PrepareImage for HolderID.
+	// Empty for anonymous/public holders or Store images.
+	AuthKey string
 }
 
 // LowerDirs returns the image's overlayfs lowerdirs, bottom-most first.

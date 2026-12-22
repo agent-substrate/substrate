@@ -148,21 +148,30 @@ func TestReconcileProviderHolders(t *testing.T) {
 // one.
 func TestImageProviderNeeded(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		gateOn  bool
-		specs   map[string]*imagecache.OverlaySpec
-		corrupt bool
-		want    bool
-		wantErr bool
+		name     string
+		gateOn   bool
+		hasSock  bool
+		specs    map[string]*imagecache.OverlaySpec
+		corrupt  bool
+		trashDir bool
+		want     bool
+		wantErr  bool
 	}{{
 		name:   "gate on",
 		gateOn: true,
 		want:   true,
 	}, {
-		name: "gate off without specs",
+		name: "gate off without specs or socket",
+	}, {
+		name:    "gate off with plugin socket present",
+		hasSock: true,
+		want:    true,
 	}, {
 		name:  "gate off with cache-only specs",
 		specs: map[string]*imagecache.OverlaySpec{"actor-1": {ImageRef: "registry.example/app:1", StoreLayers: []string{"/cache/aaa"}}},
+	}, {
+		name:     "gate off skips dot-dirs like .trash",
+		trashDir: true,
 	}, {
 		name:  "gate off with a holder left",
 		specs: map[string]*imagecache.OverlaySpec{"actor-1": {ImageRef: "registry.example/app:1", HolderID: "actor-1/main", LowerDirs: []string{"/plugin/app/0"}}},
@@ -178,6 +187,11 @@ func TestImageProviderNeeded(t *testing.T) {
 			for uid, spec := range tc.specs {
 				writeTestBundle(t, actorsDir, uid, "main", spec)
 			}
+			if tc.trashDir {
+				writeTestBundle(t, actorsDir, ".trash", "main", &imagecache.OverlaySpec{
+					ImageRef: "registry.example/trash:1", HolderID: "trash/main", LowerDirs: []string{"/plugin/trash/0"},
+				})
+			}
 			if tc.corrupt {
 				bad := filepath.Join(actorsDir, "actor-2", "bundles", "main")
 				if err := os.MkdirAll(bad, 0o700); err != nil {
@@ -187,7 +201,21 @@ func TestImageProviderNeeded(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, err := imageProviderNeeded(tc.gateOn, actorsDir)
+			sock := filepath.Join(t.TempDir(), "missing.sock")
+			if tc.hasSock {
+				sockDir, err := os.MkdirTemp("", "ipp-")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+				sock = filepath.Join(sockDir, "p.sock")
+				lis, err := net.Listen("unix", sock)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = lis.Close() })
+			}
+			got, err := imageProviderNeeded(tc.gateOn, sock, actorsDir)
 			if got != tc.want || (err != nil) != tc.wantErr {
 				t.Errorf("imageProviderNeeded = %v, %v; want %v, error %v", got, err, tc.want, tc.wantErr)
 			}
@@ -346,7 +374,7 @@ func TestCheckImageProvider(t *testing.T) {
 		// credentials set.
 		wantCredsReset bool
 	}{
-		{name: "no plugin", wantCalls: 0},
+		{name: "no plugin", wantCalls: 0, wantCredsReset: true},
 		{name: "plugin starts", instanceID: "a", state: serving, wantCalls: 1, wantCredsReset: true},
 		{name: "same instance", after: imageProviderMonitorPeriod, instanceID: "a", state: serving, wantCalls: 1},
 		{name: "plugin drains", after: imageProviderMonitorPeriod, instanceID: "a", state: draining, wantCalls: 1, wantDraining: true},
@@ -360,9 +388,9 @@ func TestCheckImageProvider(t *testing.T) {
 		{name: "periodic reconcile fails", after: providerReconcilePeriod, instanceID: "b", state: serving, reconcileErr: unavailable, wantCalls: 5},
 		{name: "retry fails", after: providerReconcileRetryMin, instanceID: "b", state: serving, reconcileErr: unavailable, wantCalls: 6},
 		{name: "backing off", after: providerReconcileRetryMin, instanceID: "b", state: serving, wantCalls: 6},
-		{name: "retry after backoff", after: providerReconcileRetryMin, instanceID: "b", state: serving, wantCalls: 7},
-		{name: "same instance after success", after: providerReconcileRetryMin, instanceID: "b", state: serving, wantCalls: 7},
-		{name: "plugin gone", after: imageProviderMonitorPeriod, wantCalls: 7},
+		{name: "new instance skips old backoff", after: time.Second, instanceID: "c", state: serving, wantCalls: 7, wantCredsReset: true},
+		{name: "same instance after success", after: providerReconcileRetryMin, instanceID: "c", state: serving, wantCalls: 7},
+		{name: "plugin gone resets creds", after: imageProviderMonitorPeriod, wantCalls: 7, wantCredsReset: true},
 	} {
 		now = now.Add(step.after)
 		info = &providerclient.PluginInfo{}
@@ -375,6 +403,9 @@ func TestCheckImageProvider(t *testing.T) {
 		gotDraining, gotOK := s.checkImageProvider(t.Context(), t.TempDir(), &c, now, refreshNow)
 		if wantOK := step.infoErr == nil; gotOK != wantOK {
 			t.Errorf("%s: ok = %v, want %v", step.name, gotOK, wantOK)
+		}
+		if gotOK && s.providerDraining.Load() != step.wantDraining {
+			t.Errorf("%s: providerDraining = %v, want %v", step.name, s.providerDraining.Load(), step.wantDraining)
 		}
 		if got := !s.providerCreds.has(otherKey); got != step.wantCredsReset {
 			t.Errorf("%s: credentials reset = %v, want %v", step.name, got, step.wantCredsReset)

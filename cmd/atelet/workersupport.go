@@ -34,8 +34,9 @@ import (
 
 type workerSupportServer struct {
 	ateletpb.UnimplementedWorkerSupportServer
-	workers ateapi.WorkerServiceClient
-	control ateapi.ControlClient
+	workers      ateapi.WorkerServiceClient
+	control      ateapi.ControlClient
+	onActorCrash func(ctx context.Context, actorUID string, forward func() error) error
 }
 
 func (b *workerSupportServer) MintActorCertificate(ctx context.Context, req *ateletpb.MintActorCertificateRequest) (*ateletpb.MintActorCertificateResponse, error) {
@@ -371,16 +372,25 @@ func (s *workerSupportServer) ReportActorCrashed(ctx context.Context, req *atele
 	if errs := apivalidation.ValidateReportActorCrashedRequest(ctx, req); len(errs) > 0 {
 		return nil, resources.ToGRPCStatusError(errs)
 	}
-	if _, err := s.workers.ReportActorCrashed(ctx, &ateapi.ReportActorCrashedRequest{
-		Worker: &ateapi.ObjectRef{Name: workerIdentity.PodUID},
-		Actor: &ateapi.ObjectRef{
-			Atespace: req.GetActorAtespace(),
-			Name:     req.GetActorName(),
-		},
-		ActorUid:      req.GetActorUid(),
-		Message:       req.GetMessage(),
-		ActivationUid: req.GetActivationUid(),
-	}); err != nil {
+	forward := func() error {
+		_, err := s.workers.ReportActorCrashed(ctx, &ateapi.ReportActorCrashedRequest{
+			Worker: &ateapi.ObjectRef{Name: workerIdentity.PodUID},
+			Actor: &ateapi.ObjectRef{
+				Atespace: req.GetActorAtespace(),
+				Name:     req.GetActorName(),
+			},
+			ActorUid:      req.GetActorUid(),
+			Message:       req.GetMessage(),
+			ActivationUid: req.GetActivationUid(),
+		})
+		return err
+	}
+	if s.onActorCrash != nil {
+		err = s.onActorCrash(ctx, req.GetActorUid(), forward)
+	} else {
+		err = forward()
+	}
+	if err != nil {
 		return nil, err
 	}
 	slog.InfoContext(ctx, "Forwarded an actor crash report",
