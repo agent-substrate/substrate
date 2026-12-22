@@ -68,6 +68,7 @@ var PlatformMetricPrefixes = []string{
 	"atelet_snapshot_undurable_age_max",
 	"atenet_router_route_duration",
 	"ate_filecache_size",
+	"ate_imagecache_size",
 }
 
 // ScrapeAgentGatewayRouterMetrics reads the AgentGateway router's native

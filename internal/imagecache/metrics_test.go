@@ -19,12 +19,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -243,5 +248,147 @@ func TestRequestsWithoutMeterIsNoOp(t *testing.T) {
 	store := newTestStore(t)
 	if _, err := store.EnsureImage(context.Background(), ref); err != nil {
 		t.Fatalf("EnsureImage: %v", err)
+	}
+}
+
+// collectSize returns the ate.imagecache.size value and whether the
+// collection observed one, checking its shape. The collection must not fail.
+func collectSize(t *testing.T, reader *sdkmetric.ManualReader) (int64, bool) {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != sizeMetric {
+				continue
+			}
+			if m.Unit != "By" {
+				t.Errorf("unit = %q, want By", m.Unit)
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if !ok {
+				t.Fatalf("data type = %T, want Sum[int64]", m.Data)
+			}
+			if sum.IsMonotonic {
+				t.Error("IsMonotonic = true, want false (an updowncounter)")
+			}
+			if len(sum.DataPoints) == 0 {
+				return 0, false
+			}
+			if len(sum.DataPoints) != 1 || sum.DataPoints[0].Attributes.Len() != 0 {
+				t.Fatalf("data points = %+v, want one with no labels", sum.DataPoints)
+			}
+			return sum.DataPoints[0].Value, true
+		}
+	}
+	return 0, false
+}
+
+// layerAllocatedSum reads every layer's allocated file directly, as a check
+// on the metric that shares none of its code.
+func layerAllocatedSum(t *testing.T, store *Store) int64 {
+	t.Helper()
+	entries, err := os.ReadDir(store.layersDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var total int64
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(store.layersDir(), entry.Name(), layerAllocatedFileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		total += n
+	}
+	return total
+}
+
+// TestSizeIsMeasuredOnCollection checks the size follows pulls and evictions
+// on the next collection, with no eviction loop involved.
+func TestSizeIsMeasuredOnCollection(t *testing.T) {
+	_, host := newTestRegistry(t)
+	ref := host + "/test/size:latest"
+	pushOneLayerImage(t, ref)
+
+	store, reader := newMeteredStore(t, WithMinAge(0))
+	ctx := context.Background()
+
+	if got, ok := collectSize(t, reader); !ok || got != 0 {
+		t.Errorf("empty cache size = %d, %t, want 0, true", got, ok)
+	}
+	if _, err := store.EnsureImage(ctx, ref); err != nil {
+		t.Fatalf("EnsureImage: %v", err)
+	}
+	want := layerAllocatedSum(t, store)
+	if want == 0 {
+		t.Fatal("allocated files sum to 0 after a pull, want the layer's size")
+	}
+	if got, ok := collectSize(t, reader); !ok || got != want {
+		t.Errorf("size after pull = %d, %t, want %d, true", got, ok, want)
+	}
+	if _, err := store.EvictUnused(ctx, want, false); err != nil {
+		t.Fatalf("EvictUnused: %v", err)
+	}
+	if got, ok := collectSize(t, reader); !ok || got != 0 {
+		t.Errorf("size after evicting everything = %d, %t, want 0, true", got, ok)
+	}
+}
+
+// TestSizeLeavesOutUnmeasuredLayers checks that a collection never walks a
+// layer with no allocated file, and counts it once CacheSize has measured it,
+// as the GC pass does.
+func TestSizeLeavesOutUnmeasuredLayers(t *testing.T) {
+	_, host := newTestRegistry(t)
+	ref := host + "/test/unmeasured:latest"
+	pushOneLayerImage(t, ref)
+
+	store, reader := newMeteredStore(t)
+	img, err := store.EnsureImage(context.Background(), ref)
+	if err != nil {
+		t.Fatalf("EnsureImage: %v", err)
+	}
+	want := layerAllocatedSum(t, store)
+	if err := os.Remove(filepath.Join(img.LayerDirs[0], layerAllocatedFileName)); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, ok := collectSize(t, reader); !ok || got != 0 {
+		t.Errorf("size with the layer unmeasured = %d, %t, want 0, true", got, ok)
+	}
+	if _, err := store.CacheSize(); err != nil {
+		t.Fatalf("CacheSize: %v", err)
+	}
+	if got, ok := collectSize(t, reader); !ok || got != want {
+		t.Errorf("size after CacheSize measured the layer = %d, %t, want %d, true", got, ok, want)
+	}
+}
+
+// TestSizeCollectionSurvivesUnreadablePool checks that a pool the callback
+// can't list observes nothing and reports the error, without failing the
+// collection.
+func TestSizeCollectionSurvivesUnreadablePool(t *testing.T) {
+	var handled []error
+	previous := otel.GetErrorHandler()
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) { handled = append(handled, err) }))
+	t.Cleanup(func() { otel.SetErrorHandler(previous) })
+
+	store, reader := newMeteredStore(t)
+	if err := os.RemoveAll(store.layersDir()); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := collectSize(t, reader); ok {
+		t.Errorf("size with no layer pool = %d, want no observation", got)
+	}
+	if len(handled) != 1 || !errors.Is(handled[0], fs.ErrNotExist) {
+		t.Errorf("errors reported to otel.Handle = %v, want one for the missing pool", handled)
 	}
 }
