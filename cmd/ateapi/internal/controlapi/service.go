@@ -21,6 +21,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/api/objectstore/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/actorhook"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/cmd/ateapi/internal/workercache"
 	"go.ate.dev/substrate/internal/localca"
@@ -58,6 +59,22 @@ type RPCService struct {
 
 var _ ateapi.ControlServer = (*RPCService)(nil)
 
+// ServiceOption customizes an RPCService constructed by NewRPCService.
+type ServiceOption func(*RPCService)
+
+// WithActorHooks configures the API actor hook client used by CreateActor,
+// UpdateActor, and DeleteActor.
+func WithActorHooks(hooks actorhook.Hooks) ServiceOption {
+	return func(s *RPCService) {
+		if impl, ok := s.impl.(*ServiceImpl); ok {
+			impl.hooks = hooks
+		}
+		if s.actorWorkflow != nil {
+			s.actorWorkflow.hooks = hooks
+		}
+	}
+}
+
 // VolumePluginRegistry defines the interface for dynamic CSI plugin resolution.
 // Callers must invoke the returned release function when finished with the plugin.
 type VolumePluginRegistry interface {
@@ -93,6 +110,7 @@ func NewRPCService(
 	actorIDCAPool localca.Pool,
 	snapshotLocation string,
 	gates *preview.Gates,
+	opts ...ServiceOption,
 ) (*RPCService, *ServiceImpl) {
 	impl := newServiceImpl(persistence, gates)
 	impl.clusterSnapshotLocation = snapshotLocation
@@ -112,6 +130,11 @@ func NewRPCService(
 	s.actorWorkflow = NewActorWorkflow(impl, workerCache, dialer, instruments, egressGatewayAddress, s, objectStorePlugin, gates)
 	s.actorWorkflow.clusterSnapshotLocation = snapshotLocation
 	s.workerWorkflow = NewWorkerWorkflow(impl, dialer, gates)
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
 	return s, impl
 }
 
@@ -182,6 +205,7 @@ type ServiceImpl struct {
 	clusterSnapshotLocation string
 
 	gates *preview.Gates
+	hooks actorhook.Hooks
 }
 
 var _ store.Interface = (*ServiceImpl)(nil)

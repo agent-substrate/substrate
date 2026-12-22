@@ -27,6 +27,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/api/objectstore/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/actorhook"
 	"go.ate.dev/substrate/cmd/ateapi/internal/apiauthn"
 	"go.ate.dev/substrate/cmd/ateapi/internal/authz"
 	"go.ate.dev/substrate/cmd/ateapi/internal/controlapi"
@@ -93,6 +94,7 @@ type Config struct {
 	TemplateReconcilerWorkers   int
 	IncludeErrorDebugInfo       bool
 	PreviewGates                *preview.Gates
+	ActorHooks                  actorhook.Hooks
 
 	Meter metric.Meter
 }
@@ -116,6 +118,9 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 	}
 	if cfg.PreviewGates == nil {
 		return nil, fmt.Errorf("PreviewGates must be set")
+	}
+	if cfg.ActorHooks != nil && !cfg.PreviewGates.IsEnabled(preview.GateAPIActorHooks) {
+		return nil, fmt.Errorf("ActorHooks requires the %s preview gate to be enabled", preview.GateAPIActorHooks)
 	}
 
 	workerCache := workercache.New(cfg.Store, 5*time.Minute)
@@ -163,6 +168,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		cfg.ActorIDCAs,
 		cfg.SnapshotLocation,
 		cfg.PreviewGates,
+		controlapi.WithActorHooks(cfg.ActorHooks),
 	)
 
 	methodGates, err := controlapi.PreviewMethodGates(ateapi.File_api_ateapi_v1_ateapi_proto.Services())
