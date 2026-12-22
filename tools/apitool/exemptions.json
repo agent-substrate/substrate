@@ -1,5 +1,10 @@
 [
   {
+    "rule": "custom-request-options",
+    "subject": "substrate.ateapi.v1.Control.SuspendActor",
+    "message": "request field \"options\" is substrate.ateapi.v1.SuspendOptions, want substrate.ateapi.v1.SuspendActorRequest.Options"
+  },
+  {
     "rule": "documented",
     "subject": "substrate.ateapi.v1.Actor",
     "message": "message has no doc comment"
