@@ -18,8 +18,9 @@
 # pods, worker pools, system workloads, recent events, current logs, and
 # previous container logs.
 #
-# Used by .github/workflows/pr-workflow.yaml and
-# .github/workflows/upgrade-e2e.yaml. Every command is best effort.
+# Used by .github/workflows/pr-workflow.yaml,
+# .github/workflows/upgrade-e2e.yaml and
+# .github/workflows/byo-ingress-e2e.yaml. Every command is best effort.
 
 set -o nounset -o pipefail
 

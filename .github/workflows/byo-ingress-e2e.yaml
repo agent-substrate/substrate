@@ -1,0 +1,145 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Installs by ate-setup on a kind cluster without atenet-router, runs a copy
+# of atenet-router in another namespace, and checks that the copy serves an
+# actor. It then sends ingress tests of the networking suite through the copy.
+# Runs nightly on main, on a pull request that changes a file of its path
+# list, and on demand.
+name: byo-ingress-e2e
+on:
+  schedule:
+    - cron: '13 6 * * *'
+  pull_request:
+    # The files of the lane, the manifest that it copies, and the client that
+    # it aims at the copy.
+    paths:
+      - '.github/workflows/byo-ingress-e2e.yaml'
+      - '.github/scripts/byo-ingress-e2e/**'
+      - '.github/scripts/upgrade-e2e/enable-kvm.sh'
+      - '.github/scripts/dump-diagnostics.sh'
+      - 'internal/e2e/byoingress/**'
+      - 'internal/e2e/ingressrouter.go'
+      - 'internal/e2e/router_client.go'
+      - 'manifests/ate-install/atenet-router.yaml'
+  workflow_dispatch:
+permissions:
+  contents: read
+# The event is in the group, so a run on demand and a nightly run do not wait
+# for each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  byo-ingress:
+    if: github.event_name != 'schedule' || github.repository == 'agent-substrate/substrate'
+    name: BYO ingress e2e (${{ matrix.sandbox }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        sandbox: [gvisor, microvm]
+    env:
+      # Points the suites at the counter-microvm fixture. Empty means gVisor.
+      E2E_SANDBOX_CLASS: ${{ matrix.sandbox == 'microvm' && 'microvm' || '' }}
+      ARTIFACTS: ${{ github.workspace }}/_artifacts
+      DOCKERHUB_MIRROR: https://mirror.gcr.io
+      # Read the envoy-dataplane build cache that ci.yaml writes on main.
+      DOCKER_BUILD_FLAGS: --cache-from type=gha,scope=envoy-dataplane
+      # The suite runs a copy of atenet-router as the ingress router and keeps it.
+      # These two aim the five ingress tests of the networking suite at the copy.
+      E2E_INGRESS_ROUTER_NAMESPACE: ate-e2e-byo-router
+      E2E_INGRESS_ROUTER_SERVICE: byo-router
+    steps:
+    - name: Checkout
+      uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+    - name: Configure Docker Hub mirror
+      run: .github/scripts/configure-docker-mirror.sh
+    - name: Setup Go
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version-file: 'go.mod'
+        # setup-go saves from any ref. This workflow restores the cache that
+        # pr-workflow saves from main, and saves none.
+        cache: false
+    - name: Restore Go build cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: e2e-go-${{ runner.os }}-${{ github.sha }}
+        restore-keys: e2e-go-${{ runner.os }}-
+    - name: Set up Docker Buildx
+      # The docker-container driver is what can use the GitHub Actions cache.
+      # Host networking and plain HTTP let it push to the kind registry.
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        driver-opts: |
+          image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          network=host
+        buildkitd-config-inline: |
+          [registry."localhost:5001"]
+            http = true
+          [registry."docker.io"]
+            mirrors = ["mirror.gcr.io"]
+    - name: Expose GitHub runtime to buildx
+      # buildx's gha cache backend reads these from the environment, but the
+      # runner only passes them to actions, not to run steps.
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      with:
+        script: |
+          for (const [key, value] of Object.entries(process.env)) {
+            if (key.startsWith('ACTIONS_')) core.exportVariable(key, value);
+          }
+    - name: Restore microVM assets
+      if: matrix.sandbox == 'microvm'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        # ate-setup assembles the assets when the cache has none.
+        path: bin/microvm-assets
+        key: microvm-assets-${{ hashFiles('manifests/ate-install/sandboxconfig-microvm.yaml.tmpl') }}
+    - name: Enable KVM
+      if: matrix.sandbox == 'microvm'
+      run: .github/scripts/upgrade-e2e/enable-kvm.sh
+    - name: Create cluster
+      run: hack/create-kind-cluster.sh
+    - name: Install without atenet-router
+      run: .github/scripts/byo-ingress-e2e/install-ate-setup.sh ${{ matrix.sandbox }}
+    - name: Run the suite
+      env:
+        E2E_JUNIT_FILE: ${{ github.workspace }}/_artifacts/e2e-byo-ingress-${{ matrix.sandbox }}.xml
+      # The install enables no preview gates, and CI has to say so.
+      run: hack/run-e2e-kind.sh ./internal/e2e/byoingress -args --no-color --preview=""
+    - name: Run ingress tests through the router copy
+      env:
+        E2E_JUNIT_FILE: ${{ github.workspace }}/_artifacts/e2e-byo-ingress-router-${{ matrix.sandbox }}.xml
+      run: .github/scripts/byo-ingress-e2e/run-router-tests.sh
+    - name: Require the suite to have run tests
+      if: always()
+      run: go -C tools/junittool run . verify -manifest "${ARTIFACTS}/expected-junit.txt"
+    - name: Summarize test failures
+      if: always()
+      run: go -C tools/junittool run . report "${ARTIFACTS}"
+    - name: Upload test results
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: test-results-byo-ingress-e2e-${{ matrix.sandbox }}
+        path: ${{ env.ARTIFACTS }}
+        if-no-files-found: error
+    - name: Dump diagnostics on failure
+      if: failure()
+      run: .github/scripts/dump-diagnostics.sh
