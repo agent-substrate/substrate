@@ -255,15 +255,17 @@ func SharedRootfsDir(restoreID, cid string) string {
 }
 
 // StageMergedRootfs mounts a single host overlay at SharedRootfsDir(restoreID, cid)
-// using spec.LowerDirs (or bundleRootfs when spec is nil) as read-only lowers
-// and upper/work under upperBase as the actor's writable upper. Keeping this to
-// one host overlay ensures a plugin-supplied Rootfs.dir that is itself one
-// overlayfs deep stays within Linux's FILESYSTEM_MAX_STACK_DEPTH (2).
+// using etcPatchDir (when non-empty, topmost at depth 0) and spec.LowerDirs
+// (or bundleRootfs when spec is nil) as read-only lowers and upper/work under
+// upperBase as the actor's writable upper. Keeping this to one host overlay
+// ensures a plugin-supplied Rootfs.dir that is itself one overlayfs deep stays
+// within Linux's FILESYSTEM_MAX_STACK_DEPTH (2), while etcPatchDir supplies
+// fresh guest /etc files on both boot and restore without writing to upper.
 //
 // The merged path is identical on every node — find-paths migration re-opens the
 // guest's open files by path — given a deterministic image unpack plus the upper
 // re-materialized from the snapshot tar (see cmd/ateworker-microvm/rootfsupper.go).
-func StageMergedRootfs(ctx context.Context, bundleRootfs string, spec *imagecache.OverlaySpec, upperBase, name, restoreID, cid string, skipDirFixups bool) error {
+func StageMergedRootfs(ctx context.Context, bundleRootfs string, spec *imagecache.OverlaySpec, etcPatchDir, upperBase, name, restoreID, cid string, isRestore bool) error {
 	if name == "" || cid == "" {
 		return fmt.Errorf("StageMergedRootfs: empty container name or id")
 	}
@@ -283,7 +285,7 @@ func StageMergedRootfs(ctx context.Context, bundleRootfs string, spec *imagecach
 	if err != nil {
 		return err
 	}
-	if err := imagecache.MountBundleMergedRootfs(dst, spec, bundleRootfs, upper, work, skipDirFixups); err != nil {
+	if err := imagecache.MountBundleMergedRootfs(dst, spec, bundleRootfs, etcPatchDir, upper, work, isRestore); err != nil {
 		return fmt.Errorf("mounting merged rootfs overlay at %q: %w", dst, err)
 	}
 	// Ensure the standard OCI mountpoints exist even for minimal images: the container

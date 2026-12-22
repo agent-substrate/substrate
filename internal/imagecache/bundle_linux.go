@@ -136,12 +136,17 @@ func PrepareBundle(bundlePath string) (*OverlaySpec, error) {
 }
 
 // MountBundleMergedRootfs mounts a single host overlayfs at mountpoint using
-// spec.LowerDirs (or fallbackLower when spec is nil) as the read-only lower
-// and upper/work as the writable upper, with metacopy=off, index=off, volatile,
-// nosuid, and nodev. It creates spec.ExtraDirs and, unless skipDirFixups is
-// set (for restores whose upper already carries actor mutations), repairs
-// implicit directory metadata for spec.StoreLayers.
-func MountBundleMergedRootfs(mountpoint string, spec *OverlaySpec, fallbackLower, upper, work string, skipDirFixups bool) (retErr error) {
+// etcPatchDir (when non-empty, placed topmost at depth 0) and spec.LowerDirs
+// (or fallbackLower when spec is nil) as the read-only lowers and upper/work as
+// the writable upper, with metacopy=off, index=off, volatile, nosuid, and nodev.
+//
+// On cold boot (isRestore == false), it creates spec.ExtraDirs and repairs
+// implicit directory metadata for spec.StoreLayers. On restore (isRestore ==
+// true), it skips any extra dir or implicit dir fixup that upper already
+// contains, shadows with a whiteout/non-directory, or hides under an opaque
+// directory, preserving actor mutations while keeping pre-existing snapshots
+// and untouched implicit dirs intact.
+func MountBundleMergedRootfs(mountpoint string, spec *OverlaySpec, fallbackLower, etcPatchDir, upper, work string, isRestore bool) (retErr error) {
 	mounted := false
 	defer func() {
 		if retErr != nil && mounted {
@@ -150,10 +155,15 @@ func MountBundleMergedRootfs(mountpoint string, spec *OverlaySpec, fallbackLower
 	}()
 
 	var lowers []string
+	if etcPatchDir != "" {
+		lowers = append(lowers, etcPatchDir)
+	}
 	if spec == nil {
-		lowers = []string{fallbackLower}
+		if fallbackLower != "" {
+			lowers = append(lowers, fallbackLower)
+		}
 	} else if len(spec.LowerDirs) > 0 {
-		lowers = overlayLowerDirs(spec.LowerDirs)
+		lowers = append(lowers, overlayLowerDirs(spec.LowerDirs)...)
 	}
 
 	if len(lowers) == 0 {
@@ -168,7 +178,15 @@ func MountBundleMergedRootfs(mountpoint string, spec *OverlaySpec, fallbackLower
 			return fmt.Errorf("while setting nosuid,nodev on %q: %w", mountpoint, err)
 		}
 		if spec != nil {
-			return createExtraDirs(mountpoint, spec.ExtraDirs)
+			extraDirs := spec.ExtraDirs
+			if isRestore {
+				var err error
+				extraDirs, err = filterRestoreExtraDirs(upper, extraDirs)
+				if err != nil {
+					return err
+				}
+			}
+			return createExtraDirs(mountpoint, extraDirs)
 		}
 		return nil
 	}
@@ -185,19 +203,145 @@ func MountBundleMergedRootfs(mountpoint string, spec *OverlaySpec, fallbackLower
 	if spec == nil {
 		return nil
 	}
-	if err := createExtraDirs(mountpoint, spec.ExtraDirs); err != nil {
-		return err
+	extraDirs := spec.ExtraDirs
+	if isRestore {
+		var err error
+		extraDirs, err = filterRestoreExtraDirs(upper, extraDirs)
+		if err != nil {
+			return err
+		}
 	}
-	if !skipDirFixups && len(spec.StoreLayers) > 0 {
-		fixups, err := resolveImplicitDirFixups(spec.StoreLayers)
+	var fixups []dirFixup
+	if len(spec.StoreLayers) > 0 {
+		var err error
+		fixups, err = resolveImplicitDirFixups(spec.StoreLayers)
 		if err != nil {
 			return fmt.Errorf("while resolving implicit dir metadata: %w", err)
 		}
+		// Filter against the pristine restored upper before createExtraDirs
+		// can copy up an untouched parent directory with broken Store modes.
+		if isRestore {
+			fixups, err = filterRestoreDirFixups(upper, fixups)
+			if err != nil {
+				return fmt.Errorf("while filtering implicit dir metadata against upper: %w", err)
+			}
+		}
+	}
+	if len(fixups) > 0 {
 		if err := applyDirFixups(mountpoint, fixups); err != nil {
 			return fmt.Errorf("while repairing implicit dir metadata: %w", err)
 		}
 	}
+	if err := createExtraDirs(mountpoint, extraDirs); err != nil {
+		return err
+	}
 	return nil
+}
+
+// filterRestoreExtraDirs returns the subset of extraDirs that upper does not
+// already contain, shadow with a whiteout or non-directory, or hide behind an
+// opaque parent directory.
+func filterRestoreExtraDirs(upperPath string, extraDirs []string) ([]string, error) {
+	if len(extraDirs) == 0 {
+		return nil, nil
+	}
+	upperRoot, err := os.OpenRoot(upperPath)
+	if err != nil {
+		return nil, fmt.Errorf("while opening overlay upper %q: %w", upperPath, err)
+	}
+	defer upperRoot.Close()
+
+	out := make([]string, 0, len(extraDirs))
+	for _, d := range extraDirs {
+		rel := strings.TrimPrefix(d, "/")
+		if rel == "" {
+			continue
+		}
+		if !filepath.IsLocal(rel) {
+			return nil, fmt.Errorf("extra dir %q escapes the rootfs", d)
+		}
+		touched, err := upperTouchesOrHides(upperRoot, rel)
+		if err != nil {
+			return nil, fmt.Errorf("while checking upper for extra dir %q: %w", rel, err)
+		}
+		if !touched {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+// filterRestoreDirFixups drops implicit directory fixups whose path is already
+// present in upper, shadowed by a non-directory/whiteout, or hidden beneath an
+// opaque directory in upper.
+func filterRestoreDirFixups(upperPath string, fixups []dirFixup) ([]dirFixup, error) {
+	if len(fixups) == 0 {
+		return nil, nil
+	}
+	upperRoot, err := os.OpenRoot(upperPath)
+	if err != nil {
+		return nil, fmt.Errorf("while opening overlay upper %q: %w", upperPath, err)
+	}
+	defer upperRoot.Close()
+
+	out := make([]dirFixup, 0, len(fixups))
+	for _, f := range fixups {
+		touched, err := upperTouchesOrHides(upperRoot, f.Path)
+		if err != nil {
+			return nil, fmt.Errorf("while checking upper for %q: %w", f.Path, err)
+		}
+		if !touched {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+// upperTouchesOrHides reports whether upperRoot already has an entry at rel,
+// has a non-directory (including a whiteout char device or symlink) at any
+// prefix of rel, or has an opaque directory hiding a missing descendant of rel.
+func upperTouchesOrHides(upperRoot *os.Root, rel string) (bool, error) {
+	parts := strings.Split(filepath.ToSlash(filepath.Clean(rel)), "/")
+	ancestorOpaque := false
+	for i := range parts {
+		prefix := strings.Join(parts[:i+1], "/")
+		fi, err := upperRoot.Lstat(prefix)
+		if errors.Is(err, os.ErrNotExist) {
+			return ancestorOpaque, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if i == len(parts)-1 || !fi.IsDir() {
+			return true, nil
+		}
+		if !ancestorOpaque {
+			opaque, err := isOpaqueDir(upperRoot, prefix)
+			if err != nil {
+				return false, err
+			}
+			ancestorOpaque = opaque
+		}
+	}
+	return false, nil
+}
+
+// isOpaqueDir reports whether rel inside upperRoot carries trusted.overlay.opaque=y.
+func isOpaqueDir(upperRoot *os.Root, rel string) (bool, error) {
+	f, err := upperRoot.Open(rel)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	var buf [8]byte
+	n, err := unix.Fgetxattr(int(f.Fd()), "trusted.overlay.opaque", buf[:])
+	if err != nil {
+		if errors.Is(err, unix.ENODATA) || errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
+			return false, nil
+		}
+		return false, err
+	}
+	return string(buf[:n]) == "y", nil
 }
 
 // setupImageVolumes exposes each image volume's contents read-only at its

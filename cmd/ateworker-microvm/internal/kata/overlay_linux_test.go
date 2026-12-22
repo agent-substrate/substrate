@@ -256,19 +256,30 @@ func TestStageMergedRootfs_OverlayBackedLower(t *testing.T) {
 	restoreID := "test-overlay-depth-" + filepath.Base(t.TempDir())
 	t.Cleanup(func() { CleanupSandboxState(t.Context(), restoreID) })
 	upperBase := t.TempDir()
+	etcPatch := t.TempDir()
+	if err := os.Mkdir(filepath.Join(etcPatch, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(etcPatch, "etc", "resolv.conf"), []byte("nameserver 169.254.17.1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	spec := &imagecache.OverlaySpec{
 		LowerDirs: []string{pluginRootfs},
 		ExtraDirs: []string{"/workspace"},
 	}
 
-	if err := StageMergedRootfs(t.Context(), "", spec, upperBase, "app", restoreID, "c_app", false); err != nil {
+	if err := StageMergedRootfs(t.Context(), "", spec, etcPatch, upperBase, "app", restoreID, "c_app", false); err != nil {
 		t.Fatalf("StageMergedRootfs over overlay-backed lower: %v", err)
 	}
 
 	merged := SharedRootfsDir(restoreID, "c_app")
-	for _, want := range []string{"base.txt", "top.txt", "workspace", "proc", "sys", "dev"} {
+	for _, want := range []string{"base.txt", "top.txt", "workspace", "etc/resolv.conf", "proc", "sys", "dev"} {
 		if _, err := os.Stat(filepath.Join(merged, want)); err != nil {
 			t.Errorf("stat %q in merged rootfs: %v", want, err)
 		}
+	}
+	upper, _ := UpperWorkDirs(upperBase, "app")
+	if _, err := os.Lstat(filepath.Join(upper, "etc", "resolv.conf")); !os.IsNotExist(err) {
+		t.Errorf("etc/resolv.conf should come from etcPatch, not upper (err=%v)", err)
 	}
 }

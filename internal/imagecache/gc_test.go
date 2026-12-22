@@ -577,3 +577,73 @@ func TestConcurrentEnsureImageAndEvict(t *testing.T) {
 		}
 	}
 }
+
+// Provider-backed v2 specs (StoreLayers empty, LowerDirs set) do not read from
+// the local Store and must not pin unused Store layers against eviction.
+func TestEvictUnusedProviderSpecDoesNotPinStore(t *testing.T) {
+	_, host := newTestRegistry(t)
+	refRootfs := host + "/test/provider-rootfs:latest"
+	refVol := host + "/test/provider-vol:latest"
+	refStore := host + "/test/store-rootfs:latest"
+	for _, r := range []string{refRootfs, refVol, refStore} {
+		pushImage(t, r, v1.Config{}, layerFromEntries(t, []tarEntry{
+			{name: "f", typeflag: tar.TypeReg, mode: 0o644, body: r + strings.Repeat("p", 1024)},
+		}))
+	}
+
+	actorsDir := t.TempDir()
+	store := newTestStore(t, WithActorsDir(actorsDir))
+	imgRootfs := mustEnsure(t, store, refRootfs)
+	imgVol := mustEnsure(t, store, refVol)
+	imgStore := mustEnsure(t, store, refStore)
+
+	// Bundle A uses provider-backed rootfs and image volume with the same digests
+	// that happen to exist in the Store.
+	bundleA := filepath.Join(actorsDir, "actor-provider", "bundles", "main")
+	if err := os.MkdirAll(bundleA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteSpec(bundleA, &OverlaySpec{
+		ImageDigest: imgRootfs.Digest.String(),
+		LowerDirs:   []string{"/var/lib/ate/image-provider/rootfs-a"},
+		ImageVolumes: []ImageVolumeOverlay{{
+			Name:        "vol",
+			ImageDigest: imgVol.Digest.String(),
+			LowerDirs:   []string{"/var/lib/ate/image-provider/vol-a"},
+		}},
+	}); err != nil {
+		t.Fatalf("WriteSpec provider bundle: %v", err)
+	}
+
+	// Bundle B uses Store-backed rootfs and must remain pinned.
+	bundleB := filepath.Join(actorsDir, "actor-store", "bundles", "main")
+	if err := os.MkdirAll(bundleB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteSpec(bundleB, &OverlaySpec{
+		ImageDigest: imgStore.Digest.String(),
+		StoreLayers: imgStore.LayerDirs,
+	}); err != nil {
+		t.Fatalf("WriteSpec store bundle: %v", err)
+	}
+
+	backdateStore(t, store, 3*time.Hour)
+	stats, err := store.EvictUnused(context.Background(), math.MaxInt64, false)
+	if err != nil {
+		t.Fatalf("EvictUnused: %v", err)
+	}
+	if stats.EvictedImages != 2 {
+		t.Errorf("EvictedImages = %d, want 2 (provider rootfs + provider volume evicted)", stats.EvictedImages)
+	}
+	if stats.RootedImages != 1 {
+		t.Errorf("RootedImages = %d, want 1 (only Store-backed bundle)", stats.RootedImages)
+	}
+	for _, evicted := range []*Image{imgRootfs, imgVol} {
+		if _, err := os.Stat(store.recordPath(evicted.Digest)); !os.IsNotExist(err) {
+			t.Errorf("provider-backed digest %s was pinned in Store", evicted.Digest)
+		}
+	}
+	if _, err := os.Stat(store.recordPath(imgStore.Digest)); err != nil {
+		t.Errorf("Store-backed digest %s was evicted: %v", imgStore.Digest, err)
+	}
+}

@@ -697,16 +697,25 @@ func (s *AteWorkerService) buildActorContainers(actorUID string, actorDirs *atew
 func (s *AteWorkerService) stageMergedRootfs(ctx context.Context, rr resolvedRuntime, id string, actorDirs *ateworkerpb.ActorDirs, ctrs []actorContainer, containers []*ateworkerpb.Container, procAttr *syscall.SysProcAttr, isRestore bool) (*child.Process, error) {
 	upperBase := rootfsUpperDir(actorDirs)
 	for _, c := range ctrs {
-		if err := kata.StageMergedRootfs(ctx, c.bundleRootfs, c.overlaySpec, upperBase, c.name, id, c.id, isRestore); err != nil {
-			return nil, fmt.Errorf("while staging merged rootfs for %q: %w", c.name, err)
+		// Stage guest /etc/resolv.conf and /etc/hosts in a depth-0 lowerdir+
+		// above the image layers and below upper on both boot and restore. This
+		// keeps pre-existing snapshots working, refreshes pod DNS on restore,
+		// preserves actor edits in upper, and leaves rootfs-upper clean.
+		etcPatch := filepath.Join(c.bundle, "etc-patch")
+		if err := os.RemoveAll(etcPatch); err != nil {
+			return nil, fmt.Errorf("while clearing guest /etc patch dir for %q: %w", c.name, err)
 		}
-		// Set guest DNS and hosts on cold boot only: on MEMORY and ROOTFS
-		// restores, the restored upper already carries them along with any
-		// actor edits, so writing through the merged mount would clobber them.
-		if !isRestore {
-			if err := actornet.WriteRootfsEtcFiles(kata.SharedRootfsDir(id, c.id), ocispec.Hostname); err != nil {
-				return nil, fmt.Errorf("while writing guest /etc files for %q: %w", c.name, err)
-			}
+		if err := os.MkdirAll(etcPatch, 0o755); err != nil {
+			return nil, fmt.Errorf("while creating guest /etc patch dir for %q: %w", c.name, err)
+		}
+		if err := os.Chmod(etcPatch, 0o755); err != nil {
+			return nil, fmt.Errorf("while setting mode of guest /etc patch dir for %q: %w", c.name, err)
+		}
+		if err := actornet.WriteRootfsEtcFiles(etcPatch, ocispec.Hostname); err != nil {
+			return nil, fmt.Errorf("while writing guest /etc files for %q: %w", c.name, err)
+		}
+		if err := kata.StageMergedRootfs(ctx, c.bundleRootfs, c.overlaySpec, etcPatch, upperBase, c.name, id, c.id, isRestore); err != nil {
+			return nil, fmt.Errorf("while staging merged rootfs for %q: %w", c.name, err)
 		}
 		for _, vm := range c.imageMounts {
 			src := imagecache.ImageVolumeMountPath(c.bundle, vm.GetName())

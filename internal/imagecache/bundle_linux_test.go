@@ -827,3 +827,172 @@ func TestUnmount_RealMounts(t *testing.T) {
 		})
 	}
 }
+
+func TestFilterRestoreExtraDirsAndFixups(t *testing.T) {
+	upper := t.TempDir()
+	// Actor modified /tmp (dir in upper), replaced /work with a file, replaced
+	// /linkdir with a symlink, replaced /parent with a file, and created a normal
+	// non-opaque /var dir (leaving /var/lib untouched).
+	if err := os.Mkdir(filepath.Join(upper, "tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(upper, "work"), []byte("file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/elsewhere", filepath.Join(upper, "linkdir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(upper, "parent"), []byte("not-a-dir"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(upper, "var"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	gotExtra, err := filterRestoreExtraDirs(upper, []string{
+		"/run/ate",
+		"/work",
+		"/linkdir",
+		"/linkdir/sub",
+		"/parent/child",
+		"/var/lib",
+	})
+	if err != nil {
+		t.Fatalf("filterRestoreExtraDirs: %v", err)
+	}
+	wantExtra := []string{"/run/ate", "/var/lib"}
+	if !slices.Equal(gotExtra, wantExtra) {
+		t.Errorf("filterRestoreExtraDirs = %v, want %v", gotExtra, wantExtra)
+	}
+
+	fixups := []dirFixup{
+		{Path: "tmp", Mode: 0o777 | os.ModeSticky},
+		{Path: "root", Mode: 0o700},
+		{Path: "work", Mode: 0o755},
+		{Path: "linkdir/sub", Mode: 0o755},
+		{Path: "parent/child", Mode: 0o755},
+		{Path: "var/lib", Mode: 0o750},
+	}
+	gotFixups, err := filterRestoreDirFixups(upper, fixups)
+	if err != nil {
+		t.Fatalf("filterRestoreDirFixups: %v", err)
+	}
+	var gotPaths []string
+	for _, f := range gotFixups {
+		gotPaths = append(gotPaths, f.Path)
+	}
+	wantPaths := []string{"root", "var/lib"}
+	if !slices.Equal(gotPaths, wantPaths) {
+		t.Errorf("filterRestoreDirFixups paths = %v, want %v", gotPaths, wantPaths)
+	}
+}
+
+func TestMountBundleMergedRootfs_EtcPatchAndRestore(t *testing.T) {
+	roottest.Require(t, "mounting overlayfs requires root")
+
+	// Base declares /tmp as 1777 and /root as 0700; top creates both implicitly as 0755.
+	base := makeLayer(t, map[string]os.FileMode{
+		"tmp":  0o777 | os.ModeSticky,
+		"root": 0o700,
+		"etc":  0o755,
+	}, nil)
+	if err := os.WriteFile(filepath.Join(base, layerFSDirName, "etc", "resolv.conf"), []byte("nameserver 8.8.8.8\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	top := makeLayer(t, map[string]os.FileMode{
+		"tmp":  0o755,
+		"root": 0o755,
+	}, []string{"tmp", "root"})
+
+	etcPatch := t.TempDir()
+	if err := os.Mkdir(filepath.Join(etcPatch, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(etcPatch, "etc", "resolv.conf"), []byte("nameserver 169.254.17.1\nsearch pod-b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := &OverlaySpec{
+		LowerDirs:   []string{filepath.Join(base, layerFSDirName), filepath.Join(top, layerFSDirName)},
+		StoreLayers: []string{base, top},
+		ExtraDirs:   []string{"/run/ate", "/root/work", "/workspace", "/replaced", "/opaque/sub"},
+	}
+
+	t.Run("cold boot uses etcPatch without polluting upper", func(t *testing.T) {
+		mnt, upper, work := t.TempDir(), t.TempDir(), t.TempDir()
+		if err := MountBundleMergedRootfs(mnt, spec, "", etcPatch, upper, work, false); err != nil {
+			t.Fatalf("MountBundleMergedRootfs: %v", err)
+		}
+		t.Cleanup(func() { _ = unix.Unmount(mnt, unix.MNT_DETACH) })
+
+		got, err := os.ReadFile(filepath.Join(mnt, "etc", "resolv.conf"))
+		if err != nil || string(got) != "nameserver 169.254.17.1\nsearch pod-b\n" {
+			t.Fatalf("merged resolv.conf = %q (%v)", got, err)
+		}
+		if _, err := os.Lstat(filepath.Join(upper, "etc", "resolv.conf")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("etc/resolv.conf leaked into upper (err=%v)", err)
+		}
+	})
+
+	t.Run("restore preserves actor mutations and repairs untouched implicit dirs", func(t *testing.T) {
+		// Simulate a restored upper where the actor:
+		// - chmodded /tmp to 0700 (but left /root untouched)
+		// - deleted /workspace (whiteout 0:0 char device)
+		// - replaced /replaced with a regular file
+		// - made /opaque an opaque directory (deleting /opaque/sub)
+		// - did NOT touch /etc/resolv.conf (so etcPatch refreshes it)
+		upper := t.TempDir()
+		if err := os.Mkdir(filepath.Join(upper, "tmp"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(upper, "replaced"), []byte("actor-file"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		upperRoot, err := os.OpenRoot(upper)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer upperRoot.Close()
+		if err := mknodWhiteout(upperRoot, "workspace"); err != nil {
+			t.Fatalf("mknodWhiteout: %v", err)
+		}
+		if err := setOpaque(upperRoot, "opaque"); err != nil {
+			t.Fatalf("setOpaque: %v", err)
+		}
+
+		mnt, work := t.TempDir(), t.TempDir()
+		if err := MountBundleMergedRootfs(mnt, spec, "", etcPatch, upper, work, true); err != nil {
+			t.Fatalf("MountBundleMergedRootfs restore: %v", err)
+		}
+		t.Cleanup(func() { _ = unix.Unmount(mnt, unix.MNT_DETACH) })
+
+		// Untouched /etc/resolv.conf comes from etcPatch.
+		if got, err := os.ReadFile(filepath.Join(mnt, "etc", "resolv.conf")); err != nil || !strings.Contains(string(got), "pod-b") {
+			t.Errorf("restored resolv.conf = %q (%v), want pod-b", got, err)
+		}
+		// Actor's /tmp 0700 override is preserved; untouched /root is repaired to 0700.
+		if fi, err := os.Lstat(filepath.Join(mnt, "tmp")); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Errorf("restored /tmp mode = %v (%v), want 0700", fi.Mode(), err)
+		}
+		if fi, err := os.Lstat(filepath.Join(mnt, "root")); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Errorf("restored /root mode = %v (%v), want 0700", fi.Mode(), err)
+		}
+		// Untouched /run/ate and /root/work are created without breaking /root's repaired 0700 mode.
+		if fi, err := os.Lstat(filepath.Join(mnt, "run", "ate")); err != nil || !fi.IsDir() {
+			t.Errorf("restored /run/ate = %v (%v), want dir", fi, err)
+		}
+		if fi, err := os.Lstat(filepath.Join(mnt, "root", "work")); err != nil || !fi.IsDir() {
+			t.Errorf("restored /root/work = %v (%v), want dir", fi, err)
+		}
+		// Whited-out /workspace and opaque-hidden /opaque/sub stay deleted; /replaced stays a file.
+		if _, err := os.Lstat(filepath.Join(mnt, "workspace")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("whited-out /workspace resurrected (err=%v)", err)
+		}
+		if _, err := os.Lstat(filepath.Join(mnt, "opaque", "sub")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("opaque-hidden /opaque/sub resurrected (err=%v)", err)
+		}
+		if got, err := os.ReadFile(filepath.Join(mnt, "replaced")); err != nil || string(got) != "actor-file" {
+			t.Errorf("/replaced = %q (%v), want actor-file", got, err)
+		}
+	})
+}

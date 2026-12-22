@@ -166,12 +166,18 @@ func (s *Store) InUse() (RootSet, error) {
 	return rs, errors.Join(errs...)
 }
 
-// addSpecRoots roots one bundle spec's image digests (including image volume
-// images), Store layers, and exact layer-set signatures.
+// addSpecRoots roots one bundle spec's Store image digests (including image
+// volume images), Store layers, and exact layer-set signatures. Provider-backed
+// entries (StoreLayers empty and LowerDirs set) do not read from the Store and
+// do not pin Store records or layers against eviction.
 func addSpecRoots(rs *RootSet, spec *OverlaySpec, bundle string, dbg bool) {
-	addImageRoots(rs, spec.ImageDigest, spec.StoreLayers, bundle, dbg)
+	if len(spec.StoreLayers) > 0 || len(spec.LowerDirs) == 0 {
+		addImageRoots(rs, spec.ImageDigest, spec.StoreLayers, bundle, dbg)
+	}
 	for _, vol := range spec.ImageVolumes {
-		addImageRoots(rs, vol.ImageDigest, vol.StoreLayers, bundle+"/volumes/"+vol.Name, dbg)
+		if len(vol.StoreLayers) > 0 || len(vol.LowerDirs) == 0 {
+			addImageRoots(rs, vol.ImageDigest, vol.StoreLayers, bundle+"/volumes/"+vol.Name, dbg)
+		}
 	}
 }
 

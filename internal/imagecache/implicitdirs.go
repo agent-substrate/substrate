@@ -153,7 +153,7 @@ func applyDirFixups(rootfsPath string, fixups []dirFixup) error {
 
 	for _, f := range fixups {
 		fi, err := root.Lstat(f.Path)
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			continue
 		} else if err != nil {
 			return fmt.Errorf("while checking %q: %w", f.Path, err)
