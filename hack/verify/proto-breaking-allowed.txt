@@ -1,0 +1,7 @@
+# Findings that hack/verify/proto-breaking.sh accepts. See its header comment.
+#
+# Only for APIs behind a preview gate. Put a comment naming the gate above each
+# entry. An entry is buf's message without the path:line:col: prefix:
+#
+#   # ExampleGate
+#   Field "3" with name "example" on message "Example" was deleted.
