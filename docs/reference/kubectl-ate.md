@@ -378,6 +378,7 @@ kubectl ate get external-volume <volume-name> [<volume-name> ...] -a <atespace>
 | `NAME` | The external volume's name, unique within its atespace. |
 | `DRIVER` | The CSI driver name, or `<none>` until the volume is provisioned. |
 | `VOLUME ID` | The volume's ID in the storage system, in the format the driver expects, or `<none>` until the volume is provisioned. |
+| `CAPACITY` | The size the driver reported when it provisioned the volume, with binary suffixes, such as `10Gi`. `<none>` until the volume is provisioned, or when the driver reports no size. |
 | `AGE` | Time elapsed since the external volume was created. |
 
 With `--usable-by <atespace>`, the command calls `ListUsableExternalVolumes` and prints only `ATESPACE` and `NAME` (volumes owned by `<atespace>`, shared with it by name, or shared with all atespaces). `--usable-by` requires `--preview` while `ExternalVolumes` is a preview feature and cannot be combined with `-a`, `-A`, or volume names.
