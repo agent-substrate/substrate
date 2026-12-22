@@ -41,8 +41,9 @@ contract). The flow, with the type hooks marked:
         matching alerts from status.json, and drop the copied env file so
         the next test can't inherit this one's cluster.
   4. Print a one-line status per test, then per-test details (out/uri
-     paths, plus stats.jsonl rows when --dest is unset), optional JUnit
-     XML, and exit non-zero if any test didn't complete.
+     paths, plus stats.jsonl rows when --dest is unset or --stats-query
+     is set), optional JUnit XML, and exit non-zero if any test didn't
+     complete.
 """
 
 import argparse
@@ -119,6 +120,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--out",
         default=None,
         help="Directory to write each test's status.json and stats.jsonl",
+    )
+    p.add_argument(
+        "--stats-query",
+        default=None,
+        metavar="FILTER",
+        help="jq query applied per line to each test's stats.jsonl results from the status ConfigMap",
     )
     p.add_argument(
         "--tests",
@@ -1022,6 +1029,8 @@ def main() -> None:
         # Checks BENCHMARK_METADATA only; cluster vars may not be set yet.
         run_metadata()
         check_env_files(tests, args, substrate_dir)
+        if args.stats_query is not None:
+            summary.validate_stats_query(args.stats_query)
     except (ValueError, ImportError) as e:
         sys.exit(str(e))
     if args.out:
@@ -1079,7 +1088,13 @@ def main() -> None:
     detail_blocks = [
         lines
         for item in results
-        if (lines := summary.render_test_details(item, stats=not args.dest))
+        if (
+            lines := summary.render_test_details(
+                item,
+                stats=not args.dest or args.stats_query is not None,
+                stats_query=args.stats_query,
+            )
+        )
     ]
     if detail_blocks:
         print("\n=== details ===", flush=True)

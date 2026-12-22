@@ -16,7 +16,45 @@
 
 from dataclasses import dataclass
 import json
+import subprocess
 from typing import Any
+
+# --monochrome-output keeps ANSI escapes out of logs. --indent 2 pretty-prints
+# each matched result.
+_JQ_CMD = ("jq", "--monochrome-output", "--indent", "2")
+_JQ_TIMEOUT_SECONDS = 10
+
+
+def _jq_filter_arg(query: str) -> str:
+    # Prepend a space when query starts with '-' so jq 1.6+ never parses it as
+    # a CLI flag (jq added '--' before an inline filter only in 1.7.1).
+    return f" {query}" if query.startswith("-") else query
+
+
+def validate_stats_query(query: str) -> None:
+    """Check that jq is on PATH and query compiles before any cluster work."""
+    if not query.strip():
+        raise ValueError("invalid --stats-query: query must not be empty")
+    try:
+        res = subprocess.run(
+            [*_JQ_CMD, _jq_filter_arg(query)],
+            input="",
+            capture_output=True,
+            text=True,
+            timeout=_JQ_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except FileNotFoundError as e:
+        raise ValueError("--stats-query requires jq on PATH") from e
+    except subprocess.TimeoutExpired as e:
+        raise ValueError(
+            f"--stats-query timed out after {_JQ_TIMEOUT_SECONDS}s while validating query"
+        ) from e
+    except OSError as e:
+        raise ValueError(f"--stats-query failed to run jq: {e}") from e
+    if res.returncode != 0:
+        detail = (res.stderr or "").strip() or f"jq exited with status {res.returncode}"
+        raise ValueError(f"invalid --stats-query: {detail}")
 
 
 @dataclass(frozen=True)
@@ -40,11 +78,58 @@ def _format_value(value: Any) -> str:
     return str(value)
 
 
-def _render_stats_lines(stats_jsonl: str | None) -> list[str]:
+def _render_queried_stats_lines(stats_jsonl: str, stats_query: str) -> list[str]:
+    if not stats_query.strip():
+        return ["    warning: invalid stats_query: query must not be empty"]
+    jq_arg = _jq_filter_arg(stats_query)
+    lines: list[str] = []
+    for lineno, raw_line in enumerate(stats_jsonl.splitlines(), start=1):
+        if not raw_line.strip():
+            continue
+        try:
+            json.loads(raw_line)
+        except json.JSONDecodeError:
+            lines.append(f"    warning: stats.jsonl line {lineno} is not valid JSON")
+            continue
+        try:
+            res = subprocess.run(
+                [*_JQ_CMD, jq_arg],
+                input=raw_line,
+                capture_output=True,
+                text=True,
+                timeout=_JQ_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except FileNotFoundError:
+            return [*lines, "    warning: jq not found on PATH"]
+        except subprocess.TimeoutExpired:
+            lines.append(
+                f"    warning: stats.jsonl line {lineno}: jq timed out after {_JQ_TIMEOUT_SECONDS}s"
+            )
+            continue
+        except OSError as e:
+            return [*lines, f"    warning: failed to run jq: {e}"]
+        if res.stdout:
+            for out_line in res.stdout.replace("\r\n", "\n").rstrip("\n").split("\n"):
+                lines.append(f"    {out_line}")
+        if res.returncode != 0:
+            err_lines = [line.strip() for line in (res.stderr or "").splitlines() if line.strip()]
+            detail = err_lines[0] if err_lines else f"jq exited with status {res.returncode}"
+            lines.append(f"    warning: stats.jsonl line {lineno}: {detail}")
+    if not lines:
+        return ["    stats.jsonl query matched no rows"]
+    return lines
+
+
+def _render_stats_lines(
+    stats_jsonl: str | None, *, stats_query: str | None = None
+) -> list[str]:
     if stats_jsonl is None:
         return ["    stats.jsonl not returned"]
     if not stats_jsonl.strip():
         return ["    stats.jsonl is empty"]
+    if stats_query is not None:
+        return _render_queried_stats_lines(stats_jsonl, stats_query)
 
     lines: list[str] = []
     for lineno, raw_line in enumerate(stats_jsonl.splitlines(), start=1):
@@ -79,7 +164,12 @@ def render_status_line(item: TestSummary) -> str:
     return f"  {item.name}: {item.status} ({item.duration:.2f}s) tag={item.tag}{detail}"
 
 
-def render_test_details(item: TestSummary, *, stats: bool) -> list[str]:
+def render_test_details(
+    item: TestSummary,
+    *,
+    stats: bool,
+    stats_query: str | None = None,
+) -> list[str]:
     """Render one test's paths and (when stats is true) stats.jsonl rows into lines."""
     if not item.ran:
         return []
@@ -90,7 +180,7 @@ def render_test_details(item: TestSummary, *, stats: bool) -> list[str]:
         suffix = "" if item.status == "complete" else " (files may be incomplete)"
         body.append(f"    uri: {item.uri}{suffix}")
     if stats:
-        body.extend(_render_stats_lines(item.stats_jsonl))
+        body.extend(_render_stats_lines(item.stats_jsonl, stats_query=stats_query))
     if not body:
         return []
     return [f"  {item.name}:", *body]

@@ -15,9 +15,25 @@
 """Unit tests for benchmarking/automation/summary.py."""
 
 import json
+import os
+import shutil
+import subprocess
 import unittest
+from unittest import mock
 
 import summary
+
+
+def jq_required() -> bool:
+    return os.environ.get("CI") == "true" or os.environ.get("REQUIRE_JQ") == "true"
+
+
+def require_jq(case: unittest.TestCase) -> None:
+    if shutil.which("jq") is not None:
+        return
+    if jq_required():
+        case.fail("jq not found on PATH and required (CI=true or REQUIRE_JQ=true)")
+    case.skipTest("jq not found on PATH (install jq, or set REQUIRE_JQ=true to fail instead)")
 
 
 class RenderSummaryTest(unittest.TestCase):
@@ -207,6 +223,135 @@ class RenderSummaryTest(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertEqual(summary.render_status_line(item), want_status)
                 self.assertEqual(summary.render_test_details(item, stats=stats), want_details)
+
+    def _summary(self, name="t1", stats_jsonl=None, **kwargs):
+        defaults = dict(status="complete", duration=1.0, tag="abc1234", stats_jsonl=stats_jsonl)
+        defaults.update(kwargs)
+        return summary.TestSummary(name=name, **defaults)
+
+    def test_render_stats_query_with_jq(self):
+        require_jq(self)
+        locust_row = json.dumps({"metric": "ResumeActor", "measurements": {"p50": "12", "p99": "45"}})
+        nh_row = json.dumps({"metric": "SuspendActor", "measurements": {"p50": 5, "per_worker_rps": 250}})
+        bad_row = json.dumps({"metric": "broken", "measurements": ["not-an-object"]})
+
+        cases = [
+            (
+                "filters matching rows and pretty-prints with 2-space indent",
+                self._summary("locust_smoke", f"{locust_row}\n{nh_row}\n", out_dir="/tmp/out/run"),
+                'select(.metric == "ResumeActor") | {metric, p99: .measurements.p99}',
+                [
+                    "  locust_smoke:",
+                    "    out: /tmp/out/run",
+                    "    {",
+                    '      "metric": "ResumeActor",',
+                    '      "p99": "45"',
+                    "    }",
+                ],
+            ),
+            (
+                "dash-leading filter is protected from jq option parsing",
+                self._summary("neg_len", f"{nh_row}\n"),
+                "-length",
+                ["  neg_len:", "    -2"],
+            ),
+            (
+                "single row producing multiple outputs",
+                self._summary("multi", f"{locust_row}\n"),
+                ".measurements | keys[]",
+                ["  multi:", '    "p50"', '    "p99"'],
+            ),
+            (
+                "no matching rows",
+                self._summary("no_match", f"{locust_row}\n"),
+                'select(.metric == "missing")',
+                ["  no_match:", "    stats.jsonl query matched no rows"],
+            ),
+            ("missing stats.jsonl", self._summary("missing", None), ".", ["  missing:", "    stats.jsonl not returned"]),
+            ("empty stats.jsonl", self._summary("empty", "   \n"), ".", ["  empty:", "    stats.jsonl is empty"]),
+            (
+                "malformed JSON line warns and continues",
+                self._summary("bad_line", f"{{not json\n{locust_row}\n"),
+                ".metric",
+                ["  bad_line:", "    warning: stats.jsonl line 1 is not valid JSON", '    "ResumeActor"'],
+            ),
+            ("pre-run failure omits details", self._summary("not_run", ran=False), ".", []),
+            (
+                "empty query returns warning",
+                self._summary("empty_query", f"{locust_row}\n"),
+                "   ",
+                ["  empty_query:", "    warning: invalid stats_query: query must not be empty"],
+            ),
+        ]
+
+        for label, item, query, want in cases:
+            with self.subTest(label=label):
+                self.assertEqual(summary.render_test_details(item, stats=True, stats_query=query), want)
+
+        # Runtime jq error (including halt_error(3) mentioning "compile error") warns
+        # for the failing line and still processes subsequent lines.
+        runtime_cases = [
+            ("type error", f"{bad_row}\n{locust_row}\n", ".measurements.p50", ['    "12"']),
+            (
+                "halt_error(3) with compile error text",
+                f"{bad_row}\n{locust_row}\n",
+                'if .metric == "broken" then "compile error" | halt_error(3) else .metric end',
+                ['    "ResumeActor"'],
+            ),
+        ]
+        for label, payload, query, want_tail in runtime_cases:
+            with self.subTest(label=label):
+                got = summary.render_test_details(self._summary("err", payload), stats=True, stats_query=query)
+                self.assertEqual(got[0], "  err:")
+                self.assertIn("warning: stats.jsonl line 1:", got[1])
+                self.assertEqual(got[2:], want_tail)
+
+    def test_validate_stats_query_with_jq(self):
+        require_jq(self)
+        for valid in (".", 'select(.metric == "a")', "-length", "-.measurements.p50", ".measurements.p99 | tonumber"):
+            with self.subTest(valid=valid):
+                summary.validate_stats_query(valid)
+        for invalid in ("", "   ", "select(", "--version", "-r"):
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(ValueError, "invalid --stats-query"):
+                    summary.validate_stats_query(invalid)
+
+    def test_jq_error_handling_without_binary(self):
+        row = json.dumps({"metric": "m", "measurements": {"v": 1}})
+        item = self._summary("t1", f"{row}\n{row}\n")
+
+        with (
+            mock.patch(
+                "summary.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 2, stdout="", stderr="  \n"),
+            ),
+            self.assertRaisesRegex(ValueError, "invalid --stats-query: jq exited with status 2"),
+        ):
+            summary.validate_stats_query(".")
+
+        with (
+            mock.patch("summary.subprocess.run", side_effect=FileNotFoundError("jq")),
+            self.assertRaisesRegex(ValueError, "--stats-query requires jq on PATH"),
+        ):
+            summary.validate_stats_query(".")
+
+        with mock.patch("summary.subprocess.run", side_effect=FileNotFoundError("jq")) as run_mock:
+            got_missing = summary.render_test_details(item, stats=True, stats_query=".")
+        self.assertEqual(run_mock.call_count, 1)
+        self.assertEqual(got_missing, ["  t1:", "    warning: jq not found on PATH"])
+
+        with mock.patch(
+            "summary.subprocess.run",
+            side_effect=[
+                subprocess.TimeoutExpired(["jq"], 10),
+                subprocess.CompletedProcess([], 0, stdout="1\n", stderr=""),
+            ],
+        ):
+            got_timeout = summary.render_test_details(item, stats=True, stats_query=".measurements.v")
+        self.assertEqual(
+            got_timeout,
+            ["  t1:", "    warning: stats.jsonl line 1: jq timed out after 10s", "    1"],
+        )
 
 
 if __name__ == "__main__":
