@@ -296,9 +296,9 @@ func (g *gc) runPass(ctx context.Context) {
 		slog.WarnContext(ctx, "File cache GC pass finished with errors", append(attrs, slog.Any("err", err))...)
 	}
 	if stats.FreedBytes < target {
-		// Everything left is linked, young, or busy: the remaining usage is
-		// not the cache's to free. Warn on the first few, then a periodic
-		// reminder, never a line per tick.
+		// What remains is linked, young, or busy, so this pass cannot free
+		// it. Warn on the first few shortfalls and on a periodic reminder,
+		// never a warning per tick. A pass in between that evicts logs at info.
 		g.consecutiveShortfalls++
 		switch {
 		case g.consecutiveShortfalls <= shortfallWarnLimit:
@@ -306,6 +306,9 @@ func (g *gc) runPass(ctx context.Context) {
 				append(attrs, slog.Int("consecutive", g.consecutiveShortfalls))...)
 		case g.consecutiveShortfalls%shortfallReminderEvery == 0:
 			slog.WarnContext(ctx, "File cache GC still over its budget; what remains is linked by a consumer, younger than the min age, or busy",
+				append(attrs, slog.Int("consecutive", g.consecutiveShortfalls))...)
+		case evicted > 0:
+			slog.InfoContext(ctx, "File cache GC evicted entries without reaching its budget",
 				append(attrs, slog.Int("consecutive", g.consecutiveShortfalls))...)
 		}
 		g.instruments.recordPass(ctx, g.name, ateattr.FileCacheGCOutcomeShortfall, evicted)
