@@ -348,6 +348,50 @@ func TestInjectionDenials(t *testing.T) {
 	}
 }
 
+// A rule whose second injection fails denies the whole request: the first
+// credential must not go out on its own.
+func TestInjectionFailureDeniesPartialSet(t *testing.T) {
+	// The vault provider answers the first header and fails on the second,
+	// so the failure lands after a successful resolution.
+	policy := &ateapi.EgressPolicy{Rules: []*ateapi.EgressRule{{Https: &ateapi.HttpsRule{
+		Hostnames: []string{"api.example.com"},
+		Effects: &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{
+			{Header: "authorization", Prefix: "Bearer ", CredentialUri: "ate-secret://k8s/default/token"},
+			{Header: "x-api-key", CredentialUri: "ate-secret://k8s/default/api-key"},
+		}},
+	}}}}
+	// The first fetch succeeds; the second fails.
+	provider := &flakyProvider{
+		resp: bearerTokenResponse("s3cr3t"),
+		err:  status.Error(codes.Unavailable, "provider down"),
+	}
+	h := New(&egressMockClient{actor: runningActor(), policy: policy}, nil, 0,
+		map[string]credprovider.CredentialProviderClient{injectionProviderName: provider}, nil, nil, nil)
+	md := withAuthorization(innerMetadata(extproc.EgressTLSMITMFilterChainName, "GET", "api.example.com", nil))
+	md.Headers["x-api-key"] = "placeholder"
+
+	_, err := h.HandleRequestHeaders(context.Background(), md)
+	wantStatus(t, err, envoy_type.StatusCode_ServiceUnavailable)
+	if provider.calls.Load() != 2 {
+		t.Errorf("provider calls = %d, want 2 (the first header resolved before the second failed)", provider.calls.Load())
+	}
+}
+
+// flakyProvider answers its first fetch with resp and every fetch after that
+// with err.
+type flakyProvider struct {
+	resp  *credprovider.FetchSecretResponse
+	err   error
+	calls atomic.Int32
+}
+
+func (f *flakyProvider) FetchSecret(_ context.Context, _ *credprovider.FetchSecretRequest, _ ...grpc.CallOption) (*credprovider.FetchSecretResponse, error) {
+	if f.calls.Add(1) == 1 {
+		return f.resp, nil
+	}
+	return nil, f.err
+}
+
 // blockingProvider never answers, like a provider stuck dialing
 type blockingProvider struct{}
 
