@@ -2064,7 +2064,8 @@ message Volume {
   // +k8s:unionMember
   DurableDirVolumeSource durable_dir = 2;
 
-  // external is a CSI volume: provisioned for this actor from a template.
+  // external is a CSI volume: provisioned for this actor from a template, or
+  // an existing ExternalVolume.
   //
   // +k8s:ifDisabled(ExternalVolumes)=+k8s:forbidden
   // +k8s:optional
@@ -2083,7 +2084,9 @@ message Volume {
   ImageVolumeSource image = 5;
 }
 
-// ExternalVolumeSource is a CSI volume provisioned for the actor from a template.
+// ExternalVolumeSource is a CSI volume: provisioned for the actor from
+// `template`, or an existing ExternalVolume named by `reference`. Exactly one
+// of them must be set.
 message ExternalVolumeSource {
   // template provisions a volume for this actor alone; it is deleted with the
   // actor.
@@ -2091,6 +2094,29 @@ message ExternalVolumeSource {
   // +k8s:optional
   // +k8s:unionMember
   ExternalVolumeTemplate template = 1;
+
+  // `reference` names an existing ExternalVolume that every actor created
+  // from the ActorTemplate mounts. The volume outlives those actors.
+  //
+  // Not served yet: CreateActorTemplate rejects a template that sets it with
+  // `UNIMPLEMENTED`.
+  //
+  // (-- TODO(#1637): serve this once the actor lifecycle mounts a referenced
+  // ExternalVolume. --)
+  //
+  // +k8s:optional
+  // +k8s:unionMember
+  ExternalVolumeReference reference = 2;
+}
+
+// ExternalVolumeReference names an existing ExternalVolume to mount.
+message ExternalVolumeReference {
+  // `external_volume` is the ExternalVolume to mount. One in another atespace
+  // needs a ReferencePolicy that shares it with the actor's atespace.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef external_volume = 1;
 }
 
 // ImageVolumeSource mounts the contents of an OCI image, read-only. The
