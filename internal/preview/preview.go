@@ -80,6 +80,10 @@ const (
 	// startup so rollbacks from a release with AsyncTrash enabled reclaim disk.
 	GateAsyncTrash Gate = "AsyncTrash"
 
+	// GateCredentialProviderRBACAuthz controls whether
+	// k8s-credential-provider accepts --authz-mode=kubernetes-rbac.
+	GateCredentialProviderRBACAuthz Gate = "CredentialProviderRBACAuthz"
+
 	// GateEgressClientCertificates controls HTTPS egress client authentication.
 	GateEgressClientCertificates Gate = "EgressClientCertificates"
 
@@ -134,6 +138,13 @@ var realGates = map[Gate]GateInfo{
 			"Even when disabled, `atelet` sweeps leftover `.trash` entries in the background at startup for rollback safety.",
 		Docs: []DocLink{
 			{Title: "Observability", Path: "../guides/observability.md"},
+		},
+	},
+	GateCredentialProviderRBACAuthz: {
+		IntroducedIn: "v1.2",
+		Description:  "Lets `k8s-credential-provider` run with `--authz-mode=kubernetes-rbac`, which authorizes each Secret fetch with a Kubernetes `LocalSubjectAccessReview` in the Secret's namespace.",
+		Docs: []DocLink{
+			{Title: "Egress Credential Injection", Path: "../guides/egress-credential-injection.md#preview-authorizing-with-kubernetes-rbac"},
 		},
 	},
 	GateEgressClientCertificates: {

@@ -32,7 +32,10 @@ import (
 	"time"
 
 	"go.ate.dev/substrate/internal/installdefaults"
+	"go.ate.dev/substrate/internal/preview"
 	"google.golang.org/grpc/credentials"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 func certWithURIs(t *testing.T, uris ...string) *x509.Certificate {
@@ -293,5 +296,74 @@ func writeFileWithMtime(t *testing.T, path string, data []byte, mtime time.Time)
 	}
 	if err := os.Chtimes(path, mtime, mtime); err != nil {
 		t.Fatalf("chtimes %s: %v", path, err)
+	}
+}
+
+// The provider must start in the mode its flags ask for. A mistake in the
+// flags or the policy file must be reported before the Kubernetes client is
+// built.
+func TestNewProvider(t *testing.T) {
+	policyFile := filepath.Join(t.TempDir(), "namespace-policy.yaml")
+	if err := os.WriteFile(policyFile, []byte("policies: []\n"), 0o600); err != nil {
+		t.Fatalf("writing policy file: %v", err)
+	}
+	tests := []struct {
+		name string
+		// gateOff runs without the CredentialProviderRBACAuthz preview
+		// gate. The other rows have it on.
+		gateOff    bool
+		mode       string
+		policyFile string
+		secretTTL  time.Duration
+		reviewTTL  time.Duration
+		// wantMode is the AuthzMode the provider should report. Empty means
+		// newProvider should fail.
+		wantMode string
+	}{
+		{name: "namespace policy", mode: authzModeNamespacePolicy, policyFile: policyFile, wantMode: authzModeNamespacePolicy},
+		{name: "namespace policy without the preview gate", gateOff: true, mode: authzModeNamespacePolicy, policyFile: policyFile, wantMode: authzModeNamespacePolicy},
+		{name: "namespace policy without a file", mode: authzModeNamespacePolicy},
+		{name: "namespace policy with an unreadable file", mode: authzModeNamespacePolicy, policyFile: policyFile + ".absent"},
+		{name: "kubernetes rbac", mode: authzModeKubernetesRBAC, wantMode: authzModeKubernetesRBAC},
+		{name: "kubernetes rbac without the preview gate", gateOff: true, mode: authzModeKubernetesRBAC},
+		{name: "kubernetes rbac with caches", mode: authzModeKubernetesRBAC, secretTTL: 10 * time.Second, reviewTTL: 10 * time.Second, wantMode: authzModeKubernetesRBAC},
+		// kubernetes-rbac mode would ignore the file, so its grants
+		// would not apply.
+		{name: "kubernetes rbac with a policy file", mode: authzModeKubernetesRBAC, policyFile: policyFile},
+		{name: "unknown mode", mode: "allow-all", policyFile: policyFile},
+		{name: "empty mode", policyFile: policyFile},
+		{name: "negative secret cache ttl", mode: authzModeKubernetesRBAC, secretTTL: -time.Second},
+		{name: "negative review cache ttl", mode: authzModeKubernetesRBAC, reviewTTL: -time.Second},
+		{name: "negative review cache ttl in namespace policy mode", mode: authzModeNamespacePolicy, policyFile: policyFile, reviewTTL: -time.Second},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			builtClient := false
+			newClient := func() (kubernetes.Interface, error) {
+				builtClient = true
+				return fake.NewSimpleClientset(), nil
+			}
+			var enabled []string
+			if !tc.gateOff {
+				enabled = []string{string(preview.GateCredentialProviderRBACAuthz)}
+			}
+			gates := preview.NewForTest(t, enabled...)
+			srv, err := newProvider(context.Background(), newClient, gates, tc.mode, tc.policyFile, tc.secretTTL, tc.reviewTTL)
+			if tc.wantMode == "" {
+				if err == nil {
+					t.Fatalf("newProvider() built a provider in mode %q, want an error", srv.AuthzMode())
+				}
+				if builtClient {
+					t.Errorf("newProvider() built the Kubernetes client before it reported %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("newProvider() error = %v", err)
+			}
+			if got := srv.AuthzMode(); got != tc.wantMode {
+				t.Errorf("AuthzMode() = %q, want %q", got, tc.wantMode)
+			}
+		})
 	}
 }

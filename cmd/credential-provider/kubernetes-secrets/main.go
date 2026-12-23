@@ -60,12 +60,14 @@ var (
 	// names the namespace and ServiceAccount atenet-egress runs as, so a
 	// deployment that relocates or renames substrate must set it.
 	injectorIdentity = pflag.String("injector-identity", installdefaults.EgressSPIFFEID(installdefaults.SystemNamespace), "SPIFFE identity of the credential injector allowed to fetch secrets")
-	nsPolicyFile     = pflag.String("namespace-policy-file", "", "path to the atespace→namespace authorization YAML (required)")
+	authzMode        = pflag.String("authz-mode", authzModeNamespacePolicy, "How to authorize access to a Secret. "+authzModeNamespacePolicy+" uses --namespace-policy-file. "+authzModeKubernetesRBAC+" asks the Kubernetes API server with a LocalSubjectAccessReview in the Secret's namespace, and needs --preview="+string(preview.GateCredentialProviderRBACAuthz)+".")
+	nsPolicyFile     = pflag.String("namespace-policy-file", "", "path to the atespace→namespace authorization YAML (required with --authz-mode="+authzModeNamespacePolicy+", not allowed with "+authzModeKubernetesRBAC+")")
 	logLevel         = pflag.String("log-level", "info", "one of debug, info, warn, error")
 	drainGrace       = pflag.Duration("drain-grace", 5*time.Second, "how long to wait for in-flight RPCs on shutdown before a hard stop")
 	kubeAPIQPS       = pflag.Float32("kube-api-qps", 50, "Sustained queries per second allowed against the Kubernetes API.")
 	kubeAPIBurst     = pflag.Int("kube-api-burst", 100, "Burst queries allowed against the Kubernetes API.")
 	secretCacheTTL   = pflag.Duration("secret-cache-ttl", 10*time.Second, "How long a Secret read from Kubernetes is reused before reading it again, which bounds how long a rotated or relabeled Secret keeps serving its old value. 0 disables the cache (concurrent fetches of one Secret still share a read)")
+	sarCacheTTL      = pflag.Duration("sar-cache-ttl", 10*time.Second, "With --authz-mode="+authzModeKubernetesRBAC+", how long to reuse a LocalSubjectAccessReview decision, allow or deny, after the review returns. A new or revoked grant can take this long to apply. 0 turns the cache off, but concurrent reviews of one Secret for one atespace still share a call.")
 	previewFlags     = pflag.StringSlice("preview", nil, "Preview gates to enable.")
 )
 
@@ -77,18 +79,19 @@ func main() {
 	if err := serverboot.SetLogLevel(*logLevel); err != nil {
 		serverboot.Fatal(ctx, "invalid --log-level", err)
 	}
-	if _, err := preview.New(*previewFlags...); err != nil {
+	gates, err := preview.New(*previewFlags...)
+	if err != nil {
 		serverboot.Fatal(ctx, "invalid --preview", err)
 	}
 
 	slog.InfoContext(ctx, "starting credprovider", slog.String("version", version.String()))
 
-	if err := run(ctx); err != nil {
+	if err := run(ctx, gates); err != nil {
 		serverboot.Fatal(ctx, "credprovider exited with error", err)
 	}
 }
 
-func run(ctx context.Context) error {
+func run(ctx context.Context, gates *preview.Gates) error {
 	mp, err := serverboot.InitMetrics(ctx, serviceName)
 	if err != nil {
 		return fmt.Errorf("init metrics: %w", err)
@@ -97,23 +100,9 @@ func run(ctx context.Context) error {
 
 	go serverboot.StartMetricsServer(ctx, *metricsAddr)
 
-	if *secretCacheTTL < 0 {
-		return fmt.Errorf("--secret-cache-ttl must not be negative, got %s (0 disables the cache)", *secretCacheTTL)
-	}
-
-	client, err := newKubeClient()
+	provider, err := newProvider(ctx, newKubeClient, gates, *authzMode, *nsPolicyFile, *secretCacheTTL, *sarCacheTTL)
 	if err != nil {
-		return fmt.Errorf("kubernetes client: %w", err)
-	}
-
-	var nsAuth *NamespaceAuthorizer
-	if *nsPolicyFile == "" {
-		return fmt.Errorf("--namespace-policy-file is required")
-	}
-
-	nsAuth, err = LoadNamespaceAuthorizer(*nsPolicyFile)
-	if err != nil {
-		return fmt.Errorf("namespace policy: %w", err)
+		return err
 	}
 
 	creds, err := buildServerCreds(ctx)
@@ -126,7 +115,6 @@ func run(ctx context.Context) error {
 		grpc.Creds(creds),
 	)
 	reflection.Register(srv)
-	provider := NewServer(client, nsAuth, *secretCacheTTL)
 	credprovider.RegisterCredentialProviderServer(srv, provider)
 
 	lis, err := (&net.ListenConfig{}).Listen(ctx, "tcp", *listenAddr)
@@ -182,6 +170,47 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("serving: %w", err)
 	}
 	return nil
+}
+
+// newProvider checks the flags and returns the provider for the given
+// --authz-mode.
+func newProvider(ctx context.Context, newClient func() (kubernetes.Interface, error), gates *preview.Gates, mode, policyFile string, secretTTL, reviewTTL time.Duration) (*Server, error) {
+	if secretTTL < 0 {
+		return nil, fmt.Errorf("--secret-cache-ttl must not be negative, got %s (0 disables the cache)", secretTTL)
+	}
+	if reviewTTL < 0 {
+		return nil, fmt.Errorf("--sar-cache-ttl must not be negative, got %s (0 disables the cache)", reviewTTL)
+	}
+	switch mode {
+	case authzModeNamespacePolicy:
+		if policyFile == "" {
+			return nil, fmt.Errorf("--namespace-policy-file is required with --authz-mode=%s", mode)
+		}
+		nsAuth, err := LoadNamespaceAuthorizer(policyFile)
+		if err != nil {
+			return nil, fmt.Errorf("namespace policy: %w", err)
+		}
+		client, err := newClient()
+		if err != nil {
+			return nil, fmt.Errorf("kubernetes client: %w", err)
+		}
+		return NewServer(client, nsAuth, secretTTL), nil
+	case authzModeKubernetesRBAC:
+		if !gates.IsEnabled(preview.GateCredentialProviderRBACAuthz) {
+			return nil, fmt.Errorf("--authz-mode=%s requires --preview=%s", mode, preview.GateCredentialProviderRBACAuthz)
+		}
+		if policyFile != "" {
+			return nil, fmt.Errorf("--namespace-policy-file cannot be set with --authz-mode=%s", mode)
+		}
+		client, err := newClient()
+		if err != nil {
+			return nil, fmt.Errorf("kubernetes client: %w", err)
+		}
+		slog.InfoContext(ctx, "authorizing with LocalSubjectAccessReviews", slog.Duration("cache_ttl", reviewTTL))
+		return NewServer(client, newRBACAuthorizer(client, reviewTTL), secretTTL), nil
+	default:
+		return nil, fmt.Errorf("--authz-mode must be %s or %s, got %q", authzModeNamespacePolicy, authzModeKubernetesRBAC, mode)
+	}
 }
 
 func newKubeClient() (kubernetes.Interface, error) {

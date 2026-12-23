@@ -15,8 +15,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,11 +30,16 @@ import (
 	"testing/synctest"
 	"time"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
+	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
 
 	"google.golang.org/grpc/codes"
@@ -192,11 +201,16 @@ func TestFetchSecretAuthorization(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := NewServer(fake.NewSimpleClientset(secret), authz, 0)
+			client := fake.NewSimpleClientset(secret)
+			srv := NewServer(client, authz, 0)
 			resp, err := srv.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{Uri: tc.uri, ActorSpiffeId: tc.actorSpiffeID})
 			if tc.wantCode != codes.OK {
 				if status.Code(err) != tc.wantCode {
 					t.Fatalf("code = %v, want %v (err=%v)", status.Code(err), tc.wantCode, err)
+				}
+				// Each of these is refused before the Secret is read.
+				if gets := countActions(client, "get", "secrets"); gets != 0 {
+					t.Errorf("Secret Gets = %d, want 0 for a refused fetch", gets)
 				}
 				return
 			}
@@ -208,18 +222,21 @@ func TestFetchSecretAuthorization(t *testing.T) {
 			}
 		})
 	}
-
-	// With no authorizer configured, enforcement is bypassed entirely.
-	t.Run("nil authorizer bypasses", func(t *testing.T) {
-		srv := NewServer(fake.NewSimpleClientset(secret), nil, 0)
-		if _, err := srv.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
-			Uri:           "ate-secret://k8s.io/default/ns1/example-api/token",
-			ActorSpiffeId: "not-a-spiffe-uri",
-		}); err != nil {
-			t.Fatalf("nil authorizer should not enforce, got %v", err)
-		}
-	})
 }
+
+// allowAll is an authorizer that allows every fetch. Tests of the Secret read
+// use it so they need no policy.
+type allowAll struct{}
+
+func (allowAll) mode() string { return "allow-all" }
+
+func (allowAll) authorize(context.Context, string, SecretRef) error { return nil }
+
+func (allowAll) authorizeSecret(context.Context, string, SecretRef, map[string]string) error {
+	return nil
+}
+
+func (allowAll) describe(*statusContext) {}
 
 func TestFetchSecret(t *testing.T) {
 	secret := &corev1.Secret{
@@ -247,7 +264,7 @@ func TestFetchSecret(t *testing.T) {
 		{
 			name:     "secret not found",
 			uri:      "ate-secret://k8s.io/default/ns1/absent/token",
-			wantCode: codes.NotFound,
+			wantCode: codes.PermissionDenied,
 		},
 		{
 			name:     "remote form rejected",
@@ -263,8 +280,11 @@ func TestFetchSecret(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			client := fake.NewSimpleClientset(secret)
-			srv := NewServer(client, nil, 0)
-			resp, err := srv.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{Uri: tc.uri})
+			srv := NewServer(client, allowAll{}, 0)
+			resp, err := srv.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
+				Uri:           tc.uri,
+				ActorSpiffeId: "spiffe://substrate-actor.local/actor/team-a/my-actor",
+			})
 			if tc.wantCode != codes.OK {
 				if status.Code(err) != tc.wantCode {
 					t.Fatalf("FetchSecret(%q) code = %v, want %v (err=%v)", tc.uri, status.Code(err), tc.wantCode, err)
@@ -368,13 +388,7 @@ func TestFetchSecretCache(t *testing.T) {
 						t.Fatalf("fetch %d: code = %v, want %v (err=%v)", i, status.Code(err), f.wantCode, err)
 					}
 				}
-				gets := 0
-				for _, a := range client.Actions() {
-					if a.Matches("get", "secrets") {
-						gets++
-					}
-				}
-				if gets != tc.wantGets {
+				if gets := countActions(client, "get", "secrets"); gets != tc.wantGets {
 					t.Errorf("Secret Gets = %d, want %d", gets, tc.wantGets)
 				}
 			})
@@ -426,7 +440,7 @@ func TestFetchSecretCollapsesConcurrentReads(t *testing.T) {
 			}),
 			gate: make(chan struct{}),
 		}
-		srv := NewServer(client, nil, 0)
+		srv := NewServer(client, allowAll{}, 0)
 
 		const callers = 8
 		var wg sync.WaitGroup
@@ -434,7 +448,8 @@ func TestFetchSecretCollapsesConcurrentReads(t *testing.T) {
 		for range callers {
 			wg.Go(func() {
 				_, err := srv.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
-					Uri: "ate-secret://k8s.io/default/ns1/example-api/token",
+					Uri:           "ate-secret://k8s.io/default/ns1/example-api/token",
+					ActorSpiffeId: "spiffe://substrate-actor.local/actor/team-a/my-actor",
 				})
 				errs <- err
 			})
@@ -812,10 +827,9 @@ func TestNamespaceAuthorizerPoliciesAreOred(t *testing.T) {
 	})
 }
 
-// A grant narrowed by label must not separate a Secret that is absent from one
-// whose labels do not match. Either would let a caller walk a list of names and
-// learn what the namespace holds.
-func TestFetchSecretLabelGrantHidesExistence(t *testing.T) {
+// A missing Secret and a refused one must get the same answer. Otherwise a
+// caller could try names and learn which Secrets the namespace holds.
+func TestFetchSecretHidesExistence(t *testing.T) {
 	authz, err := newNamespaceAuthorizer(namespacePolicyFile{Policies: []atespaceNamespacePolicy{{
 		Atespace: "team-a", AllowedNamespaces: []string{"ns1"},
 		SecretSelector: &secretSelector{MatchLabels: map[string]string{"example.com/credential": "true"}},
@@ -823,37 +837,50 @@ func TestFetchSecretLabelGrantHidesExistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newNamespaceAuthorizer: %v", err)
 	}
-	srv := NewServer(fake.NewSimpleClientset(&corev1.Secret{
+	present := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "actor-id-ca-pool", Namespace: "ns1"},
 		Data:       map[string][]byte{"token": []byte("private")},
-	}), authz, 0)
+	}
+	tests := []struct {
+		name string
+		srv  *Server
+	}{
+		// The Secret exists but lacks the label the grant requires.
+		{name: "label grant", srv: NewServer(fake.NewSimpleClientset(present), authz, 0)},
+		// The review refuses the existing Secret and allows the missing one.
+		{name: "access review", srv: rbacServer(reviewedClient(func(review *authorizationv1.LocalSubjectAccessReview) reviewAnswer {
+			return reviewAnswer{allowed: review.Spec.ResourceAttributes.Name == "no-such-secret"}
+		}, present), 0, 0)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ask := func(name string) (codes.Code, string) {
+				_, err := tc.srv.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
+					Uri:           "ate-secret://k8s.io/default/ns1/" + name + "/token",
+					ActorSpiffeId: "spiffe://substrate-actor.local/actor/team-a/my-actor",
+				})
+				return status.Code(err), status.Convert(err).Message()
+			}
+			presentCode, presentMsg := ask("actor-id-ca-pool")
+			absentCode, absentMsg := ask("no-such-secret")
 
-	ask := func(name string) (codes.Code, string) {
-		_, err := srv.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
-			Uri:           "ate-secret://k8s.io/default/ns1/" + name + "/token",
-			ActorSpiffeId: "spiffe://substrate-actor.local/actor/team-a/my-actor",
+			if presentCode != codes.PermissionDenied || absentCode != codes.PermissionDenied {
+				t.Fatalf("codes = %v and %v, want both PermissionDenied", presentCode, absentCode)
+			}
+			// The message repeats the name the caller sent, which tells the
+			// caller nothing new. The rest of the message must be the same.
+			presentShape := strings.Replace(presentMsg, "actor-id-ca-pool", "<name>", 1)
+			absentShape := strings.Replace(absentMsg, "no-such-secret", "<name>", 1)
+			if presentShape != absentShape {
+				t.Errorf("messages differ beyond the name, so existence leaks:\n  present: %s\n  absent : %s", presentMsg, absentMsg)
+			}
 		})
-		return status.Code(err), status.Convert(err).Message()
-	}
-	presentCode, presentMsg := ask("actor-id-ca-pool") // exists, labels do not match
-	absentCode, absentMsg := ask("no-such-secret")     // does not exist
-
-	if presentCode != codes.PermissionDenied || absentCode != codes.PermissionDenied {
-		t.Fatalf("codes = %v and %v, want both PermissionDenied", presentCode, absentCode)
-	}
-	// The name is the one the caller asked for, so it carries nothing back. What
-	// must not differ is the rest of the message.
-	presentShape := strings.Replace(presentMsg, "actor-id-ca-pool", "<name>", 1)
-	absentShape := strings.Replace(absentMsg, "no-such-secret", "<name>", 1)
-	if presentShape != absentShape {
-		t.Errorf("messages differ beyond the name, so existence leaks:\n  present: %s\n  absent : %s", presentMsg, absentMsg)
 	}
 }
 
-// Once authorization is enforced, a missing Secret must look the same as one
-// that fails the label check: PermissionDenied either way, even for a grant
-// that is not narrowed by label. Only a disabled authorizer reports NotFound.
-func TestFetchSecretMissingSecretIsPermissionDeniedWhenEnforced(t *testing.T) {
+// A missing Secret must look the same as one that fails the label check:
+// PermissionDenied either way, even for a grant that is not narrowed by label.
+func TestFetchSecretMissingSecretIsPermissionDenied(t *testing.T) {
 	authz, err := newNamespaceAuthorizer(namespacePolicyFile{Policies: []atespaceNamespacePolicy{
 		{Atespace: "team-a", AllowedNamespaces: []string{"ns1"}},
 	}})
@@ -866,5 +893,88 @@ func TestFetchSecretMissingSecretIsPermissionDeniedWhenEnforced(t *testing.T) {
 		ActorSpiffeId: "spiffe://substrate-actor.local/actor/team-a/my-actor",
 	}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("code = %v, want PermissionDenied", status.Code(err))
+	}
+}
+
+// The gateway only tells the actor that the request was denied. An operator
+// needs the provider's log to see why a Secret could not be read.
+func TestFetchSecretLogsWhyTheReadFailed(t *testing.T) {
+	authz, err := newNamespaceAuthorizer(namespacePolicyFile{Policies: []atespaceNamespacePolicy{
+		{Atespace: "team-a", AllowedNamespaces: []string{"ns1"}},
+	}})
+	if err != nil {
+		t.Fatalf("newNamespaceAuthorizer: %v", err)
+	}
+	secrets := schema.GroupResource{Resource: "secrets"}
+	tests := []struct {
+		name string
+		// getErr is the error the Secret read returns. With nil, the fake
+		// reports that the Secret does not exist.
+		getErr    error
+		wantCode  codes.Code
+		wantLevel slog.Level
+		wantMsg   string
+	}{
+		{
+			name:      "secret does not exist",
+			wantCode:  codes.PermissionDenied,
+			wantLevel: slog.LevelWarn,
+			wantMsg:   "credential request denied: secret not found",
+		},
+		{
+			name:      "provider may not read the secret",
+			getErr:    k8serrors.NewForbidden(secrets, "example-api", errors.New("no RoleBinding for the provider")),
+			wantCode:  codes.PermissionDenied,
+			wantLevel: slog.LevelError,
+			wantMsg:   "secret read forbidden: the provider may not read Secrets in this namespace",
+		},
+		{
+			name:      "kubernetes api error",
+			getErr:    k8serrors.NewServiceUnavailable("apiserver is shutting down"),
+			wantCode:  codes.Unavailable,
+			wantLevel: slog.LevelError,
+			wantMsg:   "secret read failed",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			orig := slog.Default()
+			t.Cleanup(func() { slog.SetDefault(orig) })
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+
+			client := fake.NewSimpleClientset()
+			if tc.getErr != nil {
+				client.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+					return true, nil, tc.getErr
+				})
+			}
+			srv := NewServer(client, authz, 0)
+			_, err := srv.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
+				Uri:           "ate-secret://k8s.io/default/ns1/example-api/token",
+				ActorSpiffeId: "spiffe://substrate-actor.local/actor/team-a/my-actor",
+			})
+			if status.Code(err) != tc.wantCode {
+				t.Fatalf("code = %v, want %v (err=%v)", status.Code(err), tc.wantCode, err)
+			}
+
+			var got []string
+			for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+				var record struct {
+					Level     string `json:"level"`
+					Msg       string `json:"msg"`
+					Namespace string `json:"namespace"`
+					Secret    string `json:"secret"`
+				}
+				if err := json.Unmarshal([]byte(line), &record); err != nil {
+					t.Fatalf("log line %q is not JSON: %v", line, err)
+				}
+				got = append(got, record.Level+" "+record.Msg)
+				if record.Msg == tc.wantMsg && record.Level == tc.wantLevel.String() && record.Namespace == "ns1" && record.Secret == "example-api" {
+					return
+				}
+			}
+			t.Errorf("no %s log %q for ns1/example-api; logged: %q", tc.wantLevel, tc.wantMsg, got)
+		})
 	}
 }
