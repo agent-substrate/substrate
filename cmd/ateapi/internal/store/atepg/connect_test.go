@@ -368,7 +368,7 @@ func TestConnectSeparatesRuntimeAndDDLPrivileges(t *testing.T) {
 	if err := p.pool.QueryRow(ctx, `SELECT has_table_privilege(current_user, 'schema_migrations', 'UPDATE')`).Scan(&canUpdateLedger); err != nil || !canUpdateLedger {
 		t.Fatalf("read/write role lacks default table privileges on migration ledger: %v", err)
 	}
-	if err := p.createWorkerOutboxPartitions(ctx, time.Now().Add(24*time.Hour)); err != nil {
+	if err := p.createWorkerOutboxPartitions(ctx, 0, time.Now().Add(24*time.Hour)); err != nil {
 		t.Fatalf("owner maintenance failed: %v", err)
 	}
 
