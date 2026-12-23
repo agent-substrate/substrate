@@ -75,8 +75,9 @@ To run the cold resume tests from your workstation instead, see
      `alerts/` (see [Alerts](#alerts)).
    - If not the last test, redeploys them so the next run starts clean.
 7. Prints a one-line status per test, then per-test details (`out:`/`uri:`
-   paths, and `stats.jsonl` rows when `--dest` is unset), writes
-   `--junit-output` if requested, and exits non-zero if any test failed.
+   paths, and `stats.jsonl` rows when `--dest` is unset or `--stats-query` is
+   set), writes `--junit-output` if requested, and exits non-zero if any test
+   failed.
 
 ## Choosing a sandbox class
 
@@ -144,7 +145,8 @@ runs `ate-setup delete ate-system` on the cluster the env file names, both
 before and after the test. Use a dedicated test cluster. Set up
 Docker auth for the env file's `KO_DOCKER_REPO` registry before you run it.
 
-You need Python 3.10 or newer, Docker, Git, Go, and `kubectl` on the PATH.
+You need Python 3.10 or newer, Docker, Git, Go, and `kubectl` on the PATH
+(plus `jq` when passing `--stats-query`).
 Install any credential plugin your kubeconfig needs. For GKE discovery,
 install `gcloud` and `gke-gcloud-auth-plugin`. ko runs from `hack/tools/ko`
 through `go tool`. The orchestrator waits up to two minutes for Docker.
@@ -165,7 +167,10 @@ still need `--dest`). Pass `--out DIR` to save each test's `status.json` and
 a directory inside the checkout must be gitignored, or the next run sees a
 dirty working tree and gets a `-dirty-` tag. At the end of the run, the
 orchestrator prints a one-line status per test, then per-test paths and
-(when `--dest` is unset) `stats.jsonl` rows.
+(when `--dest` is unset) `stats.jsonl` rows. Pass `--stats-query FILTER` (or `--stats-query=FILTER` if the filter starts
+with `-`) to filter each `stats.jsonl` line with `jq --indent 2` and print
+the matching results (even when `--dest` is set); `--out` still saves the
+unfiltered `stats.jsonl`.
 
 [ateapi-cold-resume.md](ateapi-cold-resume.md) walks through a complete run
 of the cold resume tests this way. [baselines/](baselines/README.md) runs the dataplane

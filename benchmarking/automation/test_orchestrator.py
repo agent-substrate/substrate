@@ -30,6 +30,7 @@ from unittest import mock
 import yaml
 
 import orchestrator
+from test_summary import require_jq
 from testtypes import locust
 
 
@@ -107,6 +108,17 @@ class ParseArgsTest(unittest.TestCase):
         )
         self.assertEqual(args.context, "BuildPrep")
         self.assertEqual(args.alarm_bells, [os.path.abspath("./my_bells.py"), "pkg.bells"])
+
+    def test_stats_query_flag_passes_through_unchanged(self):
+        self.assertIsNone(self.parse("--repo", "r").stats_query)
+        cases = [
+            ("query with slash", ["--stats-query", 'select(.metric == "a/b") | .measurements'], 'select(.metric == "a/b") | .measurements'),
+            ("dash-leading query via =", ["--stats-query=-length"], "-length"),
+        ]
+        for label, extra, want in cases:
+            with self.subTest(label=label):
+                args = orchestrator.parse_args(["--repo", "r", *extra])
+                self.assertEqual(args.stats_query, want)
 
 
 ENV = (
@@ -771,6 +783,7 @@ class NighthawkEgressTest(unittest.TestCase):
                     substrate_dir=None,
                     dest="gs://b/p",
                     out=None,
+                    stats_query=None,
                     target_cluster_dir=tmp,
                     env_file=None,
                     manifests_dir=tmp,
@@ -1423,7 +1436,7 @@ class CheckWorkloadsTest(unittest.TestCase):
             with open(tests_path, "w") as f:
                 yaml.safe_dump({"tests": [entry]}, f)
             args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
-                                      dest="gs://b/p", out=None, target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
+                                      dest="gs://b/p", out=None, stats_query=None, target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
                                       junit_output=None, context=None, alarm_bells=[])
             with (
                 mock.patch("orchestrator.parse_args", return_value=args),
@@ -1479,7 +1492,7 @@ class TeardownFailureTest(unittest.TestCase):
             with open(tests_path, "w") as f:
                 yaml.safe_dump({"tests": [entry("first"), entry("second")]}, f)
             args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
-                                      dest="gs://b/p", out=None, target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
+                                      dest="gs://b/p", out=None, stats_query=None, target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
                                       junit_output=os.path.join(tmp, "junit.xml"), context=None, alarm_bells=[])
             with (
                 mock.patch("orchestrator.parse_args", return_value=args),
@@ -1584,7 +1597,7 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
             with open(tests_path, "w") as f:
                 yaml.safe_dump({"tests": [entry]}, f)
             args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
-                                      dest="gs://b/p", out=None, target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
+                                      dest="gs://b/p", out=None, stats_query=None, target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
                                       junit_output=os.path.join(tmp, "junit.xml"), context=None, alarm_bells=[])
             with (
                 mock.patch("orchestrator.parse_args", return_value=args),
@@ -1720,6 +1733,7 @@ class AlertingIntegrationTest(unittest.TestCase):
         run_test_side_effect=None,
         out_dir=None,
         dest="gs://b/p",
+        stats_query=None,
         write_run_output_side_effect=None,
         deploy_substrate_side_effect=None,
     ):
@@ -1746,6 +1760,7 @@ class AlertingIntegrationTest(unittest.TestCase):
                 substrate_dir=None,
                 dest=dest,
                 out=out_dir,
+                stats_query=stats_query,
                 target_cluster_dir=tmp,
                 env_file=None,
                 manifests_dir=tmp,
@@ -2176,18 +2191,53 @@ class AlertingIntegrationTest(unittest.TestCase):
         self.assertIn("uri: gs://b/p/runs/t1/", out_dest)
         self.assertNotIn("nighthawk_testing", out_dest)
 
-    def test_main_pre_run_failure_omits_uri_and_stats_not_returned(self):
-        code, _, _, out = self._run_main(
-            None,
-            out_dir=None,
-            dest="gs://b/p",
-            deploy_substrate_side_effect=RuntimeError("deploy boom"),
+    def test_main_stats_query_filters_output_and_keeps_out_raw(self):
+        require_jq(self)
+        row_a = json.dumps({"metric": "ResumeActor", "measurements": {"p50": "12", "p99": "45"}})
+        row_b = json.dumps({"metric": "SuspendActor", "measurements": {"p50": "5"}})
+        stats = f"{row_a}\n{row_b}\n"
+        cm = _cm({"alerts": []}, stats_jsonl=stats)
+        query = 'select(.metric == "ResumeActor") | {metric, p99: .measurements.p99}'
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "out"
+            with mock.patch("orchestrator.time.time", return_value=1791763199):
+                code, _, _, out = self._run_main(
+                    cm, out_dir=str(out_dir), dest=None, stats_query=query,
+                )
+            self.assertEqual(code, 0)
+            self.assertIn('      "metric": "ResumeActor",', out)
+            self.assertIn('      "p99": "45"', out)
+            self.assertNotIn("SuspendActor", out)
+            run_dir = out_dir / "runs/t1/run_date=2026-10-11/run_ts=1791763199/run_tag=abc1234"
+            self.assertEqual((run_dir / "stats.jsonl").read_text(encoding="utf-8"), stats)
+
+        # Setting --stats-query also prints queried results when --dest is set.
+        code_dest, _, _, out_dest = self._run_main(
+            cm, out_dir=None, dest="gs://b/p/", stats_query=query,
         )
-        self.assertEqual(code, 1)
-        self.assertIn("t1: error", out)
-        self.assertIn("deploy boom", out)
-        self.assertNotIn("uri:", out)
-        self.assertNotIn("stats.jsonl not returned", out)
+        self.assertEqual(code_dest, 0)
+        self.assertIn("uri: gs://b/p/runs/t1/", out_dest)
+        self.assertIn('      "metric": "ResumeActor",', out_dest)
+        self.assertNotIn("SuspendActor", out_dest)
+
+    def test_main_pre_run_failure_omits_uri_and_stats_not_returned(self):
+        for label, query in (("without stats_query", None), ("with stats_query", ".")):
+            with self.subTest(label=label):
+                if query is not None:
+                    require_jq(self)
+                code, _, _, out = self._run_main(
+                    None,
+                    out_dir=None,
+                    dest="gs://b/p",
+                    stats_query=query,
+                    deploy_substrate_side_effect=RuntimeError("deploy boom"),
+                )
+                self.assertEqual(code, 1)
+                self.assertIn("t1: error", out)
+                self.assertIn("deploy boom", out)
+                self.assertNotIn("uri:", out)
+                self.assertNotIn("stats.jsonl not returned", out)
 
 
 class NighthawkIngressWorkloadsTest(unittest.TestCase):
@@ -2282,7 +2332,7 @@ class RunPathAndOutDirTest(unittest.TestCase):
                 tests_path.write_text(yaml.safe_dump({"tests": []}))
                 args = argparse.Namespace(
                     tests=str(tests_path), test_name=[], branch="b", repo="r", substrate_dir=None,
-                    dest=None, out=str(bad_out), target_cluster_dir=tmp, env_file=None,
+                    dest=None, out=str(bad_out), stats_query=None, target_cluster_dir=tmp, env_file=None,
                     manifests_dir=tmp, junit_output=None, context=None, alarm_bells=[],
                 )
                 with (
@@ -2302,6 +2352,38 @@ class RunPathAndOutDirTest(unittest.TestCase):
                         )
                     orchestrator.main()
                 self.assertIn("--out", str(exit_.exception.code))
+                wait_docker.assert_not_called()
+
+    def test_invalid_stats_query_fails_before_docker(self):
+        cases = [
+            ("empty query", "", None, "invalid --stats-query"),
+            ("syntax error", "select(", None, "invalid --stats-query"),
+            ("missing jq", ".", FileNotFoundError("jq"), "--stats-query requires jq on PATH"),
+        ]
+        for label, query, run_err, want_msg in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                if run_err is None:
+                    require_jq(self)
+                tests_path = Path(tmp) / "tests.yaml"
+                tests_path.write_text(yaml.safe_dump({"tests": []}))
+                args = argparse.Namespace(
+                    tests=str(tests_path), test_name=[], branch="b", repo="r", substrate_dir=None,
+                    dest=None, out=None, stats_query=query, target_cluster_dir=tmp, env_file=None,
+                    manifests_dir=tmp, junit_output=None, context=None, alarm_bells=[],
+                )
+                with (
+                    mock.patch("orchestrator.parse_args", return_value=args),
+                    mock.patch("orchestrator.wait_for_docker") as wait_docker,
+                    mock.patch("orchestrator.run_metadata", return_value={}),
+                    contextlib.ExitStack() as stack,
+                    self.assertRaises(SystemExit) as exit_,
+                ):
+                    if run_err is not None:
+                        stack.enter_context(
+                            mock.patch("summary.subprocess.run", side_effect=run_err)
+                        )
+                    orchestrator.main()
+                self.assertIn(want_msg, str(exit_.exception.code))
                 wait_docker.assert_not_called()
 
 
