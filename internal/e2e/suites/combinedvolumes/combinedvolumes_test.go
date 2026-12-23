@@ -534,3 +534,148 @@ func TestCombinedVolumes(t *testing.T) {
 		})
 	})
 }
+
+func TestVolumeMountViews(t *testing.T) {
+	e2e.RequirePreview(t, preview.GateVolumeMountOptions)
+	repo := os.Getenv("KO_DOCKER_REPO")
+	if repo == "" {
+		t.Skip("KO_DOCKER_REPO is unset; it names the registry both this host and the cluster can reach")
+	}
+
+	ctx := context.Background()
+	clients := e2e.GetClients()
+	ns := e2e.CreateNamespace(t)
+
+	// Fixture image with two sibling directories so the test can verify
+	// sub_path exposes only the selected directory.
+	img, err := mutate.AppendLayers(empty.Image, tarLayer(t, map[string]string{
+		"selected/data.txt":  "selected content",
+		"sibling/secret.txt": "sibling content",
+	}))
+	if err != nil {
+		t.Fatalf("building sub_path fixture image: %v", err)
+	}
+	tag, err := name.NewTag(strings.TrimRight(repo, "/") + "/e2e-subpath-fixture:latest")
+	if err != nil {
+		t.Fatalf("parsing image tag: %v", err)
+	}
+	if err := remote.Write(tag, img, remote.WithAuthFromKeychain(authn.DefaultKeychain)); err != nil {
+		t.Fatalf("pushing fixture image %s: %v", tag, err)
+	}
+	digest, err := img.Digest()
+	if err != nil {
+		t.Fatalf("computing fixture image digest: %v", err)
+	}
+	fixtureImage := tag.Repository.Digest(digest.String()).String()
+
+	externalVolumeClass := externalVolumeClassOrEmpty(ctx, t, clients)
+	const (
+		subImagePath = "/mnt/sub-image"
+		scratchRW    = "/mnt/scratch-rw"
+		scratchRO    = "/mnt/scratch-ro"
+		extSubRW     = "/mnt/ext-sub-rw"
+		extSubRO     = "/mnt/ext-sub-ro"
+	)
+
+	probeAtespace, _ := e2e.DeployProbe(t, "combinedvolumes", e2e.WithProbeImageUser("nonroot:nonroot"))
+	src := e2e.SubstrateFixture{
+		Atespace:      probeAtespace,
+		Name:          probeName,
+		PoolNamespace: probeAtespace,
+		PoolName:      probeName,
+		DeployWith:    "the combinedvolumes suite's own DeployProbe",
+	}
+	tmpl := e2e.CreateSubstrateTemplateFrom(ctx, t, clients, ns.Name, src, e2e.SubstrateTemplateOptions{
+		Atespace:     atespace,
+		Name:         "vmv-" + ns.Name,
+		PoolName:     probeName,
+		PoolReplicas: 2,
+		Labels:       map[string]string{"combinedvolumes": ns.Name},
+		SnapshotConfig: &ateapi.SnapshotConfig{
+			StorageLocation: e2e.SnapshotLocation(t, ns.Name),
+		},
+		Modify: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Containers[0].VolumeMounts = append(tmpl.Containers[0].VolumeMounts,
+				&ateapi.VolumeMount{Name: "fixture", MountPath: subImagePath, SubPath: "selected"},
+				&ateapi.VolumeMount{Name: "scratch", MountPath: scratchRW},
+				&ateapi.VolumeMount{Name: "scratch", MountPath: scratchRO, ReadOnly: true},
+			)
+			tmpl.Volumes = append(tmpl.Volumes,
+				&ateapi.Volume{Name: "fixture", Image: &ateapi.ImageVolumeSource{Reference: fixtureImage}},
+				&ateapi.Volume{Name: "scratch", DurableDir: &ateapi.DurableDirVolumeSource{}},
+			)
+			if externalVolumeClass == "" {
+				return
+			}
+			tmpl.Containers[0].VolumeMounts = append(tmpl.Containers[0].VolumeMounts,
+				&ateapi.VolumeMount{Name: extVolume, MountPath: extSubRW, SubPath: "workspace"},
+				&ateapi.VolumeMount{Name: extVolume, MountPath: extSubRO, SubPath: "workspace", ReadOnly: true},
+			)
+			tmpl.Volumes = append(tmpl.Volumes, &ateapi.Volume{
+				Name: extVolume,
+				External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
+					CapacityBytes:       extCapacity,
+					ExternalVolumeClass: &ateapi.ObjectRef{Name: externalVolumeClass},
+				}},
+			})
+		},
+	})
+
+	actorRef := resources.ActorRef{Atespace: atespace, Name: "vmv-" + ns.Name}
+	if _, err := clients.SubstrateAPI.CreateActor(ctx, &ateapi.CreateActorRequest{
+		Actor: &ateapi.Actor{
+			Metadata:      &ateapi.ResourceMetadata{Atespace: actorRef.Atespace, Name: actorRef.Name},
+			ActorTemplate: e2e.TemplateRef(tmpl),
+		},
+	}); err != nil {
+		t.Fatalf("CreateActor: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx := context.Background()
+		_, _ = clients.SubstrateAPI.SuspendActor(cleanupCtx, &ateapi.SuspendActorRequest{Actor: actorRef.ToObjectRef()})
+		_, _ = clients.SubstrateAPI.DeleteActor(cleanupCtx, &ateapi.DeleteActorRequest{Actor: actorRef.ToObjectRef()})
+	})
+
+	if _, err := e2e.ResumeActorAwaitCapacity(t, ctx, clients, &ateapi.ResumeActorRequest{Actor: actorRef.ToObjectRef()}); err != nil {
+		t.Fatalf("ResumeActor: %v", err)
+	}
+
+	router, err := e2e.NewRouterClient(t, ctx)
+	if err != nil {
+		t.Fatalf("NewRouterClient: %v", err)
+	}
+	defer router.Close()
+
+	verify := func(callCtx context.Context) {
+		requireContent(callCtx, t, router, actorRef, subImagePath+"/data.txt", "selected content")
+		requireUnreadable(callCtx, t, router, actorRef, subImagePath+"/secret.txt")
+		requireWriteRejected(callCtx, t, router, actorRef, subImagePath+"/denied.txt")
+
+		requireContentAtBoth(callCtx, t, router, actorRef, scratchRW+"/shared.txt", scratchRO+"/shared.txt", probeWrittenContent)
+		requireWriteRejected(callCtx, t, router, actorRef, scratchRO+"/denied.txt")
+
+		if externalVolumeClass != "" {
+			requireContentAtBoth(callCtx, t, router, actorRef, extSubRW+"/note.txt", extSubRO+"/note.txt", probeWrittenContent)
+			requireWriteRejected(callCtx, t, router, actorRef, extSubRO+"/denied.txt")
+		}
+	}
+
+	requireWrite(ctx, t, router, actorRef, scratchRW+"/shared.txt")
+	if externalVolumeClass != "" {
+		requireWrite(ctx, t, router, actorRef, extSubRW+"/note.txt")
+	}
+	verify(ctx)
+
+	if _, err := clients.SubstrateAPI.SuspendActor(ctx, &ateapi.SuspendActorRequest{
+		Actor:   actorRef.ToObjectRef(),
+		Options: &ateapi.SuspendOptions{Mode: ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS},
+	}); err != nil {
+		t.Fatalf("SuspendActor: %v", err)
+	}
+	resumeCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if _, err := e2e.ResumeActorAwaitCapacity(t, resumeCtx, clients, &ateapi.ResumeActorRequest{Actor: actorRef.ToObjectRef()}); err != nil {
+		t.Fatalf("ResumeActor after suspend: %v", err)
+	}
+	verify(resumeCtx)
+}

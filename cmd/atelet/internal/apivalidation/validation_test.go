@@ -1758,8 +1758,8 @@ func TestValidateContainer(t *testing.T) {
 			Args:    []string{"--serve"},
 			Env:     []*ateletpb.EnvVar{{Name: "PORT", Value: "8080"}},
 			VolumeMounts: []*ateletpb.VolumeMount{
-				{Name: "data", MountPath: "/data"},
-				{Name: "data", MountPath: "/mnt/data"},
+				{Name: "data", MountPath: "/data", SubPath: "sessions/018f2c"},
+				{Name: "data", MountPath: "/mnt/data", SubPath: "skills", ReadOnly: true},
 			},
 		}
 		for _, m := range mutate {
@@ -1895,6 +1895,18 @@ func TestValidateContainer(t *testing.T) {
 			name: "mount: relative mount_path",
 			obj:  mount("data", "var/data"),
 			want: field.ErrorList{field.Invalid(mountPath.Child("mount_path"), nil, "")},
+		}, {
+			name: "mount: sub_path absolute",
+			obj:  valid(func(c *ateletpb.Container) { c.VolumeMounts[0].SubPath = "/absolute" }),
+			want: field.ErrorList{field.Invalid(mountPath.Child("sub_path"), nil, "")},
+		}, {
+			name: "mount: sub_path with dot-dot",
+			obj:  valid(func(c *ateletpb.Container) { c.VolumeMounts[0].SubPath = "a/../b" }),
+			want: field.ErrorList{field.Invalid(mountPath.Child("sub_path"), nil, "")},
+		}, {
+			name: "mount: sub_path too many segments",
+			obj:  valid(func(c *ateletpb.Container) { c.VolumeMounts[0].SubPath = strings.Repeat("a/", 16) + "a" }),
+			want: field.ErrorList{field.Invalid(mountPath.Child("sub_path"), nil, "")},
 		},
 
 		// WakeupProbe and HttpGetAction.

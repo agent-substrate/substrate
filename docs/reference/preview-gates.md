@@ -108,4 +108,12 @@ Lets each `ActorTemplate` store actor snapshots under its own object-storage URI
 - Version: introduced in v1.0 (off by default).
 - Docs: [Snapshot Storage Layout](api-guide.md#snapshot-storage-layout), [Snapshot storage](../guides/operator-install.md#snapshot-storage)
 
+### `VolumeMountOptions`
+
+Enables per-mount `read_only` and `sub_path` options on `VolumeMount` so a container can mount a volume read-only or expose a confined subdirectory.
+
+- Enable: `--preview=VolumeMountOptions` on the server and client opt-in (`kubectl ate --preview` or `Ate-Preview-Allowed: true`).
+- Version: introduced in v1.2 (off by default).
+- Docs: [Volume mount views](api-guide.md#volume-mount-views)
+
 <!-- END GENERATED: preview-gates -->

@@ -103,6 +103,10 @@ const (
 	// field and snapshots are stored under ate-api-server's
 	// --snapshot-location.
 	GatePerTemplateSnapshotLocation Gate = "PerTemplateSnapshotLocation"
+
+	// GateVolumeMountOptions controls whether VolumeMount.read_only and
+	// VolumeMount.sub_path are accepted on ActorTemplates.
+	GateVolumeMountOptions Gate = "VolumeMountOptions"
 )
 
 // All is the pseudo-gate name that enables every known gate.
@@ -185,6 +189,14 @@ var realGates = map[Gate]GateInfo{
 		Docs: []DocLink{
 			{Title: "Snapshot Storage Layout", Path: "api-guide.md#snapshot-storage-layout"},
 			{Title: "Snapshot storage", Path: "../guides/operator-install.md#snapshot-storage"},
+		},
+	},
+	GateVolumeMountOptions: {
+		IntroducedIn: "v1.2",
+		ClientOptIn:  true,
+		Description:  "Enables per-mount `read_only` and `sub_path` options on `VolumeMount` so a container can mount a volume read-only or expose a confined subdirectory.",
+		Docs: []DocLink{
+			{Title: "Volume mount views", Path: "api-guide.md#volume-mount-views"},
 		},
 	},
 }

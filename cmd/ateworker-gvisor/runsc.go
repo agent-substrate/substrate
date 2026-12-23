@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -124,7 +125,17 @@ func (r *runsc) writeSpec(containerName string) error {
 		if i < 0 {
 			return fmt.Errorf("container %q is not in the workload spec", containerName)
 		}
-		spec = ocispec.Build(ocispec.Options{ActorUID: r.actorUID, ActorDirs: r.actorDirs, Container: r.containers[i]})
+		container := r.containers[i]
+		for _, m := range container.GetDurableDirVolumeMounts() {
+			if m.GetSubPath() != "" {
+				return fmt.Errorf("durable-dir volume %q: gVisor shared tmpfs does not support sub_path", m.GetName())
+			}
+		}
+		opts := ocispec.Options{ActorUID: r.actorUID, ActorDirs: r.actorDirs, Container: container}
+		if err := ocispec.PrepareSubPaths(opts, filepath.Join(bundlePath, ocispec.SubPathDir)); err != nil {
+			return err
+		}
+		spec = ocispec.Build(opts)
 	}
 	ocispec.ShapeGVisor(spec, ocispec.GVisorOptions{
 		ActorUID:       r.actorUID,

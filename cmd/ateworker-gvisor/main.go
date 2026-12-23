@@ -1440,8 +1440,8 @@ func (s *AteWorkerService) killSandbox(ctx context.Context, actorUID string, con
 
 // releaseContainers resets runsc's state and pid file dirs, since the actor
 // may resume on another worker and this one may never see another Run or
-// Restore for it. It detaches the rootfs overlays, which otherwise stay
-// mounted in this namespace until atelet removes the bundle dir.
+// Restore for it. It detaches the rootfs overlays and sub-path binds, which
+// otherwise stay mounted in this namespace until atelet removes the bundle dir.
 func releaseContainers(actorDirs *ateworkerpb.ActorDirs) error {
 	var errs []error
 	if err := resetRunscStateAndPidFileDirs(actorDirs); err != nil {
@@ -1449,6 +1449,9 @@ func releaseContainers(actorDirs *ateworkerpb.ActorDirs) error {
 	}
 	if err := imagecache.UnmountBundlesUnder(actorDirs.GetOciBundleDir()); err != nil {
 		errs = append(errs, fmt.Errorf("while unmounting bundle rootfs overlays: %w", err))
+	}
+	if err := ocispec.UnmountSubPaths(actorDirs.GetOciBundleDir()); err != nil {
+		errs = append(errs, fmt.Errorf("while unmounting sub-path binds: %w", err))
 	}
 	return errors.Join(errs...)
 }
