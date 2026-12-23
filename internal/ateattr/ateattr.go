@@ -97,8 +97,9 @@ const OTLPRelayKey = attribute.Key("ate.otlp.relay")
 // LogPartialKey marks a non-final chunk of a container log line.
 const LogPartialKey = attribute.Key("ate.log.partial")
 
-// ActorStateKey is log-only. It is bounded, but it is only ever recorded beside
-// actor identity, which no metric may carry.
+// ActorStateKey is bounded. Logs record it beside actor identity; the one
+// metric that carries it, ate.actor.count, records it beside the template
+// only.
 const ActorStateKey = attribute.Key("ate.actor.state")
 
 // Values for ActorStateKey, mirroring ateapi.ActorState with the

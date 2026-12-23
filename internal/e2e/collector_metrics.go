@@ -59,6 +59,7 @@ var PlatformMetricPrefixes = []string{
 	"ate_worker_actor_capacity",
 	"ate_worker_actor_allocated",
 	"ate_actor_crashes",
+	"ate_actor_counting_ready",
 	"ate_actor_lifecycle_operation_duration",
 	"ate_scheduler_assignment_duration",
 	"ate_actor_restore_duration",

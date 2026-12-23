@@ -248,6 +248,16 @@ func (s *ServiceImpl) ListActors(ctx context.Context, atespace string, opts stor
 	return s.store.ListActors(ctx, atespace, opts)
 }
 
+// Pass-through.
+func (s *ServiceImpl) CountActors(ctx context.Context) (store.ActorCounts, error) {
+	return s.store.CountActors(ctx)
+}
+
+// Pass-through.
+func (s *ServiceImpl) SweepActorCounts(ctx context.Context, limit int) (store.ActorCountSweep, error) {
+	return s.store.SweepActorCounts(ctx, limit)
+}
+
 func (s *RPCService) UpdateActor(ctx context.Context, req *ateapi.UpdateActorRequest) (*ateapi.Actor, error) {
 	// First scrub any fields that users are not allowed to set.
 	inActor := req.Actor

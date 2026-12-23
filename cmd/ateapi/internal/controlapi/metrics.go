@@ -39,6 +39,9 @@ const (
 	lifecycleOpDurationMetric   = "ate.actor.lifecycle.operation.duration"
 	schedulerAssignmentMetric   = "ate.scheduler.assignment.duration"
 	actorCrashesMetric          = "ate.actor.crashes"
+	actorCountMetric            = "ate.actor.count"
+	actorCountingReadyMetric    = "ate.actor.counting.ready"
+	actorCountingProgressMetric = "ate.actor.counting.progress"
 )
 
 var actorCrashesCounter metric.Int64Counter
@@ -63,6 +66,66 @@ func recordActorCrash(ctx context.Context, attrs []attribute.KeyValue) {
 		return
 	}
 	actorCrashesCounter.Add(ctx, 1, metric.WithAttributes(attrs...))
+}
+
+// RegisterActorCounts wires ate.actor.count and the two metrics that say why
+// it is missing. Only the replica that counts reports any of them, so a query
+// over every replica must take the max and not the sum: during a leader
+// change two replicas can report the same counts. ate.actor.count is an
+// UpDownCounter because its series add up, over states to a template's
+// actors and over templates to all of them.
+func RegisterActorCounts(meter metric.Meter, counter *ActorCounter) error {
+	count, err := meter.Int64ObservableUpDownCounter(
+		actorCountMetric,
+		metric.WithUnit("{actor}"),
+		metric.WithDescription("Number of actors by template and state."),
+	)
+	if err != nil {
+		return fmt.Errorf("create %s updowncounter: %w", actorCountMetric, err)
+	}
+	ready, err := meter.Int64ObservableGauge(
+		actorCountingReadyMetric,
+		metric.WithUnit("1"),
+		metric.WithDescription("1 while ate.actor.count is reported, 0 while the first count of an install runs or the counts are stale."),
+	)
+	if err != nil {
+		return fmt.Errorf("create %s gauge: %w", actorCountingReadyMetric, err)
+	}
+	progress, err := meter.Int64ObservableUpDownCounter(
+		actorCountingProgressMetric,
+		metric.WithUnit("{actor}"),
+		metric.WithDescription("Number of actors the first count of an install has read so far."),
+	)
+	if err != nil {
+		return fmt.Errorf("create %s updowncounter: %w", actorCountingProgressMetric, err)
+	}
+
+	_, err = meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		leading, sweep, counts := counter.observe()
+		if !leading {
+			return nil
+		}
+		if !sweep.Done {
+			o.ObserveInt64(progress, sweep.Counted)
+		}
+		if counts == nil {
+			o.ObserveInt64(ready, 0)
+			return nil
+		}
+		o.ObserveInt64(ready, 1)
+		for k, n := range counts.Counts {
+			o.ObserveInt64(count, n, metric.WithAttributes(
+				ateattr.TemplateAtespaceKey.String(k.Template.Atespace),
+				ateattr.TemplateNameKey.String(k.Template.Name),
+				ateattr.ActorStateKey.String(ateattr.ActorStateValue(k.State)),
+			))
+		}
+		return nil
+	}, count, ready, progress)
+	if err != nil {
+		return fmt.Errorf("register %s callback: %w", actorCountMetric, err)
+	}
+	return nil
 }
 
 // RegisterWorkerCount wires the ate.workerpool.workers observable against workers

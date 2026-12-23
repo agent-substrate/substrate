@@ -86,10 +86,12 @@ groups:
         stability: development
         brief: The state the actor is in now.
         note: >
-          Logs only. It is bounded, but it is only ever recorded beside actor
-          identity, which no metric may carry. The values mirror
-          ateapi.ActorState with the ACTOR_STATE_ prefix dropped, so the log
-          vocabulary and the state machine cannot fork.
+          Bounded. Logs record it beside actor identity. The only metric that
+          carries it is ate.actor.count, beside the template and never beside
+          actor identity. The values mirror ateapi.ActorState with the
+          ACTOR_STATE_ prefix dropped, so the log vocabulary and the state
+          machine cannot fork. deleted and unknown are never reported on
+          ate.actor.count.
         type:
           members:
             - id: resuming
@@ -1000,6 +1002,83 @@ groups:
         requirement_level: required
       - ref: ate.sandbox.class
         requirement_level: required
+
+  - id: metric.ate.actor.count
+    type: metric
+    metric_name: ate.actor.count
+    instrument: updowncounter
+    unit: "{actor}"
+    stability: development
+    brief: The number of actors in each template, divided by state.
+    note: >
+      Exact, from one snapshot of the store, refreshed every
+      --actor-count-interval (one minute by default). Only the ateapi replica
+      that holds the actor count lease reports it. During a change of leader
+      two replicas can report the same counts for a moment, so take the
+      maximum across replicas, by template and state, and add after that.
+      Every template that has an actor reports all seven states, 0 included.
+      A template with no actor left drops out. The sum across the states is
+      the number of actors of a template. The sum across the templates is
+      every actor. Thus this instrument is an UpDownCounter and not a gauge.
+      The count does not read the actors table: the states that hold a worker
+      come from the worker assignments, and the store keeps the total and the
+      rare states in a small table updated by the same statement that writes
+      the actor. Thus its cost follows the size of the fleet. On an install
+      that had actors before this metric existed, nothing is reported until
+      a first count has read every actor once. ate.actor.counting.ready and
+      ate.actor.counting.progress show that count.
+    annotations:
+      substrate:
+        emitted_by: [ateapi]
+        golden_signals: [saturation]
+        code_anchor: cmd/ateapi/internal/controlapi/metrics.go
+        cuj: How many actors are suspended, running, crashed or stuck in deletion, per template?
+    attributes:
+      - ref: ate.template.atespace
+        requirement_level: required
+      - ref: ate.template.name
+        requirement_level: required
+      - ref: ate.actor.state
+        requirement_level: required
+
+  - id: metric.ate.actor.counting.ready
+    type: metric
+    metric_name: ate.actor.counting.ready
+    instrument: gauge
+    unit: "1"
+    stability: development
+    brief: 1 while ate.actor.count is reported, 0 while it is not.
+    note: >
+      Reported by the same replica as ate.actor.count. It is 0 while the first
+      count of an install runs, and when the last good count is older than
+      three intervals because the store does not answer. Use it to tell a
+      count that has not started reporting from a broken one.
+    annotations:
+      substrate:
+        emitted_by: [ateapi]
+        golden_signals: [errors]
+        code_anchor: cmd/ateapi/internal/controlapi/metrics.go
+        cuj: Why is ate.actor.count missing?
+
+  - id: metric.ate.actor.counting.progress
+    type: metric
+    metric_name: ate.actor.counting.progress
+    instrument: updowncounter
+    unit: "{actor}"
+    stability: development
+    brief: The number of actors the first count of an install has read so far.
+    note: >
+      Reported only while the first count runs. That count reads every actor
+      once, in small batches with a pause between them, so writers barely
+      wait for it. It starts when no ateapi replica older than the count is
+      connected, and it can take hours on a store with a billion actors.
+      ateapi logs its progress every minute.
+    annotations:
+      substrate:
+        emitted_by: [ateapi]
+        golden_signals: [saturation]
+        code_anchor: cmd/ateapi/internal/controlapi/metrics.go
+        cuj: How far along is the first actor count after an upgrade?
 
   - id: metric.ate.worker.cpu.capacity
     type: metric

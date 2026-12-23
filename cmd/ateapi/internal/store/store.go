@@ -67,7 +67,35 @@ var (
 	// ErrPreconditionRequired indicates an update was called with a precondition
 	// missing either guard (uid or version). Blind writes are not accepted.
 	ErrPreconditionRequired = errors.New("persistence: precondition required")
+
+	// ErrActorCountsNotReady is returned by CountActors until the first count
+	// has read every actor.
+	ErrActorCountsNotReady = errors.New("persistence: actor counts are not ready")
+
+	// ErrActorCountSweepBlocked is returned by SweepActorCounts while a
+	// replica that does not keep the counts can still write actors.
+	ErrActorCountSweepBlocked = errors.New("persistence: actor count sweep is waiting for older replicas")
 )
+
+// ActorCountKey is one group CountActors reports.
+type ActorCountKey struct {
+	Template resources.ActorTemplateRef
+	State    ateapi.ActorState
+}
+
+// ActorCounts is the number of actors in each group, read in one snapshot.
+// Every template that has an actor has an entry for every state, 0 included.
+type ActorCounts struct {
+	Counts map[ActorCountKey]int64
+}
+
+// ActorCountSweep is the progress of the first count, which reads every actor
+// once before CountActors can answer.
+type ActorCountSweep struct {
+	Done bool
+	// Counted is how many actors the sweep has read so far.
+	Counted int64
+}
 
 // Interface defines the contract for the persistence layer storing actor state.
 type Interface interface {
@@ -83,6 +111,17 @@ type Interface interface {
 	// Lists actors in the given atespace (scoped scan), or across ALL atespaces if atespace is
 	// empty.
 	ListActors(ctx context.Context, atespace string, opts ListOptions) (ListResponse[*ateapi.Actor], error)
+
+	// CountActors counts actors by template and state. It costs about as much
+	// as reading the workers, whatever the number of actors. Returns
+	// ErrActorCountsNotReady until the first count is done.
+	CountActors(ctx context.Context) (ActorCounts, error)
+
+	// SweepActorCounts runs the next step of the first count, reading at most
+	// limit actors, and returns the progress. Returns
+	// ErrActorCountSweepBlocked, with the connections it waits for, while a
+	// replica that does not keep the counts is still connected.
+	SweepActorCounts(ctx context.Context, limit int) (ActorCountSweep, error)
 
 	// UpdateActor performs a transactional read-modify-write and returns the stored
 	// actor with advanced metadata (version, update_time).

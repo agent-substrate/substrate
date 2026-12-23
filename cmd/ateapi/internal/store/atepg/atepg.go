@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -77,6 +78,13 @@ type Persistence struct {
 	pollFailureCloseAfter time.Duration
 	stopMaintenance       context.CancelFunc
 	maintenanceDone       chan struct{}
+	// countsSwept is set once this process has seen that the first actor
+	// count sweep is done.
+	countsSwept atomic.Bool
+	// checkOlderReplicas holds the first actor count sweep back while a
+	// connection without actorCountsApplicationName is open. Connect sets it;
+	// a Persistence built on a caller's pool cannot know its connections.
+	checkOlderReplicas bool
 	// watchMu guards watchers, the live WatchWorkers channels.
 	watchMu  sync.Mutex
 	watchers map[chan store.WorkerEvent]struct{}
@@ -161,11 +169,13 @@ func Connect(ctx context.Context, config ConnectConfig) (*Persistence, error) {
 		readWriteConfig.MaxConns = config.PoolMaxConns
 	}
 	readWriteConfig.ConnConfig.RuntimeParams["search_path"] = pgx.Identifier{config.Schema}.Sanitize()
+	readWriteConfig.ConnConfig.RuntimeParams["application_name"] = actorCountsApplicationName
 	ownerConfig, err := poolConfig(config.OwnerDSN, config.OwnerRole)
 	if err != nil {
 		return nil, fmt.Errorf("parse PostgreSQL owner connection string: %w", err)
 	}
 	ownerConfig.ConnConfig.RuntimeParams["search_path"] = pgx.Identifier{config.Schema}.Sanitize()
+	ownerConfig.ConnConfig.RuntimeParams["application_name"] = actorCountsApplicationName
 	ownerConfig.MaxConns = ownerPoolMaxConns
 	ownerConfig.MinConns = 0
 	ownerConfig.MinIdleConns = 0
@@ -220,6 +230,7 @@ func Connect(ctx context.Context, config ConnectConfig) (*Persistence, error) {
 	p.ownsWatchPool = true
 	p.ownsOwnerPool = true
 	p.ownsProbePool = true
+	p.checkOlderReplicas = true
 	return p, nil
 }
 

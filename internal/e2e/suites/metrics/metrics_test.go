@@ -233,6 +233,10 @@ func TestPlatformMetricsEmitted(t *testing.T) {
 				errs = append(errs, "ate_actor_crashes metric line not found in collector scrape output")
 			}
 
+			if err := validateActorCount(scrape, tmpl.Atespace, tmpl.Name); err != nil {
+				errs = append(errs, err.Error())
+			}
+
 			if err := validateSnapshotPhaseLabels(scrape); err != nil {
 				errs = append(errs, err.Error())
 			}
@@ -410,4 +414,43 @@ func extractLabelValue(line, labelName string) string {
 		return ""
 	}
 	return line[start : start+end]
+}
+
+// validateActorCount checks that the leader reports ate.actor.count with a
+// known state on every series, that the fixture template the test created
+// an actor in has a series for every state, and that the counts are ready.
+func validateActorCount(scrape, templateAtespace, templateName string) error {
+	valid := map[string]bool{
+		ateattr.ActorStateResuming: true, ateattr.ActorStateRunning: true, ateattr.ActorStateSuspending: true,
+		ateattr.ActorStateSuspended: true, ateattr.ActorStateCrashed: true, ateattr.ActorStateDeleting: true,
+		ateattr.ActorStateReverting: true,
+	}
+	var errs []string
+	fixtureStates := map[string]bool{}
+	ready := false
+	for _, line := range strings.Split(scrape, "\n") {
+		switch {
+		case strings.HasPrefix(line, "ate_actor_count{"):
+			state := extractLabelValue(line, "ate_actor_state")
+			if !valid[state] {
+				errs = append(errs, fmt.Sprintf("ate_actor_count line %q has state %q", line, state))
+			}
+			if extractLabelValue(line, "ate_template_atespace") == templateAtespace && extractLabelValue(line, "ate_template_name") == templateName {
+				fixtureStates[state] = true
+			}
+		case strings.HasPrefix(line, "ate_actor_counting_ready"):
+			fields := strings.Fields(line)
+			ready = ready || fields[len(fields)-1] == "1"
+		}
+	}
+	if len(fixtureStates) != len(valid) {
+		errs = append(errs, fmt.Sprintf("ate_actor_count reports states %v for the fixture template %s/%s, want all %d", fixtureStates, templateAtespace, templateName, len(valid)))
+	}
+	if !ready {
+		errs = append(errs, "ate_actor_counting_ready is not 1")
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("ate.actor.count validation failed:\n  - %s", strings.Join(errs, "\n  - "))
+	}
+	return nil
 }
