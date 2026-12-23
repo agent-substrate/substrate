@@ -106,6 +106,7 @@ func newReportQueue(clk clock.WithTicker) reportQueue {
 // change to report, starting a fresh giveUpAfter window and retry backoff.
 func (t *Tracker) markReportDueLocked(a *actorSnapshots) {
 	a.ReportDueSince = t.clock.Now()
+	a.forgetDeferred = false
 	t.reporting.retries.Forget(a.actorUID)
 }
 
@@ -114,6 +115,7 @@ func (t *Tracker) markReportDueLocked(a *actorSnapshots) {
 func (t *Tracker) cancelReportLocked(a *actorSnapshots) {
 	a.ReportDueSince = time.Time{}
 	a.reportDeferred = false
+	a.forgetDeferred = false
 	t.reporting.retries.Forget(a.actorUID)
 }
 
@@ -331,9 +333,11 @@ func (t *Tracker) clearReportDueLocked(a *actorSnapshots) {
 // finishReportDueLocked clears ReportDueSince and resets the report backoff.
 // When forget is true and the actor is detached with no upload in progress and
 // has not started again, it removes the actor's state file and empty
-// directory; otherwise it saves the actor's state so a running actor keeps its
-// state and a later DetachActor call still sees LatestDurable. Before that
-// check, forget clears a superseded Uploading snapshot, as an immediate
+// directory. If a Run or Restore currently holds the actor, it records
+// forgetDeferred so UndoStart removes that state if the worker refuses the
+// start. Otherwise it saves the actor's state so a running actor keeps its
+// state and a later DetachActor call still sees LatestDurable. Before those
+// checks, forget clears a superseded Uploading snapshot, as an immediate
 // Checkpoint leaves, since the upload worker that clears it later does not
 // remove the state file. It does so while the report is still due, so an
 // atelet that restarts before the state file is removed sends it again.
@@ -348,6 +352,9 @@ func (t *Tracker) finishReportDueLocked(a *actorSnapshots, forget bool) {
 		t.undurableActorsTally.forget(a.actorUID)
 		removeDetachedActorState(a.actorUID)
 	} else {
+		if forget && a.hold == holdStart && a.LatestLocal == nil && a.Uploading == nil {
+			a.forgetDeferred = true
+		}
 		t.saveLocked(a)
 	}
 	t.requeueLocked(a)

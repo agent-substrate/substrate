@@ -1778,3 +1778,137 @@ func TestTrackerDefersReportDuringHold(t *testing.T) {
 		}
 	})
 }
+
+// TestUndoStartAfterInFlightDetachReport tests the race where a detach report
+// is already in flight when BeginStart runs and the worker later refuses the
+// start (calling UndoStart):
+//   - When the report is acknowledged (forget=true), UndoStart removes
+//     snapshot-state.json and the empty actor directory.
+//   - When the report is refused with a non-NotFound error or gives up
+//     (forget=false), UndoStart preserves snapshot-state.json with LatestDurable.
+//   - When the start commits without UndoStart, snapshot-state.json stays on
+//     disk and forgetDeferred is cleared when the hold ends.
+func TestUndoStartAfterInFlightDetachReport(t *testing.T) {
+	setupInFlightDetach := func(t *testing.T) (*Tracker, *fakeReporter, <-chan struct{}, func()) {
+		t.Helper()
+		store := newFakeSnapshotStore()
+		reporter := newFakeReporter()
+		reporter.setBlocking(true)
+		tr := newReportingTracker(t, store, reporter)
+		tr.CommitLocal(trackedActorUID, committedRef("s1", 1, tr.clock.Now()))
+		if _, err := tr.Detach(t.Context(), trackedActorUID); err != nil {
+			t.Fatalf("Detach: %v", err)
+		}
+
+		// Start the detach report in a goroutine and wait until it is in flight.
+		reportDone := make(chan struct{})
+		go func() {
+			defer close(reportDone)
+			processNextReport(t, tr)
+		}()
+		select {
+		case <-reporter.reported:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for detach report to start")
+		}
+
+		// BeginStart acquires holdStart and marks Started=true while the detach
+		// report is still in flight.
+		endStart, err := tr.BeginStart(t.Context(), trackedActorUID)
+		if err != nil {
+			t.Fatalf("BeginStart: %v", err)
+		}
+		return tr, reporter, reportDone, endStart
+	}
+
+	t.Run("detach report acked during refused start removes state", func(t *testing.T) {
+		tr, reporter, reportDone, endStart := setupInFlightDetach(t)
+
+		// Control plane acknowledges the in-flight detach report (forget=true).
+		reporter.release <- nil
+		<-reportDone
+
+		// While holdStart is still active, the state file stays on disk.
+		if _, err := os.Stat(ateletpath.ActorSnapshotStateFile(trackedActorUID)); err != nil {
+			t.Fatalf("state file before UndoStart: %v, want present", err)
+		}
+
+		// Worker refuses the start; UndoStart removes the detached actor's
+		// state file and empty actor directory.
+		if err := tr.UndoStart(trackedActorUID); err != nil {
+			t.Fatalf("UndoStart: %v", err)
+		}
+		endStart()
+
+		if _, err := os.Stat(ateletpath.ActorSnapshotStateFile(trackedActorUID)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("state file after UndoStart: %v, want ErrNotExist", err)
+		}
+		if _, err := os.Stat(ateletpath.ActorPath(trackedActorUID)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("actor dir after UndoStart: %v, want ErrNotExist", err)
+		}
+		if tracked, keepLocal := tr.Tracked(trackedActorUID); tracked || keepLocal {
+			t.Errorf("Tracked() = (%v, %v), want (false, false)", tracked, keepLocal)
+		}
+		if got := tr.State(trackedActorUID).GetLatestDurable(); got != nil {
+			t.Errorf("State().LatestDurable = %v, want nil", got)
+		}
+	})
+
+	t.Run("detach report non-NotFound refusal during refused start keeps state", func(t *testing.T) {
+		tr, reporter, reportDone, endStart := setupInFlightDetach(t)
+
+		// Control plane refuses with FailedPrecondition (forget=false).
+		reporter.release <- status.Error(codes.FailedPrecondition, "stale state")
+		<-reportDone
+
+		if err := tr.UndoStart(trackedActorUID); err != nil {
+			t.Fatalf("UndoStart: %v", err)
+		}
+		endStart()
+
+		if _, err := os.Stat(ateletpath.ActorSnapshotStateFile(trackedActorUID)); err != nil {
+			t.Fatalf("state file after UndoStart: %v, want preserved", err)
+		}
+		if got := tr.State(trackedActorUID).GetLatestDurable().GetSnapshot().GetSnapshotUuid(); got != "s1" {
+			t.Errorf("State().LatestDurable = %q, want %q", got, "s1")
+		}
+	})
+
+	t.Run("detach report gives up during refused start keeps state", func(t *testing.T) {
+		tr, reporter, reportDone, endStart := setupInFlightDetach(t)
+
+		// Advance clock past giveUpAfter so the retryable error makes retryReport
+		// give up via clearReportDueLocked (forget=false).
+		stepTo(tr, tr.clock.Now().Add(tr.reporting.giveUpAfter))
+		reporter.release <- status.Error(codes.Unavailable, "ateapi down")
+		<-reportDone
+
+		if err := tr.UndoStart(trackedActorUID); err != nil {
+			t.Fatalf("UndoStart: %v", err)
+		}
+		endStart()
+
+		if _, err := os.Stat(ateletpath.ActorSnapshotStateFile(trackedActorUID)); err != nil {
+			t.Fatalf("state file after UndoStart: %v, want preserved", err)
+		}
+		if got := tr.State(trackedActorUID).GetLatestDurable().GetSnapshot().GetSnapshotUuid(); got != "s1" {
+			t.Errorf("State().LatestDurable = %q, want %q", got, "s1")
+		}
+	})
+
+	t.Run("detach report acked during committed start keeps state", func(t *testing.T) {
+		tr, reporter, reportDone, endStart := setupInFlightDetach(t)
+
+		reporter.release <- nil
+		<-reportDone
+		// Start succeeds (no UndoStart).
+		endStart()
+
+		if _, err := os.Stat(ateletpath.ActorSnapshotStateFile(trackedActorUID)); err != nil {
+			t.Fatalf("state file after committed start: %v, want preserved", err)
+		}
+		if got := tr.State(trackedActorUID).GetLatestDurable().GetSnapshot().GetSnapshotUuid(); got != "s1" {
+			t.Errorf("State().LatestDurable = %q, want %q", got, "s1")
+		}
+	})
+}

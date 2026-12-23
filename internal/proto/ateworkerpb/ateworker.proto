@@ -34,6 +34,10 @@ option go_package = "go.ate.dev/substrate/internal/proto/ateworkerpb";
 service Worker {
   // RunWorkload tells the worker to begin running a new workload (one or more
   // containers, potentially with shared filesystems).
+  //
+  // Workers must only return RESOURCE_EXHAUSTED before starting any part of
+  // the activation, because atelet cleans up the actor's directories on
+  // refusal.
   rpc RunWorkload(RunWorkloadRequest) returns (RunWorkloadResponse) {}
 
   // CheckpointWorkload tells the worker to save the current state of the running
@@ -44,6 +48,10 @@ service Worker {
   // RestoreWorkload restores a workload from checkpoint that was previously
   // written by CheckpointWorkload.  The worker will handle downloading the correct
   // gVisor / runsc version to match the checkpoint.
+  //
+  // Workers must only return RESOURCE_EXHAUSTED before starting any part of
+  // the activation, because atelet cleans up the actor's directories on
+  // refusal.
   rpc RestoreWorkload(RestoreWorkloadRequest) returns (RestoreWorkloadResponse) {}
 
   // GetWorkloadStats returns a point-in-time resource-usage sample for the

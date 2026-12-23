@@ -432,6 +432,154 @@ func TestFinalizeRunning_ReplacedWorkerProcess(t *testing.T) {
 	}
 }
 
+type concurrentUpdateBeforeReleaseStore struct {
+	store.Interface
+	t   *testing.T
+	ref resources.ActorRef
+}
+
+func (s concurrentUpdateBeforeReleaseStore) UpdateActorAndRelease(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition, mutate func(*ateapi.Actor) error) (*ateapi.Actor, error) {
+	cur, err := s.Interface.GetActor(ctx, s.ref)
+	if err != nil {
+		s.t.Fatalf("GetActor before release: %v", err)
+	}
+	if _, err := s.Interface.UpdateActor(ctx, s.ref, store.PreconditionFrom(cur), func(*ateapi.Actor) error { return nil }); err != nil {
+		s.t.Fatalf("concurrent UpdateActor: %v", err)
+	}
+	return s.Interface.UpdateActorAndRelease(ctx, actorRef, precondition, mutate)
+}
+
+// A refused Run or Restore does not release an actor whose version changed
+// after the pre-RPC read, whether a newer resume bound it again to the same
+// worker with an identical WorkerAssignment, bound it to another worker, or
+// updated it concurrently before UpdateActorAndRelease. It fails with Aborted
+// and leaves the actor RESUMING on the newer version.
+func TestReleaseRefusedResume_VersionChanged(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		mutateBeforeCall func(*ateapi.Actor)
+		concurrentWrite  bool
+	}{
+		{
+			name:             "same worker, identical assignment, newer version",
+			mutateBeforeCall: func(*ateapi.Actor) {},
+		},
+		{
+			name: "another worker, newer version",
+			mutateBeforeCall: func(a *ateapi.Actor) {
+				a.Status.WorkerAssignment.Worker.Name = testWorkerUID("pod-other")
+			},
+		},
+		{
+			name:            "concurrent update during UpdateActorAndRelease",
+			concurrentWrite: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			persistence := newTestPersistence(t)
+			ref := resources.ActorRef{Atespace: "team-a", Name: "id1"}
+			seedFinalizeActor(t, ctx, persistence, 1, []string{"10.0.0.1"})
+			before, err := persistence.GetActor(ctx, ref)
+			if err != nil {
+				t.Fatalf("GetActor: %v", err)
+			}
+			// While RESUMING, WorkerEpoch and ActorActivationUid are unset.
+			before = mustUpdateActorStatus(t, ctx, persistence, before, func(s *ateapi.ActorStatus) {
+				s.WorkerAssignment.WorkerEpoch = 0
+				s.WorkerAssignment.ActorActivationUid = ""
+			})
+			preRPC := store.PreconditionFrom(before)
+
+			want := before
+			if tc.mutateBeforeCall != nil {
+				want, err = persistence.UpdateActor(ctx, ref, preRPC, func(a *ateapi.Actor) error {
+					tc.mutateBeforeCall(a)
+					return nil
+				})
+				if err != nil {
+					t.Fatalf("UpdateActor: %v", err)
+				}
+			}
+
+			st := persistence
+			if tc.concurrentWrite {
+				st = concurrentUpdateBeforeReleaseStore{Interface: persistence, t: t, ref: ref}
+			}
+			w := &ActorWorkflow{gates: testGates, store: st}
+
+			err = w.releaseRefusedResume(ctx, ref, preRPC, &ateapi.ActorTemplate{}, "Restore", status.Error(codes.ResourceExhausted, "worker is full: 1 actors"))
+			if got := apierror.Code(err); got != codes.Aborted {
+				t.Fatalf("releaseRefusedResume() code = %v (err: %v), want %v", got, err, codes.Aborted)
+			}
+			after, err := persistence.GetActor(ctx, ref)
+			if err != nil {
+				t.Fatalf("GetActor: %v", err)
+			}
+			if tc.concurrentWrite {
+				if after.GetStatus().GetState() != ateapi.ActorState_ACTOR_STATE_RESUMING {
+					t.Errorf("state = %v, want RESUMING", after.GetStatus().GetState())
+				}
+				if after.GetMetadata().GetVersion() != preRPC.Version+1 {
+					t.Errorf("version = %d, want %d", after.GetMetadata().GetVersion(), preRPC.Version+1)
+				}
+				if diff := cmp.Diff(before.GetStatus().GetWorkerAssignment(), after.GetStatus().GetWorkerAssignment(), protocmp.Transform()); diff != "" {
+					t.Errorf("worker_assignment changed (-want +got):\n%s", diff)
+				}
+				return
+			}
+			if diff := cmp.Diff(want, after, protocmp.Transform()); diff != "" {
+				t.Errorf("actor after a refused release (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// A refused Run or Restore returns errNoWorkerRoom as ResourceExhausted without
+// exposing the internal worker name, atelet RPC name, or underlying refusal
+// text in the client-facing status description.
+func TestReleaseRefusedResume_ErrorHidesInternals(t *testing.T) {
+	ctx := context.Background()
+	persistence := newTestPersistence(t)
+	ref := resources.ActorRef{Atespace: "team-a", Name: "id1"}
+	seedFinalizeActor(t, ctx, persistence, 1, []string{"10.0.0.1"})
+	before, err := persistence.GetActor(ctx, ref)
+	if err != nil {
+		t.Fatalf("GetActor: %v", err)
+	}
+	before = mustUpdateActorStatus(t, ctx, persistence, before, func(s *ateapi.ActorStatus) {
+		s.WorkerAssignment.WorkerEpoch = 0
+		s.WorkerAssignment.ActorActivationUid = ""
+	})
+	workerName := before.GetStatus().GetWorkerAssignment().GetWorker().GetName()
+	preRPC := store.PreconditionFrom(before)
+
+	w := &ActorWorkflow{gates: testGates, store: persistence}
+	err = w.releaseRefusedResume(ctx, ref, preRPC, &ateapi.ActorTemplate{}, "Restore", status.Error(codes.ResourceExhausted, "worker is full: 1 actors"))
+	if got := apierror.Code(err); got != codes.ResourceExhausted {
+		t.Fatalf("releaseRefusedResume() code = %v (err: %v), want %v", got, err, codes.ResourceExhausted)
+	}
+	if !errors.Is(err, errNoWorkerRoom) {
+		t.Errorf("errors.Is(%v, errNoWorkerRoom) = false, want true", err)
+	}
+	st, ok := apierror.FromError(err)
+	if !ok {
+		t.Fatalf("apierror.FromError(%v) ok = false, want true", err)
+	}
+	if st.Code() != codes.ResourceExhausted {
+		t.Errorf("gRPC status code = %v, want %v", st.Code(), codes.ResourceExhausted)
+	}
+	msg := st.Message()
+	if msg != errNoWorkerRoom.Error() {
+		t.Errorf("gRPC status message = %q, want %q", msg, errNoWorkerRoom.Error())
+	}
+	for _, secret := range []string{workerName, "Restore", "worker is full"} {
+		if strings.Contains(msg, secret) {
+			t.Errorf("gRPC status message %q leaks internal detail %q", msg, secret)
+		}
+	}
+}
+
 // A restore from the upload of a snapshot on a deleted node commits RUNNING
 // even when the record can't take the upload, since the workload already runs.
 func TestFinalizeRunning_UnrecordableUploadStillRuns(t *testing.T) {

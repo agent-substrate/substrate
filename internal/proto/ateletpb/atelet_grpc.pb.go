@@ -456,6 +456,10 @@ const (
 type AteletClient interface {
 	// Run tells atelet to create a new containerized workload from scratch on a
 	// worker.
+	//
+	// RESOURCE_EXHAUSTED means the worker refused the workload before starting
+	// any part of the activation and atelet has already cleaned up the actor's
+	// volumes and directories, so ateapi may safely release the actor.
 	Run(ctx context.Context, in *RunRequest, opts ...grpc.CallOption) (*RunResponse, error)
 	// Checkpoint saves the workload's state as a new snapshot of the actor and
 	// returns the worker to a blank state. upload_config says when the snapshot
@@ -470,6 +474,10 @@ type AteletClient interface {
 	// yet.
 	Checkpoint(ctx context.Context, in *CheckpointRequest, opts ...grpc.CallOption) (*CheckpointResponse, error)
 	// Restore restores a workload from a snapshot onto a worker.
+	//
+	// RESOURCE_EXHAUSTED means the worker refused the workload before starting
+	// any part of the activation and atelet has already cleaned up the actor's
+	// volumes and directories, so ateapi may safely release the actor.
 	Restore(ctx context.Context, in *RestoreRequest, opts ...grpc.CallOption) (*RestoreResponse, error)
 	// PromoteSnapshot makes `snapshot` durable in object storage while keeping
 	// its local copy on this node. Used when a snapshot needs to be in object
@@ -587,6 +595,10 @@ func (c *ateletClient) Terminate(ctx context.Context, in *TerminateRequest, opts
 type AteletServer interface {
 	// Run tells atelet to create a new containerized workload from scratch on a
 	// worker.
+	//
+	// RESOURCE_EXHAUSTED means the worker refused the workload before starting
+	// any part of the activation and atelet has already cleaned up the actor's
+	// volumes and directories, so ateapi may safely release the actor.
 	Run(context.Context, *RunRequest) (*RunResponse, error)
 	// Checkpoint saves the workload's state as a new snapshot of the actor and
 	// returns the worker to a blank state. upload_config says when the snapshot
@@ -601,6 +613,10 @@ type AteletServer interface {
 	// yet.
 	Checkpoint(context.Context, *CheckpointRequest) (*CheckpointResponse, error)
 	// Restore restores a workload from a snapshot onto a worker.
+	//
+	// RESOURCE_EXHAUSTED means the worker refused the workload before starting
+	// any part of the activation and atelet has already cleaned up the actor's
+	// volumes and directories, so ateapi may safely release the actor.
 	Restore(context.Context, *RestoreRequest) (*RestoreResponse, error)
 	// PromoteSnapshot makes `snapshot` durable in object storage while keeping
 	// its local copy on this node. Used when a snapshot needs to be in object
