@@ -58,6 +58,24 @@ func TestEgressManifestsDisableTheConnectTimeout(t *testing.T) {
 	}
 }
 
+// TestEgressManifestsSanitizeForwardedClientCertificate keeps the identity
+// channel from the actor to ext_proc Envoy-owned. The handler rejects an XFCC
+// value with more than one element, so it relies on SANITIZE_SET to replace
+// rather than append a client-supplied value.
+func TestEgressManifestsSanitizeForwardedClientCertificate(t *testing.T) {
+	t.Parallel()
+	hcmConfig := hcm(outerChain(t, bootstrapTree(t)))
+	if hcmConfig == nil {
+		t.Fatal("egress CONNECT chain has no HTTP connection manager")
+	}
+	if got := str(hcmConfig, "forward_client_cert_details"); got != "SANITIZE_SET" {
+		t.Errorf("egress forward_client_cert_details = %q, want SANITIZE_SET", got)
+	}
+	if got, ok := child(hcmConfig, "set_current_client_cert_details")["chain"].(bool); !ok || !got {
+		t.Errorf("egress set_current_client_cert_details.chain = %v, want true", got)
+	}
+}
+
 // envoyRoute is the sliver of an Envoy bootstrap this test reads. Unnamed
 // fields are dropped by the decoder, so the manifests stay free to grow.
 type envoyRoute struct {
