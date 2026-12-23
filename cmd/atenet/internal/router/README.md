@@ -23,6 +23,11 @@ Router has several responsibilities:
   server so parked requests finish normally (`--drain-timeout`, derived from
   the parking budget), then writes a drain-complete marker that releases the
   dataplane container's `preStop` hook. See `drain.go` and `envoydrain.go`.
+  On egress, Envoy uses a 12-second drain window within atenet's 15-second
+  dataplane wait. Envoy staggers closure of remaining CONNECT tunnels near
+  the end of its window. The rollout leaves actors active in their workers.
+  See [Envoy draining](https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/operations/draining.html)
+  for HTTP/1.1 and HTTP/2 behavior.
 * Authenticates actor identity on egress: on every CONNECT, the egress
   gateway's ext_proc handler re-verifies the actor's client certificate against
   the actor-identity CA, reads the actor from its SPIFFE URI SAN, and checks

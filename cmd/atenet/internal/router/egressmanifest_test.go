@@ -17,6 +17,7 @@ package router
 import (
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,31 @@ import (
 // terminates and re-originates the tunneled TLS and runs the egress-policy
 // module.
 const egressManifest = "../../../../manifests/ate-install/atenet-egress.yaml"
+
+func TestEgressManifestAllowsProactiveConnectDrain(t *testing.T) {
+	t.Parallel()
+	deployment := findDeployment(t, egressManifest, "atenet-egress")
+	var args []string
+	for _, c := range deployment.Spec.Template.Spec.Containers {
+		if c.Name == "envoy" {
+			args = c.Args
+			break
+		}
+	}
+	i := slices.Index(args, "--drain-time-s")
+	if i < 0 || i+1 >= len(args) {
+		t.Fatal("egress Envoy needs an explicit --drain-time-s")
+	}
+	seconds, err := strconv.Atoi(args[i+1])
+	window := time.Duration(seconds) * time.Second
+	if err != nil || window <= 0 || window >= drainRouteBudget+drainTimeoutMargin {
+		t.Fatalf("Envoy drain time %q must fit inside the dataplane drain window", args[i+1])
+	}
+	timeout, err := time.ParseDuration(str(hcm(outerChain(t, bootstrapTree(t))), "drain_timeout"))
+	if err != nil || timeout <= 0 || timeout >= window/3 {
+		t.Fatalf("CONNECT drain_timeout %v must leave room in the last third of %v (parse error: %v)", timeout, window, err)
+	}
+}
 
 // TestEgressManifestsDisableTheConnectTimeout is the static-config half of
 // TestBuildConnectRoutes_DisablesTimeout: Envoy applies a route's timeout to a
