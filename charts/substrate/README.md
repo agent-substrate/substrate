@@ -118,6 +118,10 @@ With a gateway turned off, configure ate-api-server:
 - `--default-egress-gateway-address=` (empty) in `ateApi.extraArgs` turns off the TCP egress of actors while the egress gateway runs.
 - `ateApi.ingressRouterSPIFFEIDs` and `ateApi.egressGatewaySPIFFEIDs` give the gateway role to the identity of your gateway. `[]` gives it to no client, which is the default for a disabled gateway.
 
+Run your own ingress router in a namespace of its own, under its own ServiceAccount. The ServiceAccounts and the NetworkPolicies of the release namespace are for the components of the release.
+
+`ateController.atunnelClientIdentity` sets the SPIFFE ID that each worker admits on actor ingress. Set it to the identity of your own ingress router. The default is the identity of the router of this release. The chart refuses the value while `atenetRouter.enabled` is true.
+
 ## Router timeouts
 
 `atenetRouter.requestParking.budget` bounds how long the router holds a request while its actor resumes or waits for a worker with room. After the budget, the request gets a retryable 503. Both data planes use it. It applies to direct and CONNECT-tunneled HTTP/gRPC routes. It defaults to `5s`.
@@ -336,6 +340,7 @@ helm template substrate ./charts/substrate --namespace ate-system \
 | ateController.serviceAccount | object | `{"annotations":{},"labels":{}}` | Labels and annotations on the ServiceAccount. |
 | ateController.replicas | int | `1` | Replicas of the Deployment. |
 | ateController.podLabels | object | `{}` | Labels added to the pods. They win over the top-level `podLabels`. |
+| ateController.atunnelClientIdentity | string | the router of this release | SPIFFE ID of the ingress router that replaces the router of this release. Each worker's atunnel admits only this ID on actor ingress. Set it only with the router of this release disabled. A change rolls each WorkerPool. |
 | ateController.nodeSelector | object | `{}` | Runs the pods only on nodes that have these labels. |
 | ateController.resources | object | `{"limits":{"cpu":"1","memory":"512Mi"},"requests":{"cpu":"50m","memory":"128Mi"}}` | Requests and limits of the container. |
 | credentialProvider.enabled | bool | `true` | Deploy the Kubernetes Secret provider, and route the `k8s.io` credential URIs of the egress gateway to it. |

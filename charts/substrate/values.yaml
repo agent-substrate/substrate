@@ -441,6 +441,11 @@ ateController:
   replicas: 1
   # -- Labels added to the pods. They win over the top-level `podLabels`.
   podLabels: {}
+  # -- SPIFFE ID of the ingress router that replaces the router of this release.
+  # Each worker's atunnel admits only this ID on actor ingress. Set it only with
+  # the router of this release disabled. A change rolls each WorkerPool.
+  # @default -- the router of this release
+  atunnelClientIdentity: ""
   # -- Runs the pods only on nodes that have these labels.
   nodeSelector: {}
   # -- Requests and limits of the container.

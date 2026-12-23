@@ -237,6 +237,34 @@ tests:
       - kind: ServiceAccount
         name: custom-ate-controller
         namespace: custom-system
+- it: passes no atunnel client identity to the controller by default
+  template: ate-controller.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - notMatchRegex:
+      path: spec.template.spec.containers[0].args[*]
+      pattern: ^--atunnel-client-identity
+- it: passes the atunnel client identity to the controller without the router
+  template: ate-controller.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  set:
+    atenetRouter.enabled: false
+    ateController.atunnelClientIdentity: spiffe://cluster.local/ns/edge/sa/gateway
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --atunnel-client-identity=spiffe://cluster.local/ns/edge/sa/gateway
+- it: refuses an atunnel client identity while the router is enabled
+  template: ate-controller.yaml
+  set:
+    ateController.atunnelClientIdentity: spiffe://cluster.local/ns/edge/sa/gateway
+  asserts:
+  - failedTemplate:
+      errorMessage: "ateController.atunnelClientIdentity needs atenetRouter.enabled=false: each worker admits one ingress client"
 - it: deploys no credential provider when it is off
   template: k8s-credential-provider.yaml
   set:
