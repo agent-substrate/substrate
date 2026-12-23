@@ -16,7 +16,17 @@
 
 package main
 
-import "testing"
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"go.ate.dev/substrate/internal/resources"
+)
 
 func TestLeafMemoryHigh(t *testing.T) {
 	throttled := &AteWorkerService{throttleMemory: true}
@@ -28,5 +38,61 @@ func TestLeafMemoryHigh(t *testing.T) {
 	}
 	if got := (&AteWorkerService{}).leafMemoryHigh(1 << 30); got != 0 {
 		t.Errorf("leafMemoryHigh without PSI = %d, want 0", got)
+	}
+}
+
+func TestCheckMemoryLogsError(t *testing.T) {
+	logs := captureWarnings(t)
+	root := t.TempDir()
+	s := &AteWorkerService{}
+	ra := &runningActor{}
+	h := &hostedActor{
+		attribution: resources.ActorAttribution{UID: "uid-a"},
+		vm:          ra,
+	}
+	leaf := filepath.Join(root, "uid-a")
+	if err := os.Mkdir(leaf, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const limit = 256 << 20
+	const current = limit + 32<<20
+	for name, content := range map[string]string{
+		"memory.current": strconv.Itoa(current) + "\n",
+		"memory.stat":    "anon " + strconv.Itoa(current) + "\n",
+		"cgroup.kill":    "",
+		"cgroup.events":  "populated 0\nfrozen 0\n",
+	} {
+		if err := os.WriteFile(filepath.Join(leaf, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ra.memory.Resume(limit)
+
+	s.checkMemory(context.Background(), root, h)
+	if !ra.memory.Killed() {
+		t.Fatal("microVM over its limit was not killed")
+	}
+	ra.memory.Pause()
+
+	type killLog struct {
+		Level            string `json:"level"`
+		Msg              string `json:"msg"`
+		ActorUID         string `json:"ate.actor.uid"`
+		MemoryLimitBytes uint64 `json:"memoryLimitBytes"`
+		MemoryUsage      uint64 `json:"ate.stats.memory.usage"`
+	}
+	var got killLog
+	if err := json.Unmarshal([]byte(logs.String()), &got); err != nil {
+		t.Fatalf("unmarshal log %q: %v", logs.String(), err)
+	}
+	want := killLog{
+		Level:            slog.LevelError.String(),
+		Msg:              "Killing a microVM over its memory limit",
+		ActorUID:         "uid-a",
+		MemoryLimitBytes: limit,
+		MemoryUsage:      current,
+	}
+	if got != want {
+		t.Errorf("kill log = %+v, want %+v", got, want)
 	}
 }
