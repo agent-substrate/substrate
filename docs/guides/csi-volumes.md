@@ -282,3 +282,6 @@ Actor templates cannot reference an `ExternalVolume` yet. Every external volume
 an actor mounts is still provisioned for that actor from
 `volumes[].external.template`, as described above, and recorded as an
 `ExternalVolume` of its own, which is deleted with the actor.
+
+To measure suspend and resume latency and density with external volumes, see
+[benchmarking/storage/README.md](../../benchmarking/storage/README.md).
