@@ -20,6 +20,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -36,6 +37,8 @@ import (
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
 	"go.ate.dev/substrate/cmd/atelet/internal/filecache"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/nodepath"
+	"go.ate.dev/substrate/internal/safefs"
 	"google.golang.org/grpc/codes"
 )
 
@@ -527,4 +530,135 @@ func TestWriteSandboxRecordKeepsAnUnchangedRecord(t *testing.T) {
 	if sha := got.Assets[gvisorAssetName].SHA256; sha != strings.Repeat("b", 64) {
 		t.Errorf("sandbox record sha256 = %q after a change, want the new one", sha)
 	}
+}
+
+// TestSandboxRecordDoesNotFollowSymlinks checks that the record is not read
+// through a symlink, nor written through a symlinked actor directory.
+func TestSandboxRecordDoesNotFollowSymlinks(t *testing.T) {
+	const actorUID = "5d1b7c8e-2f3a-4b5c-8d9e-0a1b2c3d4e5f"
+	rec := &sandboxAssetsRecord{
+		SandboxClass: "gvisor",
+		Assets:       map[string]assetEntry{gvisorAssetName: {URL: "gs://test-bucket/gvisor-release.tar.gz", SHA256: strings.Repeat("a", 64)}},
+	}
+	outsideRecord := func(t *testing.T) (dir, file string) {
+		dir = t.TempDir()
+		file = filepath.Join(dir, "record.json")
+		data, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return dir, file
+	}
+
+	t.Run("read through a symlinked record", func(t *testing.T) {
+		for _, inside := range []bool{false, true} {
+			t.Run(fmt.Sprintf("inside=%t", inside), func(t *testing.T) {
+				useTempNodeDirs(t)
+				if err := os.MkdirAll(ateletpath.ActorPath(actorUID), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				var linkTo string
+				if inside {
+					data, err := json.Marshal(rec)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(ateletpath.ActorPath(actorUID), "other.json"), data, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					linkTo = "other.json"
+				} else {
+					_, linkTo = outsideRecord(t)
+				}
+				if err := os.Symlink(linkTo, ateletpath.ActorSandboxAssetsFile(actorUID)); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := readSandboxRecord(actorUID); !errors.Is(err, safefs.ErrRefused) {
+					t.Errorf("readSandboxRecord = (%+v, %v), want safefs.ErrRefused", got, err)
+				}
+			})
+		}
+	})
+	t.Run("write replaces a symlinked record without following it", func(t *testing.T) {
+		for _, inside := range []bool{false, true} {
+			t.Run(fmt.Sprintf("inside=%t", inside), func(t *testing.T) {
+				useTempNodeDirs(t)
+				if err := os.MkdirAll(ateletpath.ActorPath(actorUID), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				data, err := json.Marshal(rec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var target, linkTo string
+				if inside {
+					target = filepath.Join(ateletpath.ActorPath(actorUID), "other.json")
+					linkTo = "other.json"
+				} else {
+					target = filepath.Join(t.TempDir(), "other.json")
+					linkTo = target
+				}
+				if err := os.WriteFile(target, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				recordPath := ateletpath.ActorSandboxAssetsFile(actorUID)
+				if err := os.Symlink(linkTo, recordPath); err != nil {
+					t.Fatal(err)
+				}
+				if err := writeSandboxRecord(actorUID, rec); err != nil {
+					t.Fatalf("writeSandboxRecord: %v", err)
+				}
+				fi, err := os.Lstat(recordPath)
+				if err != nil || !fi.Mode().IsRegular() {
+					t.Errorf("record after write = (%v, %v), want a regular file", fi, err)
+				}
+				if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, data) {
+					t.Errorf("symlink target = (%q, %v), want %q", got, err, data)
+				}
+			})
+		}
+	})
+	t.Run("read and write through a symlinked actor dir", func(t *testing.T) {
+		for _, inside := range []bool{false, true} {
+			t.Run(fmt.Sprintf("inside=%t", inside), func(t *testing.T) {
+				useTempNodeDirs(t)
+				if err := os.MkdirAll(nodepath.ActorsDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				var target, linkTo string
+				if inside {
+					target = filepath.Join(nodepath.ActorsDir, "other-actor")
+					linkTo = "other-actor"
+					if err := os.Mkdir(target, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					data, err := json.Marshal(rec)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(target, filepath.Base(ateletpath.ActorSandboxAssetsFile(actorUID))), data, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					target, _ = outsideRecord(t)
+					linkTo = target
+				}
+				if err := os.Symlink(linkTo, ateletpath.ActorPath(actorUID)); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := readSandboxRecord(actorUID); !errors.Is(err, safefs.ErrRefused) {
+					t.Errorf("readSandboxRecord = (%+v, %v), want safefs.ErrRefused", got, err)
+				}
+				if err := writeSandboxRecord(actorUID, rec); !errors.Is(err, safefs.ErrRefused) {
+					t.Errorf("writeSandboxRecord = %v, want safefs.ErrRefused", err)
+				}
+				if entries, err := os.ReadDir(target); err != nil || len(entries) != 1 {
+					t.Errorf("target directory holds %v (err %v), want only its original file", entries, err)
+				}
+			})
+		}
+	})
 }
