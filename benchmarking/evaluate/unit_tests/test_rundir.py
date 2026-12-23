@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from evaluate import rundir  # noqa: E402
 from evaluate.sources.base import RunIdentity, no_other_runs  # noqa: E402
+from runner_common.run_path import run_uri  # noqa: E402
 
 T0 = 1791700000  # 2026-10-11T07:06:40Z
 TAG = "abc123"
@@ -50,6 +51,27 @@ class IdentityTest(unittest.TestCase):
                          RunIdentity(uri=f"gs://b/p/runs/t1/run_date=2026-10-11/run_ts={T0}/run_tag=x",
                                      test_name="t1", tag="x", run_date="2026-10-11", run_ts=T0))
         self.assertEqual(rundir.identity_from_uri("/tmp/run"), RunIdentity(uri="/tmp/run"))
+
+    def test_run_path_round_trip(self):
+        pre_midnight_utc = int(datetime(2026, 10, 11, 23, 59, 59, tzinfo=timezone.utc).timestamp())
+        cases = [
+            ("gs://b/p", "t1", T0, "abc123", "2026-10-11"),
+            ("gs://b/p/", "t1", pre_midnight_utc, "tag-1", "2026-10-11"),
+            ("/tmp/res///", "sweperf_150u", T0, "deadbeef-dirty-1", "2026-10-11"),
+            ("/", "t1", T0, TAG, "2026-10-11"),
+            ("no-dest", "unit-run", T0, "unit", "2026-10-11"),
+        ]
+        for dest, test_name, run_ts, tag, want_date in cases:
+            with self.subTest(dest=dest, test_name=test_name):
+                uri = run_uri(dest, test_name, run_ts, tag)
+                self.assertIsNotNone(uri)
+                match = rundir.RUN_PATH.match(uri)
+                self.assertIsNotNone(match)
+                self.assertEqual(match["root"], dest.rstrip("/"))
+                self.assertEqual(
+                    rundir.identity_from_uri(uri),
+                    RunIdentity(uri=uri, test_name=test_name, tag=tag, run_date=want_date, run_ts=run_ts),
+                )
 
 
 class OpenRunTest(unittest.TestCase):
@@ -155,6 +177,20 @@ class SameInvocationTest(unittest.TestCase):
         with mock.patch.object(rundir, "_storage_client", return_value=client), \
              self.assertRaisesRegex(Forbidden, "403"):
             rundir.same_invocation(uri, self.root / "tmp")("t1")
+
+    def test_preserves_existing_partition_values(self):
+        stored(self.root, "t1", T0)  # distractor with normalized UTC date and run_ts
+        cases = [
+            ("non-utc date", "2026-10-12", str(T0)),
+            ("leading-zero run_ts", "2026-10-11", f"00{T0}"),
+        ]
+        for label, run_date, run_ts in cases:
+            with self.subTest(label=label):
+                want = write_run(self.root / "runs" / "t1" / f"run_date={run_date}" / f"run_ts={run_ts}" / f"run_tag={TAG}")
+                uri = str(self.root / f"runs/t150/run_date={run_date}/run_ts={run_ts}/run_tag={TAG}")
+                found = rundir.same_invocation(uri, self.root / "tmp")("t1")
+                self.assertEqual(found.identity.uri, str(want))
+                self.assertEqual(found.artifact("logs.txt"), want / "logs.txt")
 
 
 if __name__ == "__main__":

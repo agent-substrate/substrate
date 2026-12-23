@@ -48,11 +48,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, Callable, TextIO
 
-from kubernetes import client
-
 from cluster_facts import (
     EMPTY_FACTS,
-    load_kube_config,
     append_trial_summary,
     diff_worker_pods,
     get_cluster_hardware_facts,
@@ -70,6 +67,16 @@ from server_telemetry import extract_and_record_server_telemetry
 from phase_breakdown import append_phase_breakdown
 from ladder_steps import append_ladder_steps
 from turnover_window import append_turnover_window, fill_done_ts
+
+_BENCH_DIR = Path(__file__).resolve().parent.parent
+if (_BENCH_DIR / "runner_common").is_dir() and str(_BENCH_DIR) not in sys.path:
+    sys.path.append(str(_BENCH_DIR))
+
+from runner_common.run_path import run_relpath, run_uri  # noqa: E402
+from runner_common.status_configmap import (  # noqa: E402
+    STATUS_CONFIGMAP_NAMESPACE,
+    write_status_configmap,
+)
 
 if TYPE_CHECKING:
     import evaluate
@@ -652,47 +659,6 @@ def read_evictions(
         return None
 
 
-STATUS_CONFIGMAP_NAMESPACE = "benchmarking"
-STATUS_CONFIGMAP_TIMEOUT_SECONDS = 15
-CONFIGMAP_MAX_BYTES = 1_048_576
-
-
-def write_status_configmap(
-    cm_name: str, status_json: str, stats_jsonl: str | None = None
-) -> None:
-    """Write status.json (and stats.jsonl when within 1 MiB) to a ConfigMap."""
-    if not load_kube_config():
-        raise RuntimeError("no Kubernetes credentials available")
-
-    data = {"status.json": status_json}
-    if stats_jsonl is not None:
-        stats_bytes = len(stats_jsonl.encode("utf-8"))
-        total_bytes = len(status_json.encode("utf-8")) + stats_bytes
-        if total_bytes <= CONFIGMAP_MAX_BYTES:
-            data["stats.jsonl"] = stats_jsonl
-        else:
-            print(
-                f"Warning: omitting stats.jsonl from status ConfigMap {cm_name} "
-                f"({stats_bytes} bytes; total {total_bytes} > {CONFIGMAP_MAX_BYTES})",
-                flush=True,
-            )
-
-    v1 = client.CoreV1Api()
-    body = client.V1ConfigMap(
-        metadata=client.V1ObjectMeta(
-            name=cm_name,
-            namespace=STATUS_CONFIGMAP_NAMESPACE,
-            labels={"app": "substrate-benchmark-runner"},
-        ),
-        data=data,
-    )
-    v1.create_namespaced_config_map(
-        STATUS_CONFIGMAP_NAMESPACE,
-        body,
-        _request_timeout=STATUS_CONFIGMAP_TIMEOUT_SECONDS,
-    )
-
-
 @contextlib.contextmanager
 def _attach_observer_logging(logs: TextIO) -> Iterator[None]:
     """Attach INFO+ logging handlers for common.observers to logs.txt and stdout."""
@@ -734,15 +700,13 @@ def main(work_root: Path = Path("/tmp")) -> None:
     start_ts = int(now.timestamp())
     # Hive partition values for the GCS layout, from the orchestrator's
     # --run-ts, which every run of one invocation shares.
-    stored_at = now if args.run_ts is None else datetime.fromtimestamp(args.run_ts, timezone.utc)
+    run_ts = start_ts if args.run_ts is None else args.run_ts
     # Without --dest nothing is uploaded, but evaluations still parse the
     # test name and tag from this Hive run layout (rundir.identity_from_uri)
     # so their stats.jsonl rows carry them (evaluator.py).
-    dest_root = args.dest.rstrip("/") if args.dest else "no-dest"
     prefix = (
-        f"{dest_root}/runs/{args.name}"
-        f"/run_date={stored_at.strftime('%Y-%m-%d')}/run_ts={int(stored_at.timestamp())}"
-        f"/run_tag={args.tag}"
+        run_uri(args.dest, args.name, run_ts, args.tag)
+        or f"no-dest/{run_relpath(args.name, run_ts, args.tag)}"
     )
 
     work_dir = work_root / f"{path_ts}-locust-runner"

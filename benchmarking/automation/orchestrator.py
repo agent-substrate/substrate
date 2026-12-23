@@ -59,7 +59,6 @@ import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +77,12 @@ from util import (
 )
 import workers
 from workers import SANDBOX_CLASSES
+
+_BENCH_DIR = Path(__file__).resolve().parent.parent
+if (_BENCH_DIR / "runner_common").is_dir() and str(_BENCH_DIR) not in sys.path:
+    sys.path.append(str(_BENCH_DIR))
+
+from runner_common.run_path import run_relpath, run_uri  # noqa: E402
 
 
 SUBSTRATE_DIR = "/workspace/substrate"
@@ -837,23 +842,6 @@ class ConfigMapData:
     status: dict[str, Any]
     raw_status: str
     stats_jsonl: str | None = None
-
-
-def run_relpath(name: str, run_ts: int, tag: str) -> str:
-    """Return the Hive-partitioned relative path for a test run.
-
-    Keep this layout in sync with all three runners and
-    benchmarking/evaluate/rundir.py's RUN_PATH.
-    """
-    run_date = datetime.fromtimestamp(run_ts, timezone.utc).strftime("%Y-%m-%d")
-    return f"runs/{name}/run_date={run_date}/run_ts={run_ts}/run_tag={tag}"
-
-
-def run_uri(dest: str | None, name: str, run_ts: int, tag: str) -> str | None:
-    """Return the run's URI under dest, or None when dest is unset or empty."""
-    if not dest:
-        return None
-    return f"{dest.rstrip('/')}/{run_relpath(name, run_ts, tag)}"
 
 
 def write_run_output(run_dir: Path, cm_data: ConfigMapData) -> None:

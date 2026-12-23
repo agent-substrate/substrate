@@ -25,12 +25,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from kubernetes.client.rest import ApiException
+from kubernetes import config as k8s_config
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
 import runner  # noqa: E402
+from runner_common import status_configmap  # noqa: E402
 
 
 class TestEntryTest(unittest.TestCase):
@@ -271,7 +272,10 @@ class StoredArtifactsTest(unittest.TestCase):
              mock.patch.object(runner, "append_trial_summary"), \
              mock.patch.object(runner, "extract_and_record_server_telemetry"), \
              mock.patch.object(runner, "append_ladder_steps", return_value=0), \
-             mock.patch.object(runner, "load_kube_config", return_value=False), \
+             mock.patch.object(status_configmap.config, "load_incluster_config",
+                               side_effect=k8s_config.ConfigException("no")), \
+             mock.patch.object(status_configmap.config, "load_kube_config",
+                               side_effect=k8s_config.ConfigException("no")), \
              mock.patch.object(sys, "argv", [*self.ARGV, "--dest", "/dest", "--run-ts", "1791701190",
                                              "--status-configmap", "job-1"]), \
              contextlib.redirect_stdout(io.StringIO()), \
@@ -406,59 +410,6 @@ class StoredArtifactsTest(unittest.TestCase):
             report = json.loads(eval_files[0].read_text())
             self.assertEqual(report["evaluations"][0]["variables"][0]["values"]["u"], "")
             self.assertNotIn("no-dest", cm_calls[0][2] or "")
-
-
-class StatusConfigMapTest(unittest.TestCase):
-    def test_write_status_configmap_creates(self):
-        v1 = mock.MagicMock()
-        with mock.patch.object(runner, "load_kube_config", return_value=True), \
-             mock.patch("kubernetes.client.CoreV1Api", return_value=v1):
-            runner.write_status_configmap("job-1", '{"ok": true}\n')
-            v1.create_namespaced_config_map.assert_called_once()
-            body = v1.create_namespaced_config_map.call_args.args[1]
-            self.assertEqual(body.metadata.name, "job-1")
-            self.assertEqual(body.metadata.namespace, "benchmarking")
-            self.assertEqual(body.metadata.labels, {"app": "substrate-benchmark-runner"})
-            self.assertEqual(body.data, {"status.json": '{"ok": true}\n'})
-
-            v1.create_namespaced_config_map.side_effect = ApiException(status=409)
-            with self.assertRaises(ApiException):
-                runner.write_status_configmap("job-1", '{"ok": true}\n')
-
-    def test_write_status_configmap_missing_kube_config_raises(self):
-        with mock.patch.object(runner, "load_kube_config", return_value=False), \
-             self.assertRaisesRegex(RuntimeError, "no Kubernetes credentials"):
-            runner.write_status_configmap("job-1", '{"ok": true}\n')
-
-    def test_write_status_configmap_stats_jsonl_and_size_limit(self):
-        status = '{"ok": true}\n'
-        status_len = len(status.encode("utf-8"))
-        # 'é' is 2 bytes in UTF-8, so byte count differs from character count.
-        exact = "é" * ((1_048_576 - status_len) // 2) + "a" * ((1_048_576 - status_len) % 2)
-        over = exact + "a"
-        cases = [
-            ("omitted", None, False),
-            ("small stats", '{"metric": "m"}\n', True),
-            ("empty stats", "", True),
-            ("exact 1 MiB limit", exact, True),
-            ("over 1 MiB limit", over, False),
-        ]
-        for label, stats_jsonl, want_stats in cases:
-            with self.subTest(label=label):
-                v1 = mock.MagicMock()
-                out = io.StringIO()
-                with mock.patch.object(runner, "load_kube_config", return_value=True), \
-                     mock.patch("kubernetes.client.CoreV1Api", return_value=v1), \
-                     contextlib.redirect_stdout(out):
-                    runner.write_status_configmap("job-1", status, stats_jsonl)
-                body = v1.create_namespaced_config_map.call_args.args[1]
-                self.assertEqual(body.data["status.json"], status)
-                if want_stats:
-                    self.assertEqual(body.data["stats.jsonl"], stats_jsonl)
-                else:
-                    self.assertEqual(body.data, {"status.json": status})
-                    if stats_jsonl is not None:
-                        self.assertIn(str(len(stats_jsonl.encode("utf-8"))), out.getvalue())
 
 
 if __name__ == "__main__":

@@ -67,6 +67,7 @@ COPY benchmarking/analysis/phase_report.py /app/phase_report.py
 # The modules only: the directory also holds the tests and a local venv.
 COPY benchmarking/evaluate/*.py /app/evaluate/
 COPY benchmarking/evaluate/sources/ /app/evaluate/sources/
+COPY benchmarking/runner_common /app/runner_common
 
 ENV PYTHONPATH=/app:/app/deps
 ENV PYTHONUNBUFFERED=1

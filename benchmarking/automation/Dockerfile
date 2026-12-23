@@ -12,8 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Build context = benchmarking/automation/.
-# Build with: docker build --platform=linux/amd64 -t <image> benchmarking/automation/
+# Build context is the repo root.
+# Build with: docker build --platform=linux/amd64 -f benchmarking/automation/Dockerfile -t <image> .
 
 FROM ubuntu:24.04
 
@@ -57,19 +57,27 @@ RUN curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg \
 
 WORKDIR /opt/automation
 
-COPY requirements.txt /opt/automation/requirements.txt
+COPY benchmarking/automation/requirements.txt /opt/automation/requirements.txt
 RUN python3 -m venv /opt/automation/venv \
  && /opt/automation/venv/bin/pip install --no-cache-dir --require-hashes -r /opt/automation/requirements.txt
 ENV PATH=/opt/automation/venv/bin:$PATH
 
-COPY orchestrator.py summary.py util.py workers.py actortemplates.py controlplane.py source-target-env.sh /opt/automation/
-COPY alerts/ /opt/automation/alerts/
-COPY testtypes/ /opt/automation/testtypes/
-COPY workloads/ /opt/automation/workloads/
-COPY manifests/runner-job.yaml.tmpl \
-     manifests/nighthawk-ingress-runner-job.yaml.tmpl \
-     manifests/nighthawk-egress-runner-job.yaml.tmpl \
+COPY benchmarking/automation/orchestrator.py \
+     benchmarking/automation/summary.py \
+     benchmarking/automation/util.py \
+     benchmarking/automation/workers.py \
+     benchmarking/automation/actortemplates.py \
+     benchmarking/automation/controlplane.py \
+     benchmarking/automation/source-target-env.sh \
+     /opt/automation/
+COPY benchmarking/automation/alerts/ /opt/automation/alerts/
+COPY benchmarking/automation/testtypes/ /opt/automation/testtypes/
+COPY benchmarking/automation/workloads/ /opt/automation/workloads/
+COPY benchmarking/automation/manifests/runner-job.yaml.tmpl \
+     benchmarking/automation/manifests/nighthawk-ingress-runner-job.yaml.tmpl \
+     benchmarking/automation/manifests/nighthawk-egress-runner-job.yaml.tmpl \
      /opt/automation/manifests/
+COPY benchmarking/runner_common /opt/automation/runner_common
 
 ENV PYTHONUNBUFFERED=1
 

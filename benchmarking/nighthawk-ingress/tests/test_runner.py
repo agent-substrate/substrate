@@ -52,7 +52,7 @@ runner = _load_runner()
 def test_main_dest_and_configmap(capsys, tmp_path, dest, adaptive_exit, has_output, want_exit, want_upload, want_stats):
     argv = [
         "runner.py", "--name", "nh-test", "--tag", "abc", "--envoy-cpu", "2",
-        "--status-configmap", "job-1",
+        "--run-ts", "1791701190", "--status-configmap", "job-1",
     ]
     if dest is not None:
         argv += ["--dest", dest]
@@ -76,7 +76,7 @@ def test_main_dest_and_configmap(capsys, tmp_path, dest, adaptive_exit, has_outp
         mock.patch.object(runner, "run_adaptive_client", return_value=adaptive_exit),
         mock.patch.object(runner.output_mod, "write_artifacts", side_effect=fake_write_artifacts),
         mock.patch.object(runner.output_mod, "upload_files", return_value=[]) as upload_mock,
-        mock.patch.object(runner.output_mod, "write_status_configmap") as cm_mock,
+        mock.patch.object(runner, "write_status_configmap") as cm_mock,
         mock.patch.object(sys, "argv", argv),
         pytest.raises(SystemExit) as exit_info,
     ):
@@ -85,6 +85,9 @@ def test_main_dest_and_configmap(capsys, tmp_path, dest, adaptive_exit, has_outp
     assert exit_info.value.code == want_exit
     if want_upload:
         upload_mock.assert_called_once()
+        assert upload_mock.call_args.args[1] == (
+            "gs://b/p/runs/nh-test/run_date=2026-10-11/run_ts=1791701190/run_tag=abc"
+        )
     else:
         upload_mock.assert_not_called()
         out = capsys.readouterr().out
