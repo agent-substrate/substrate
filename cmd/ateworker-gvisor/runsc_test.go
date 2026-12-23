@@ -258,6 +258,90 @@ func TestBuildArgsEnableCoreTags(t *testing.T) {
 	}
 }
 
+func TestBuildArgsCoreTagsOverrideInGlobalFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		globalFlags    []string
+		wantAppendFlag bool
+	}{
+		{
+			name:           "double-dash false",
+			globalFlags:    []string{"-global1", "--enable-core-tags=false"},
+			wantAppendFlag: false,
+		},
+		{
+			name:           "single-dash false",
+			globalFlags:    []string{"-global1", "-enable-core-tags=false"},
+			wantAppendFlag: false,
+		},
+		{
+			name:           "double-dash true",
+			globalFlags:    []string{"-global1", "--enable-core-tags"},
+			wantAppendFlag: false,
+		},
+		{
+			name:           "bare token without dash is ignored",
+			globalFlags:    []string{"-global1", "enable-core-tags"},
+			wantAppendFlag: true,
+		},
+		{
+			name:           "bare token assignment without dash is ignored",
+			globalFlags:    []string{"-global1", "enable-core-tags=false"},
+			wantAppendFlag: true,
+		},
+		{
+			name:           "flag after double-dash terminator is ignored",
+			globalFlags:    []string{"-global1", "--", "--enable-core-tags=false"},
+			wantAppendFlag: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &runsc{
+				path:      "/usr/bin/runsc",
+				actorUID:  "test-actor-123",
+				actorDirs: testActorDirs,
+				flags: &flagStore{
+					cfg: &flagConfig{
+						GlobalFlags: tc.globalFlags,
+					},
+				},
+				enableCoreTags: true,
+			}
+
+			got := r.buildArgs("wait", "my-container")
+			want := append([]string(nil), tc.globalFlags...)
+			if tc.wantAppendFlag {
+				want = append(want, "--enable-core-tags")
+			}
+			want = append(want, "-root", "/node/actors/test-actor-123/runsc-state", "wait", "my-container")
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("buildArgs(\"wait\", \"my-container\") = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestDisablesCoreTags(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		want  bool
+	}{
+		{name: "empty", flags: nil, want: false},
+		{name: "explicit false", flags: []string{"--enable-core-tags=false"}, want: true},
+		{name: "single-dash zero", flags: []string{"-enable-core-tags=0"}, want: true},
+		{name: "re-enabled later", flags: []string{"--enable-core-tags=false", "--enable-core-tags=true"}, want: false},
+		{name: "bare token", flags: []string{"enable-core-tags=false"}, want: false},
+		{name: "after terminator", flags: []string{"--", "--enable-core-tags=false"}, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := disablesCoreTags(tc.flags); got != tc.want {
+				t.Errorf("disablesCoreTags(%v) = %v, want %v", tc.flags, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCheckpointArgs(t *testing.T) {
 	r := &runsc{
 		path:      "/usr/bin/runsc",
