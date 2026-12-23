@@ -118,7 +118,7 @@ With a gateway turned off, configure ate-api-server:
 - `--default-egress-gateway-address=` (empty) in `ateApi.extraArgs` turns off the TCP egress of actors while the egress gateway runs.
 - `ateApi.ingressRouterSPIFFEIDs` and `ateApi.egressGatewaySPIFFEIDs` give the gateway role to the identity of your gateway. `[]` gives it to no client, which is the default for a disabled gateway.
 
-Run your own ingress router in a namespace of its own, under its own ServiceAccount. The ServiceAccounts and the NetworkPolicies of the release namespace are for the components of the release.
+Run your own ingress router in a namespace of its own, under its own ServiceAccount. The ServiceAccounts and the NetworkPolicies of the release namespace are for the components of the release. [Admit your own ingress router](../../docs/security/extensibility.md#admit-your-own-ingress-router) has the steps.
 
 `ateController.atunnelClientIdentity` sets the SPIFFE ID that each worker admits on actor ingress. Set it to the identity of your own ingress router. The default is the identity of the router of this release. The chart refuses the value while `atenetRouter.enabled` is true.
 
