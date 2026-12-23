@@ -84,6 +84,35 @@ func TestBuildVersionFallsBackToDev(t *testing.T) {
 	}
 }
 
+// The nightly workflow moves a lightweight "nightly" tag along main. It is
+// closer to HEAD than main's vX.Y.0-dev tag, so describe has to skip it, or
+// every build from main would be stamped nightly-<N>-g<sha>.
+func TestBuildVersionIgnoresNonReleaseTags(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found")
+	}
+	t.Setenv("VERSION", "")
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	git("commit", "-q", "--allow-empty", "-m", "one")
+	git("tag", "-a", "v1.2.0-dev", "-m", "v1.2.0-dev")
+	git("commit", "-q", "--allow-empty", "-m", "two")
+	git("tag", "nightly")
+	git("commit", "-q", "--allow-empty", "-m", "three")
+
+	if got := BuildVersion(root); !strings.HasPrefix(got, "v1.2.0-dev-2-g") {
+		t.Errorf("BuildVersion() = %q, want prefix v1.2.0-dev-2-g", got)
+	}
+}
+
 // internal/version discards a stamped Version unless Commit is stamped too, so
 // a checkout with a commit stamps the commit and its time beside the version.
 // Without a commit only the version can be stamped.

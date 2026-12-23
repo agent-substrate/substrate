@@ -29,10 +29,14 @@
 name: release
 on:
   push:
-    # Starts on tags that begin vMAJOR.MINOR.PATCH. The filter cannot express
-    # the whole release tag, so ate-setup and draft-release.sh reject anything
-    # that is not vMAJOR.MINOR.PATCH[-PRERELEASE] before publishing.
-    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+    # Starts on tags that begin vMAJOR.MINOR.PATCH, excluding vX.Y.0-dev
+    # base tags on main used to track the next minor version for nightlies.
+    # The filter cannot express the whole release tag, so ate-setup and
+    # draft-release.sh reject anything that is not vMAJOR.MINOR.PATCH[-PRERELEASE]
+    # before publishing.
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+      - '!*-dev'
   workflow_dispatch:
     inputs:
       tag:
