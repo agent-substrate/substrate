@@ -81,7 +81,7 @@ func NewRouterClient(t *testing.T, ctx context.Context) (*RouterClient, error) {
 		return nil, err
 	}
 
-	localPort, stop, err := portforward.ServicePortForward(ctx, config, clientset, SystemNamespace(), ResourceName("atenet-router"), routerHTTPSServicePort)
+	localPort, stop, err := portforward.ServicePortForward(ctx, config, clientset, ingressRouterNamespace(), ingressRouterService(), routerHTTPSServicePort)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +120,7 @@ func (c *RouterClient) Address() string {
 // and returns its local host:port, for a caller that has to control the
 // protocol it speaks to the router itself. The caller must call stop.
 func (c *RouterClient) ConnectPortForward(ctx context.Context) (addr string, stop func(), err error) {
-	localPort, stop, err := portforward.ServicePortForward(ctx, c.config, c.clientset, SystemNamespace(), ResourceName("atenet-router"), routerConnectTLSServicePort)
+	localPort, stop, err := portforward.ServicePortForward(ctx, c.config, c.clientset, ingressRouterNamespace(), ingressRouterService(), routerConnectTLSServicePort)
 	if err != nil {
 		return "", nil, fmt.Errorf("port-forwarding to the router's CONNECT listener: %w", err)
 	}

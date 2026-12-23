@@ -24,6 +24,12 @@ import (
 	"github.com/google/go-cmp/cmp"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	kubefake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 )
 
@@ -171,6 +177,90 @@ func TestRenderIngressRouter(t *testing.T) {
 			listed := cmp.FilterPath(func(path cmp.Path) bool { return slices.Contains(differs, path.String()) }, cmp.Ignore())
 			if diff := cmp.Diff(original, copied, listed); diff != "" {
 				t.Errorf("the copy differs from the manifest in a field outside the list (-manifest +copy):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestIngressRouterSettings(t *testing.T) {
+	tests := []struct {
+		name               string
+		namespace, service string
+		wantNamespace      string
+		wantService        string
+	}{
+		{name: "empty variables give the router of the install", wantNamespace: "ate-system", wantService: "atenet-router"},
+		{
+			name:      "set variables give the router copy",
+			namespace: "ate-e2e-byo-router", service: "byo-router",
+			wantNamespace: "ate-e2e-byo-router", wantService: "byo-router",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(SystemNamespaceEnv, "")
+			t.Setenv(ResourcePrefixEnv, "")
+			t.Setenv(IngressRouterNamespaceEnv, tc.namespace)
+			t.Setenv(IngressRouterServiceEnv, tc.service)
+			if got := ingressRouterNamespace(); got != tc.wantNamespace {
+				t.Errorf("ingressRouterNamespace() = %q, want %q", got, tc.wantNamespace)
+			}
+			if got := ingressRouterService(); got != tc.wantService {
+				t.Errorf("ingressRouterService() = %q, want %q", got, tc.wantService)
+			}
+		})
+	}
+}
+
+func TestAdmitIngressRouter(t *testing.T) {
+	port := func(number int32) networkingv1.NetworkPolicyPort {
+		return networkingv1.NetworkPolicyPort{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(number))}
+	}
+	want := &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "e2e-ingress-router", Namespace: "pool"},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "ate.dev/worker-pool", Operator: metav1.LabelSelectorOpExists}}},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			Ingress: []networkingv1.NetworkPolicyIngressRule{{
+				From:  []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "router"}}}},
+				Ports: []networkingv1.NetworkPolicyPort{port(443), port(8443)},
+			}},
+		},
+	}
+	tests := []struct {
+		name            string
+		routerNamespace string
+		existing        bool
+		wantPolicy      bool
+	}{
+		{name: "the router of the install gets no policy"},
+		{name: "a router of another namespace gets the policy", routerNamespace: "router", wantPolicy: true},
+		{name: "an existing policy stays", routerNamespace: "router", existing: true, wantPolicy: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(SystemNamespaceEnv, "")
+			t.Setenv(IngressRouterNamespaceEnv, tc.routerNamespace)
+			cs := kubefake.NewSimpleClientset()
+			policies := cs.NetworkingV1().NetworkPolicies("pool")
+			if tc.existing {
+				if _, err := policies.Create(t.Context(), want.DeepCopy(), metav1.CreateOptions{}); err != nil {
+					t.Fatalf("creating the existing policy: %v", err)
+				}
+			}
+			AdmitIngressRouter(t, t.Context(), cs, "pool")
+			got, err := policies.Get(t.Context(), "e2e-ingress-router", metav1.GetOptions{})
+			if !tc.wantPolicy {
+				if !apierrors.IsNotFound(err) {
+					t.Fatalf("Get of the policy: error = %v, want NotFound", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Get of the policy: %v", err)
+			}
+			if diff := cmp.Diff(want.Spec, got.Spec); diff != "" {
+				t.Errorf("the policy spec differs (-want +got):\n%s", diff)
 			}
 		})
 	}

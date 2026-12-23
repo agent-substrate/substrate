@@ -16,6 +16,9 @@ $ go test -v ./internal/e2e/suites/... -args --e2e
   * `internal/e2e/demowalkthrough` exercises the bundled demo READMEs under
     `demos/` (`hack/run-e2e-kind.sh ./internal/e2e/demowalkthrough` on Kind, or
     `hack/run-e2e.sh ./internal/e2e/demowalkthrough` against another cluster).
+  * `internal/e2e/byoingress` needs an install without `atenet-router` that
+    gives the suite's router the role `ingress_router` and names it as the
+    ingress client of the workers.
 * Each suite should implement TestMain using e2e.RunTestMain()
   * e2e tests will be skipped for ordinary unit tests unless the `--e2e` flag
     is set e.g. `go test ./internal/e2e/suites/... -args --e2e`
