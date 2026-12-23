@@ -22,6 +22,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/spf13/pflag"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"go.ate.dev/substrate/api/ateapi/v1"
 	atev1 "go.ate.dev/substrate/api/infra/k8s/ate/v1"
 	"go.ate.dev/substrate/cmd/atecontroller/internal/controllers"
@@ -92,6 +93,8 @@ var (
 
 	ateletServiceAccount = pflag.String("atelet-service-account", installdefaults.AteletServiceAccount, "ServiceAccount atelet runs as. It is the service-account segment of the SPIFFE ID each worker's atunnel expects on the credential broker, so it has to match what the deployment actually creates.")
 	routerServiceAccount = pflag.String("router-service-account", installdefaults.RouterServiceAccount, "ServiceAccount atenet-router runs as. It is the service-account segment of the SPIFFE ID each worker's atunnel accepts on actor ingress, so it has to match what the deployment actually creates.")
+
+	atunnelClientIdentity = pflag.String("atunnel-client-identity", "", "SPIFFE ID each worker's atunnel admits on actor ingress, in place of the ID that --router-service-account gives. Set it for an ingress router that replaces atenet-router. A change rolls every WorkerPool.")
 
 	ateapiCAFile     = pflag.String("ateapi-ca-file", ateapiauth.DefaultServiceAccountCAFile, "PEM file with CAs trusted to verify the ateapi server cert.")
 	ateapiServerName = pflag.String("ateapi-server-name", "", "SNI / hostname expected on the ateapi server cert. Optional.")
@@ -258,6 +261,11 @@ func main() {
 		}
 	}
 
+	if err := validateAtunnelClientIdentity(*atunnelClientIdentity); err != nil {
+		setupLog.Error(err, "invalid flag", "flag", "--atunnel-client-identity")
+		os.Exit(1)
+	}
+
 	systemNamespace := installdefaults.NamespaceFromPodEnv()
 	mgr, err := ctrl.NewManager(k8sConfig, managerOptions(*watchNamespace, systemNamespace, servePull))
 	if err != nil {
@@ -284,6 +292,7 @@ func main() {
 		SystemNamespace:      systemNamespace,
 		AteletServiceAccount: *ateletServiceAccount,
 		RouterServiceAccount: *routerServiceAccount,
+		AtunnelClientID:      *atunnelClientIdentity,
 		DNSEgressPolicy:      *dnsEgressPolicy,
 		PreviewGates:         previewGates.Enabled(),
 		Recorder:             mgr.GetEventRecorder("workerpool-controller"),
@@ -365,6 +374,18 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+// validateAtunnelClientIdentity returns an error unless identity is empty
+// or one SPIFFE ID.
+func validateAtunnelClientIdentity(identity string) error {
+	if identity == "" {
+		return nil
+	}
+	if _, err := spiffeid.FromString(identity); err != nil {
+		return fmt.Errorf("%q is not a SPIFFE ID: %w", identity, err)
+	}
+	return nil
 }
 
 func loadFlagsFromEnv() error {

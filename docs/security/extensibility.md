@@ -26,11 +26,46 @@ You can add your own [`ext_proc`](https://www.envoyproxy.io/docs/envoy/latest/co
 
 - **Egress:** you can point actors at your own policy enforcement point (PEP) instead of `atenet-egress`. Your PEP must meet the [egress PEP contract](../guides/egress-traffic.md#egress-pep-contract): it must verify the actor's certificate and reject any traffic it can't attribute to a running actor. Honoring Substrate's `EgressPolicy` is encouraged but not required. To install without `atenet-egress`, pass `--no-atenet-egress` and set `--default-egress-gateway-address` to your PEP (see [Operator install](../guides/operator-install.md#settings)).
 - **Ingress:** planned. `atenet-router` does more than filter traffic: it wakes suspended actors and routes requests to their workers. A replacement router will need to call Substrate, either through the Substrate ext_proc or via the Substrate API, for those steps.
+  A Helm chart install can already admit a router that calls the Substrate API: see [Admit your own ingress router](#admit-your-own-ingress-router).
 
 > [!NOTE]
 > Because per-`WorkerPool` `NetworkPolicy` objects restrict worker egress to `app: atenet-egress` in the system namespace (ports 443 and 8443) and DNS, a custom PEP outside that selector needs an additive `NetworkPolicy` allowing worker pods to reach it.
 
 If you replace a gateway, the authentication and authorization it enforced become your responsibility.
+
+### Admit your own ingress router
+
+An install by the [Helm chart](../../charts/substrate/README.md) can admit an ingress router of your own in place of `atenet-router`. `ate-setup` has no setting for it yet.
+
+Your router must do what `atenet-router` does for each request, with its pod identity certificate: call `ResumeActor` on `ate-api-server`, then connect to the worker pod of the actor. Run it in a namespace of its own, under its own ServiceAccount. For a router with the SPIFFE ID `spiffe://cluster.local/ns/my-ns/sa/my-router`:
+
+1. Install the chart without `atenet-router`. Give the ID the `ingress_router` role, and name it as the one client that each worker admits:
+
+   ```yaml
+   atenetRouter: {enabled: false}
+   ateApi: {ingressRouterSPIFFEIDs: ["spiffe://cluster.local/ns/my-ns/sa/my-router"]}
+   ateController: {atunnelClientIdentity: spiffe://cluster.local/ns/my-ns/sa/my-router}
+   ```
+
+2. Label the namespace of the router `ate.dev/api-access=true`. The `NetworkPolicy` of `ate-api-server` admits pods of other namespaces only with that label.
+3. In each namespace that holds a `WorkerPool`, add a `NetworkPolicy` that lets the router reach the worker pods. The per-`WorkerPool` `NetworkPolicy` admits only `atenet-router`:
+
+   ```yaml
+   apiVersion: networking.k8s.io/v1
+   kind: NetworkPolicy
+   metadata: {name: worker-ingress-from-my-router, namespace: my-pools}
+   spec:
+     podSelector: {matchExpressions: [{key: ate.dev/worker-pool, operator: Exists}]}
+     policyTypes: [Ingress]
+     ingress:
+     - from:
+       - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: my-ns}}
+       ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 8443}]
+   ```
+
+A change of `ateController.atunnelClientIdentity` rolls every `WorkerPool`.
+
+**Limitation:** `kubectl ate proxy actor` still talks to the built-in `atenet-router`. It does not reach an actor through your own router.
 
 ## Get help with integrations
 
