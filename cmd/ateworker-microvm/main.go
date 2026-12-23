@@ -85,6 +85,7 @@ var (
 
 	readinessListenAddress = pflag.String("readiness-listen-address", "0.0.0.0:8080", "Address for the HTTP /readyz and /healthz probes")
 	maxActors              = pflag.Int("max-actors", 1000, "How many actors this worker will host at once")
+	snapshotWriteSlotsFlag = pflag.Int("snapshot-write-slots", defaultSnapshotWriteSlots, "How many memory snapshots may write to disk at once")
 	usageSampleInterval    = pflag.Duration("usage-sample-interval", time.Minute, "How often the ateworker samples the resource usage of its actors. Each sample writes an ate.actor.usage_sampled record per actor, and GetActiveWorkloadStats serves the latest.")
 )
 
@@ -129,6 +130,9 @@ func do(ctx context.Context) error {
 	slog.InfoContext(ctx, "ateworker-microvm booting", slog.String("version", version.Version))
 	if *maxActors < 0 {
 		return fmt.Errorf("--max-actors must not be negative, got %d", *maxActors)
+	}
+	if *snapshotWriteSlotsFlag < 1 {
+		return fmt.Errorf("--snapshot-write-slots must be at least 1, got %d", *snapshotWriteSlotsFlag)
 	}
 	if *usageSampleInterval < minUsageSampleInterval {
 		return fmt.Errorf("--usage-sample-interval must be at least %v, got %v", minUsageSampleInterval, *usageSampleInterval)
@@ -253,7 +257,7 @@ func do(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ateworkerService := NewService(*podUID, *chBinary, *guestDebug, *maxActors, tunnel, actorLogger, bootID, families)
+	ateworkerService := NewService(*podUID, *chBinary, *guestDebug, *maxActors, *snapshotWriteSlotsFlag, tunnel, actorLogger, bootID, families)
 	ateworkerService.throttleMemory = cgroup.PSIEnabled(cgroup.Root)
 	if !ateworkerService.throttleMemory {
 		slog.WarnContext(ctx, "Kernel has no cgroup memory pressure (PSI), so actor cgroups get no memory limit and an actor over its booking can restart the worker")
@@ -319,7 +323,7 @@ func do(ctx context.Context) error {
 		AteletSPIFFEID:       tunnelConfig.BrokerIdentity,
 		Actors:               *maxActors,
 		PodIPs:               workerPodIPs,
-		MemoryReservedBytes:  memoryReservedBytes,
+		MemoryReservedBytes:  ateworkerService.memoryReservedBytes(),
 		ActorOverhead:        actorOverhead,
 		RuntimeAttributes:    runtimeAttributes,
 		SandboxClass:         string(atev1.SandboxClassMicroVM),
@@ -443,7 +447,7 @@ type AteWorkerService struct {
 var _ ateworkerpb.WorkerServer = (*AteWorkerService)(nil)
 
 // NewService creates a new AteWorkerService.
-func NewService(podUID, chBinary string, guestDebug bool, maxActors int, tunnel *atunnel.Tunnel, actorLogger *actorlog.ActorLogger, bootID string, families actornet.IPFamilies) *AteWorkerService {
+func NewService(podUID, chBinary string, guestDebug bool, maxActors, snapshotWriteSlots int, tunnel *atunnel.Tunnel, actorLogger *actorlog.ActorLogger, bootID string, families actornet.IPFamilies) *AteWorkerService {
 	s := &AteWorkerService{
 		locks:          actorlock.New(),
 		inFlight:       actorlock.NewInFlight(),

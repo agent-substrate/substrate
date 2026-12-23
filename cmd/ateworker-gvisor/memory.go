@@ -22,23 +22,34 @@ import (
 )
 
 // checkpointWriteHeadroom is how far a checkpoint's page cache may grow when
-// the actor's booking leaves less than that, and checkpointWriteSlots how many
-// checkpoints may write at once. memoryReservedBytes covers both.
+// the actor's booking leaves less than that, and defaultCheckpointWriteSlots
+// how many checkpoints may write at once by default. memoryReservedBytes
+// covers both.
 const (
-	checkpointWriteHeadroom = 16 << 20
-	checkpointWriteSlots    = 2
+	workerBaseReservedBytes     = 32 << 20
+	checkpointWriteHeadroom     = 16 << 20
+	defaultCheckpointWriteSlots = 2
 )
 
-// memoryReservedBytes is what the worker keeps from actors: its own process,
-// and the page cache of the checkpoints it lets write at once, which may grow
-// checkpointWriteHeadroom past what the actor booked (see
-// checkpointCacheLimit).
-const memoryReservedBytes = 32<<20 + checkpointWriteSlots*checkpointWriteHeadroom
+// memoryReservedBytes returns what the worker keeps from actors: its own
+// process, and the page cache of the checkpoints it lets write at once, which
+// leaves the actor's cgroup with its sentry (see isolateCheckpointCache).
+func memoryReservedBytes(slots int) int64 {
+	return workerBaseReservedBytes + int64(slots)*checkpointWriteHeadroom
+}
+
+func (s *AteWorkerService) memoryReservedBytes() int64 {
+	slots := cap(s.checkpointWrites)
+	if slots <= 0 {
+		slots = defaultCheckpointWriteSlots
+	}
+	return memoryReservedBytes(slots)
+}
 
 // unbookedMemory is the worker's reported memory capacity less what its
 // actors booked.
 func (s *AteWorkerService) unbookedMemory(podLimit int64) int64 {
-	unbooked := podLimit - memoryReservedBytes
+	unbooked := podLimit - s.memoryReservedBytes()
 	s.actorsMu.RLock()
 	defer s.actorsMu.RUnlock()
 	for _, h := range s.actors {

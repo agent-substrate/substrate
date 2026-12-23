@@ -34,9 +34,35 @@ func TestUnbookedMemory(t *testing.T) {
 		"b": {memoryBytes: 512 << 20},
 	}}
 	// 4MiB each, plus 8MiB per GiB
-	want := int64(limit - memoryReservedBytes - (1<<30 + 4<<20 + 8<<20) - (512<<20 + 4<<20 + 4<<20))
+	want := int64(limit - memoryReservedBytes(defaultSnapshotWriteSlots) - (1<<30 + 4<<20 + 8<<20) - (512<<20 + 4<<20 + 4<<20))
 	if got := s.unbookedMemory(limit); got != want {
 		t.Errorf("unbookedMemory() = %d, want %d", got, want)
+	}
+}
+
+func TestSnapshotWriteSlotsMemoryReserved(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		slots    int
+		wantResv int64
+	}{
+		{name: "single slot", slots: 1, wantResv: 48 << 20},
+		{name: "default two slots", slots: 2, wantResv: 64 << 20},
+		{name: "eight slots", slots: 8, wantResv: 160 << 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewService("pod-1", "cloud-hypervisor", false, 10, tc.slots, nil, nil, "boot-1", 0)
+			if got := cap(s.snapshotWrites); got != tc.slots {
+				t.Errorf("cap(snapshotWrites) = %d, want %d", got, tc.slots)
+			}
+			if got := s.memoryReservedBytes(); got != tc.wantResv {
+				t.Errorf("memoryReservedBytes() = %d, want %d", got, tc.wantResv)
+			}
+			const limit = 4 << 30
+			if got, want := s.unbookedMemory(limit), limit-tc.wantResv; got != want {
+				t.Errorf("unbookedMemory(%d) = %d, want %d", limit, got, want)
+			}
+		})
 	}
 }
 
