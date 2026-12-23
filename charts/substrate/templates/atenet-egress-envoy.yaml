@@ -138,6 +138,9 @@ spec:
         - atenet-egress
         - --service-cluster
         - atenet-egress
+        # Finish Envoy's drain before atenet's 15s dataplane deadline.
+        - --drain-time-s
+        - "12"
         # Keeps Envoy serving until ext-proc finishes its drain sequence.
         lifecycle:
           preStop:
