@@ -185,27 +185,27 @@ func (w *ActorWorkflow) ensureMarkedSuspending(ctx context.Context, actorRef res
 	if err != nil {
 		return nil, err
 	}
-	storedActor, err := w.store.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(toUpdate *ateapi.Actor) error {
-		toUpdate.Status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDING
-		// Increment last_assigned_generation for the new Suspend request and create
-		// a snapshot for that generation with a pending durable copy. Both modes
-		// record where the snapshot is uploaded, so the mode can change on a retry.
-		gen := toUpdate.Status.LastAssignedGeneration + 1
-		toUpdate.Status.LastAssignedGeneration = gen
+	replacement := proto.CloneOf(actor)
+	status := replacement.GetStatus()
+	status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDING
+	// Increment last_assigned_generation for the new Suspend request and create
+	// a snapshot for that generation with a pending durable copy. Both modes
+	// record where the snapshot is uploaded, so the mode can change on a retry.
+	gen := status.LastAssignedGeneration + 1
+	status.LastAssignedGeneration = gen
 
-		snap := newDurableSnapshot(
-			gen,
-			ateapi.SnapshotOwner_SNAPSHOT_OWNER_ACTOR,
-			actorTemplate.GetSnapshotConfig().GetPreferredFidelity(),
-			actorTemplate.GetMetadata().GetUid(),
-			uri.Name(),
-			uri.String(),
-			ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_PENDING,
-		)
-		snap.SandboxRuntime = proto.CloneOf(toUpdate.GetStatus().GetWorkerAssignment().GetSandboxRuntime())
-		toUpdate.Status.Snapshots = append(toUpdate.Status.Snapshots, snap)
-		return nil
-	})
+	snap := newDurableSnapshot(
+		gen,
+		ateapi.SnapshotOwner_SNAPSHOT_OWNER_ACTOR,
+		actorTemplate.GetSnapshotConfig().GetPreferredFidelity(),
+		actorTemplate.GetMetadata().GetUid(),
+		uri.Name(),
+		uri.String(),
+		ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_PENDING,
+	)
+	snap.SandboxRuntime = proto.CloneOf(status.GetWorkerAssignment().GetSandboxRuntime())
+	status.Snapshots = append(status.Snapshots, snap)
+	storedActor, err := w.store.UpdateActor(ctx, actor, replacement)
 	if err != nil {
 		return nil, actorWriteError(actorRef, actor.GetMetadata().GetUid(), err)
 	}
