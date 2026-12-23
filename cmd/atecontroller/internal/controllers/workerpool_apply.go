@@ -15,6 +15,7 @@
 package controllers
 
 import (
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -500,7 +501,7 @@ func workerSecurityContext(class atev1.SandboxClass) *corev1ac.SecurityContextAp
 			WithType(corev1.SeccompProfileTypeUnconfined))
 }
 
-// maybeApplyMicroVMPodShape adds the /dev/kvm device and node placement a
+// maybeApplyMicroVMPodShape adds the hypervisor device and node placement a
 // micro-VM (kata + cloud-hypervisor) worker pool needs, on top of any
 // pod-template settings. No-op unless sandboxClass is the micro-VM class.
 //
@@ -518,17 +519,20 @@ func maybeApplyMicroVMPodShape(
 		return
 	}
 
-	// The micro-VM runtime needs /dev/kvm to create the VM. Request it as an
-	// extended resource served by atelet's device plugin rather than
-	// hostPath-mounting it: a container's device access is gated by the cgroup
-	// device controller, which denies /dev/kvm by default, and kubelet's device
-	// manager is what adds the matching allow rule. A hostPath mount alone
-	// yields EPERM unless the pod is privileged, which would hand over every
-	// other device on the node too.
+	// The microVM runtime needs a hypervisor device (/dev/kvm or /dev/mshv) to
+	// create the VM. Request it as an extended resource served by atelet's
+	// device plugin rather than hostPath-mounting it: a container's device
+	// access is gated by the cgroup device controller, which denies it by
+	// default, and kubelet's device manager is what adds the matching allow
+	// rule. A hostPath mount alone yields EPERM unless the pod is privileged,
+	// which would hand over every other device on the node too.
 	//
 	// atelet advertises it only on nodes where the device exists, so the
-	// request also keeps the pod off nodes that cannot run a micro-VM.
-	addDeviceResourceLimits(containerAC, deviceplugin.ResourceKVM)
+	// request also keeps the pod off nodes that cannot run a microVM. The node's
+	// device picks the backend. ateworker-microvm detects it and reports it
+	// with the worker's runtime, so the control plane restores a snapshot's
+	// guest memory only on a worker with the same backend.
+	setHypervisorDeviceLimit(containerAC)
 
 	// The runtime also opens /dev/net/tun to build the guest's tap, but that
 	// one needs no grant: it is in the runtime's default device allow-list, so
@@ -549,15 +553,15 @@ func maybeApplyMicroVMPodShape(
 			WithPath(tunDevicePath).
 			WithType(corev1.HostPathCharDev)))
 
-	// Placement onto KVM-capable nodes comes from the device request above: the
+	// Placement onto capable nodes comes from the device request above: the
 	// scheduler only picks nodes advertising the resource, and atelet advertises
 	// it only where the device exists. That is derived from the node itself,
 	// unlike an ate.dev/sandboxClass label, which is a hand-applied convention
-	// that can be wrong in both directions (a labeled node without KVM takes
-	// pods that then fail at runtime; an unlabeled KVM node is invisible
-	// capacity). Note this makes the pool depend on atelet having registered:
-	// with no node advertising the resource, workers stay Pending rather than
-	// landing somewhere they cannot run.
+	// that can be wrong in both directions (a labeled node without a hypervisor
+	// takes pods that then fail at runtime; an unlabeled capable node is
+	// invisible capacity). Note this makes the pool depend on atelet having
+	// registered: with no node advertising the resource, workers stay Pending
+	// rather than landing somewhere they cannot run.
 	//
 	// Extended resources constrain where this pod fits but repel nothing, so a
 	// cluster reserving nested-virt nodes with a taint also needs the toleration
@@ -596,20 +600,29 @@ const (
 	tunDevicePath   = "/dev/net/tun"
 )
 
-// addDeviceResourceLimits requests one unit of each named extended resource,
-// merging into whatever limits the pod template already set.
-func addDeviceResourceLimits(containerAC *corev1ac.ContainerApplyConfiguration, resourceNames ...string) {
+// setHypervisorDeviceLimit requests one unit of ResourceHypervisor. It drops
+// any template request or limit for ResourceHypervisor or ResourceKVM: a
+// worker drives one VMM, and an extended resource's request must equal its
+// limit. It copies both maps because they can share storage with the
+// WorkerPool.
+func setHypervisorDeviceLimit(containerAC *corev1ac.ContainerApplyConfiguration) {
 	if containerAC.Resources == nil {
 		containerAC.WithResources(corev1ac.ResourceRequirements())
 	}
+	res := containerAC.Resources
+	if res.Requests != nil {
+		requests := maps.Clone(*res.Requests)
+		delete(requests, deviceplugin.ResourceHypervisor)
+		delete(requests, deviceplugin.ResourceKVM)
+		res.Requests = &requests
+	}
 	limits := corev1.ResourceList{}
-	if containerAC.Resources.Limits != nil {
-		limits = *containerAC.Resources.Limits
+	if res.Limits != nil {
+		limits = maps.Clone(*res.Limits)
+		delete(limits, deviceplugin.ResourceKVM)
 	}
-	for _, name := range resourceNames {
-		limits[corev1.ResourceName(name)] = resource.MustParse("1")
-	}
-	containerAC.Resources.WithLimits(limits)
+	limits[deviceplugin.ResourceHypervisor] = resource.MustParse("1")
+	res.WithLimits(limits)
 }
 
 func applyWorkerPoolPodTemplate(
