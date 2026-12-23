@@ -849,12 +849,64 @@ func TestUnpackLayer_SkipsDeviceNodes(t *testing.T) {
 	}
 }
 
-func TestUnpackLayer_RejectFifo(t *testing.T) {
-	_, _, err := runUnpack(t, []tarEntry{{name: "weird", typeflag: tar.TypeFifo}})
+func TestUnpackLayer_ExtractsFifo(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("FIFO extraction via mkfifoat requires Linux")
+	}
+	mtime := time.Date(2025, 3, 14, 15, 9, 26, 0, time.UTC)
+	dir, wh, err := runUnpack(t, []tarEntry{
+		{name: "tmp/", typeflag: tar.TypeDir},
+		{name: "tmp/clr-debug-pipe-1", typeflag: tar.TypeFifo, mode: 0o640, modTime: mtime},
+		{name: "tmp/clr-debug-pipe-hardlink", typeflag: tar.TypeLink, linkname: "tmp/clr-debug-pipe-1"},
+		{name: "undeclared/pipe", typeflag: tar.TypeFifo, mode: 0o600},
+		{name: "tmp/replaced", typeflag: tar.TypeReg, body: "stale"},
+		{name: "tmp/replaced", typeflag: tar.TypeFifo, mode: 0o660},
+		{name: "etc/hostname", typeflag: tar.TypeReg, body: "ok"},
+	})
+	if err != nil {
+		t.Fatalf("unpackLayer: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		perm os.FileMode
+	}{
+		{"tmp/clr-debug-pipe-1", 0o640},
+		{"tmp/clr-debug-pipe-hardlink", 0o640},
+		{"undeclared/pipe", 0o600},
+		{"tmp/replaced", 0o660},
+	} {
+		fi, err := os.Lstat(filepath.Join(dir, tc.name))
+		if err != nil {
+			t.Fatalf("Lstat(%q): %v", tc.name, err)
+		}
+		if fi.Mode()&os.ModeNamedPipe == 0 {
+			t.Errorf("%q mode = %v, want named pipe (FIFO)", tc.name, fi.Mode())
+		}
+		if got := fi.Mode().Perm(); got != tc.perm {
+			t.Errorf("%q perm = %o, want %o", tc.name, got, tc.perm)
+		}
+	}
+	fi, err := os.Lstat(filepath.Join(dir, "tmp/clr-debug-pipe-1"))
+	if err != nil {
+		t.Fatalf("Lstat fifo: %v", err)
+	}
+	if !fi.ModTime().Equal(mtime) {
+		t.Errorf("fifo modTime = %v, want %v", fi.ModTime(), mtime)
+	}
+	if want := []string{"etc", "undeclared"}; !slices.Equal(wh.ImplicitDirs, want) {
+		t.Errorf("ImplicitDirs = %v, want %v", wh.ImplicitDirs, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "etc/hostname")); err != nil {
+		t.Errorf("entry after FIFO not extracted: %v", err)
+	}
+}
+
+func TestUnpackLayer_RejectUnknownTypeflag(t *testing.T) {
+	_, _, err := runUnpack(t, []tarEntry{{name: "weird", typeflag: 'Z'}})
 	if err == nil {
 		t.Fatalf("unpackLayer succeeded, want unhandled-typeflag error")
 	}
-	if want := `unhandled tar entry typeflag "6" at "weird"`; !strings.Contains(err.Error(), want) {
+	if want := `unhandled tar entry typeflag "Z" at "weird"`; !strings.Contains(err.Error(), want) {
 		t.Errorf("error = %q, want it to contain %q", err.Error(), want)
 	}
 }

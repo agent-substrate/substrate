@@ -23,7 +23,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// createFifo creates a FIFO at name, a path relative to root, with mode's
+// CreateFifo creates a FIFO at name, a path relative to root, with mode's
 // permission bits.
 //
 // os.Root has no Mkfifo, so this opens name's parent directory THROUGH root —
@@ -31,7 +31,7 @@ import (
 // rest of extraction relies on — and creates the FIFO relative to that
 // directory's descriptor. The final element is a single path component, so it
 // cannot walk anywhere from there.
-func createFifo(root *os.Root, name string, mode os.FileMode) error {
+func CreateFifo(root *os.Root, name string, mode os.FileMode) error {
 	dir, base := filepath.Split(name)
 	if dir == "" {
 		dir = "."
@@ -49,7 +49,7 @@ func createFifo(root *os.Root, name string, mode os.FileMode) error {
 }
 
 // createDevice creates a character or block device node at name, a path
-// relative to root, using the same parent-directory containment as createFifo.
+// relative to root, using the same parent-directory containment as CreateFifo.
 // Device nodes matter here because overlayfs records a deleted lower-layer
 // file as a 0:0 character device ("whiteout") in the upper — dropping one at
 // extraction would resurrect the deleted file on restore. mknod requires
