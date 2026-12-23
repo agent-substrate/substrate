@@ -136,6 +136,42 @@ func TestLoadFlagsFromEnvWorkerPprof(t *testing.T) {
 	}
 }
 
+// A worker's atunnel takes one client ID, and it rejects the router when the
+// ID is not the router's.
+func TestValidateAtunnelClientIdentity(t *testing.T) {
+	t.Parallel()
+	// Installers pass the flag under this name, with one ID.
+	f := pflag.CommandLine.Lookup("atunnel-client-identity")
+	if f == nil {
+		t.Fatal("no --atunnel-client-identity flag registered")
+	}
+	if got := f.Value.Type(); got != "string" || f.DefValue != "" {
+		t.Fatalf("--atunnel-client-identity has type %q and default %q, want string and an empty default", got, f.DefValue)
+	}
+
+	const (
+		router = "spiffe://cluster.local/ns/ate-system/sa/atenet-router"
+		other  = "spiffe://cluster.local/ns/other/sa/router"
+	)
+	for _, tc := range []struct {
+		name     string
+		identity string
+		wantErr  bool
+	}{
+		{name: "unset"},
+		{name: "one SPIFFE ID", identity: other},
+		{name: "not a SPIFFE ID", identity: "atenet-router", wantErr: true},
+		{name: "two IDs with a comma", identity: other + "," + router, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if err := validateAtunnelClientIdentity(tc.identity); (err != nil) != tc.wantErr {
+				t.Errorf("validateAtunnelClientIdentity(%q) error = %v, want error %t", tc.identity, err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestNewControllerRuntimeLoggerVerbosity(t *testing.T) {
 	const probe = "verbosity-probe"
 
