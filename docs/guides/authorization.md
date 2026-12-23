@@ -42,9 +42,9 @@ rolls `ate-api-server`.
 |---|---|---|
 | `ateapi.authz.bootstrapOwners` | `ATE_API_AUTHZ_BOOTSTRAP_OWNERS` | `alice@example.com,bob@example.com` |
 
-Use a single comma-separated list with no empty entries.
-Whitespace around principals is ignored. Quote a principal that contains a comma or double quote.
-Double any quote inside the principal. For example, `"Doe, Jane","say ""hi"""`
+Use one CSV record with no empty entries. `ate-setup` trims spaces from each
+principal. Enclose a principal that contains a comma or double quote in double
+quotes. Double any embedded quote. For example, `"Doe, Jane","say ""hi"""`
 lists `Doe, Jane` and `say "hi"` as owners.
 
 If you don't set `ateapi.authz.bootstrapOwners`, `ate-setup` uses the shared
@@ -55,7 +55,7 @@ this page.
 ## Principals
 
 A principal is the ID authentication produces. Access policies name it as
-`user:<id>`.
+`user:<id>`. Bootstrap owners accept `<id>` with or without the `user:` prefix.
 
 | Caller | `<id>` |
 |---|---|

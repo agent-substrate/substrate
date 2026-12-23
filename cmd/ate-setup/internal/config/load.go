@@ -28,10 +28,10 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
+	"go.ate.dev/substrate/cmd/ate-setup/internal/principallist"
 	"go.ate.dev/substrate/internal/actoridjwt"
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/preview"
-	"go.ate.dev/substrate/internal/principal"
 	"go.ate.dev/substrate/internal/resources"
 )
 
@@ -230,9 +230,9 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 	bootstrapOwners := []string{installdefaults.ClientPrincipal(r.String("namespace"))}
 	setting, _ := r.Value("ateapi.authz.bootstrapOwners")
 	if setting.Raw != "" {
-		owners, err := principal.ParseBootstrapOwners(setting.Raw)
+		owners, err := principallist.Parse(setting.Raw)
 		if err != nil {
-			return nil, fmt.Errorf("%s must be a CSV list of bootstrap owners (from %s): %w", setting.Setting.Key, setting.From.Describe(setting.Setting), err)
+			return nil, &InvalidError{Value: setting, Want: fmt.Sprintf("a CSV list of bootstrap owners (%v)", err)}
 		}
 		bootstrapOwners = owners
 	}

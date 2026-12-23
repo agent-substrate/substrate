@@ -971,6 +971,16 @@ func TestLoadAPIAuthz(t *testing.T) {
 			env:     map[string]string{"ATE_API_AUTHZ_BOOTSTRAP_OWNERS": "alice\nbob"},
 			wantErr: true,
 		},
+		{
+			name:    "quoted newline in owner",
+			env:     map[string]string{"ATE_API_AUTHZ_BOOTSTRAP_OWNERS": "\"alice\nbob\""},
+			wantErr: true,
+		},
+		{
+			name:    "quoted leading tab in owner",
+			env:     map[string]string{"ATE_API_AUTHZ_BOOTSTRAP_OWNERS": "\"\talice\""},
+			wantErr: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			loadEnv(t)
@@ -981,6 +991,14 @@ func TestLoadAPIAuthz(t *testing.T) {
 			if tc.wantErr {
 				if err == nil || !strings.Contains(err.Error(), "bootstrap owner") {
 					t.Fatalf("Load() error = %v, want a bootstrap owner validation error", err)
+				}
+				var invalid *InvalidError
+				if !errors.As(err, &invalid) {
+					t.Fatalf("Load() error = %T, want *InvalidError", err)
+				}
+				raw := tc.env["ATE_API_AUTHZ_BOOTSTRAP_OWNERS"]
+				if invalid.Value.Raw != raw || !strings.Contains(err.Error(), fmt.Sprintf("got %q", raw)) {
+					t.Errorf("Load() error = %v, want offending value %q", err, raw)
 				}
 				return
 			}

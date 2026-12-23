@@ -28,9 +28,9 @@ import (
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/kube"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/log"
+	"go.ate.dev/substrate/cmd/ate-setup/internal/principallist"
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/preview"
-	"go.ate.dev/substrate/internal/principal"
 	"go.ate.dev/substrate/internal/resources"
 )
 
@@ -172,13 +172,15 @@ func (e *Env) UpdateAPIServerEnvVars(ctx context.Context) error {
 // then a global owner.
 func sharedBootstrapOwnerWarning(bootstrapOwners []string, namespace string) string {
 	shared := installdefaults.ClientPrincipal(namespace)
-	if !slices.ContainsFunc(bootstrapOwners, func(owner string) bool { return strings.TrimPrefix(strings.TrimSpace(owner), "user:") == shared }) {
+	if !slices.ContainsFunc(bootstrapOwners, func(owner string) bool {
+		return strings.TrimPrefix(strings.TrimSpace(owner), "user:") == shared
+	}) {
 		return ""
 	}
 	return fmt.Sprintf("%s is a bootstrap owner, so anyone who can mint a token for it is a global owner of this install. "+
 		"It is the default so the demos, benchmarks and e2e tests work; for a shared or production install, "+
 		"set --ateapi-authz-bootstrap-owners (ATE_API_AUTHZ_BOOTSTRAP_OWNERS) to your operators' own principals. "+
-		"See docs/authorization.md.", shared)
+		"See docs/guides/authorization.md.", shared)
 }
 
 // clusterSnapshotLocation validates location and returns it as ate-api-server's
@@ -379,7 +381,7 @@ const apiServerAuthzFlag = "--authz-bootstrap-owners"
 func setAPIServerAuthzArgs(objs []*unstructured.Unstructured, bootstrapOwners []string) error {
 	var values []string
 	if len(bootstrapOwners) > 0 {
-		values = []string{principal.FormatBootstrapOwners(bootstrapOwners)}
+		values = []string{principallist.Format(bootstrapOwners)}
 	}
 	return setAPIServerFlag(objs, apiServerAuthzFlag, values)
 }

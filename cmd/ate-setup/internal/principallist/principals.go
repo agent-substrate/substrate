@@ -12,54 +12,58 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package principal
+package principallist
 
 import (
 	"encoding/csv"
 	"errors"
 	"io"
 	"strings"
+	"unicode"
 )
 
-// ParseBootstrapOwners reads one CSV record of nonblank principals.
-func ParseBootstrapOwners(list string) ([]string, error) {
+// Parse reads one CSV record of nonblank principals.
+func Parse(list string) ([]string, error) {
 	if list == "" {
 		return nil, nil
 	}
 	reader := csv.NewReader(strings.NewReader(list))
 	reader.TrimLeadingSpace = true
-	owners, err := reader.Read()
+	principals, err := reader.Read()
 	if err == io.EOF {
-		return nil, errors.New("expected a CSV list of bootstrap owners")
+		return nil, errors.New("expected a CSV list of principals")
 	}
 	if err != nil {
 		return nil, err
 	}
-	for i, owner := range owners {
-		owners[i] = strings.TrimSpace(owner)
-		if owners[i] == "" {
-			return nil, errors.New("bootstrap owners must be nonblank")
+	for i, principal := range principals {
+		if strings.ContainsFunc(principal, unicode.IsControl) {
+			return nil, errors.New("principals must not contain control characters")
+		}
+		principals[i] = strings.TrimSpace(principal)
+		if principals[i] == "" {
+			return nil, errors.New("principals must be nonblank")
 		}
 	}
 	if _, err := reader.Read(); err != io.EOF {
-		return nil, errors.New("expected a single CSV list of bootstrap owners")
+		return nil, errors.New("expected a single CSV list of principals")
 	}
-	return owners, nil
+	return principals, nil
 }
 
-// FormatBootstrapOwners writes a CSV record suitable for the API server flag.
-func FormatBootstrapOwners(owners []string) string {
+// Format writes a CSV record suitable for a StringSlice flag.
+func Format(principals []string) string {
 	var list strings.Builder
-	for i, owner := range owners {
+	for i, principal := range principals {
 		if i > 0 {
 			list.WriteByte(',')
 		}
-		if strings.ContainsAny(owner, ",\"\r\n") || strings.TrimSpace(owner) != owner {
+		if strings.ContainsAny(principal, ",\"\r\n") || strings.TrimSpace(principal) != principal {
 			list.WriteByte('"')
-			list.WriteString(strings.ReplaceAll(owner, "\"", "\"\""))
+			list.WriteString(strings.ReplaceAll(principal, "\"", "\"\""))
 			list.WriteByte('"')
 		} else {
-			list.WriteString(owner)
+			list.WriteString(principal)
 		}
 	}
 	return list.String()
