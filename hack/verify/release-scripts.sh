@@ -34,3 +34,4 @@ fi
 ROOT="$(git rev-parse --show-toplevel)"
 "${ROOT}/hack/release/cut-release_test.sh"
 "${ROOT}/.github/scripts/nightly/plan-nightly_test.sh"
+"${ROOT}/.github/scripts/nightly/prune-images_test.sh"

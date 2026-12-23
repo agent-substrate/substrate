@@ -23,8 +23,7 @@
 #
 # Off until a maintainer sets the NIGHTLY_ENABLED repository variable to
 # "true": without it the schedule does nothing and manual runs can only dry
-# run. Real publishes only ever happen from main. Do not enable it until
-# 30-day retention pruning of nightly images has landed (#4531).
+# run. Real publishes only ever happen from main.
 name: nightly
 on:
   schedule:
@@ -36,6 +35,10 @@ on:
         description: 'Build nightly images into a local registry inside the job and discard them; nothing published'
         type: boolean
         default: false
+      prune_dry_run:
+        description: 'Dry-run GHCR nightly image retention pruning only (skips publishing; works while disabled)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -43,7 +46,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   plan:
-    if: github.event_name != 'schedule' || (github.repository == 'agent-substrate/substrate' && vars.NIGHTLY_ENABLED == 'true')
+    if: (github.event_name != 'schedule' || (github.repository == 'agent-substrate/substrate' && vars.NIGHTLY_ENABLED == 'true')) && !inputs.prune_dry_run
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -182,3 +185,35 @@ jobs:
         SHA: ${{ needs.plan.outputs.sha }}
         KO_DOCKER_REPO: ghcr.io/agent-substrate/substrate
       run: .github/scripts/nightly/publish-prerelease.sh bin/release
+
+  prune:
+    needs: [images]
+    if: ${{ !cancelled() && !inputs.dry_run_images && github.repository == 'agent-substrate/substrate' && github.ref == 'refs/heads/main' && (inputs.prune_dry_run == true || (vars.NIGHTLY_ENABLED == 'true' && needs.images.result == 'success')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+    - name: Checkout
+      uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
+    - name: Set up buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        driver-opts: image=moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+    - name: Log in to ghcr.io
+      env:
+        TOKEN: ${{ github.token }}
+      run: .github/scripts/release/ghcr-login.sh
+    - name: Prune expired nightly GHCR images
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_ORG: agent-substrate
+        KO_DOCKER_REPO: ghcr.io/agent-substrate/substrate
+        RETENTION_DAYS: '30'
+        MIN_KEEP: '5'
+        DRY_RUN: ${{ inputs.prune_dry_run == true }}
+      run: .github/scripts/nightly/prune-images.sh
