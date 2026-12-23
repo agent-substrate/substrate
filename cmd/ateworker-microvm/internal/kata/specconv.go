@@ -103,11 +103,13 @@ func SpecToAgentPB(s *specs.Spec) *agentpb.Spec {
 			// Mirror the kata shim (kata_agent.go constrainGRPCSpec): the
 			// network/cgroup/time namespaces are handled on the host / unsupported
 			// in the guest agent, so DROP them (dropping the network ns makes the
-			// container share the guest sandbox network = eth0/actor IP). Every
+			// container share the guest sandbox network = eth0/actor IP). The pid
+			// namespace is added by the guest agent in CreateContainer, so it is
+			// dropped too. Every
 			// other namespace's host Path MUST be emptied, else the agent tries to
 			// join a host namespace path inside the guest and fails ENOENT.
 			switch ns.Type {
-			case specs.NetworkNamespace, specs.CgroupNamespace, specs.TimeNamespace:
+			case specs.NetworkNamespace, specs.CgroupNamespace, specs.TimeNamespace, specs.PIDNamespace:
 				continue
 			}
 			l.Namespaces = append(l.Namespaces, &agentpb.LinuxNamespace{Type: string(ns.Type)})
