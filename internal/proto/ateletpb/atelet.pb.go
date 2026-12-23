@@ -2396,7 +2396,13 @@ func (x *WorkloadSpec) GetVolumes() []*Volume {
 }
 
 type DurableDirVolumeSource struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// capacity_bytes is the maximum number of bytes the volume may store.
+	// 0 means unlimited.
+	//
+	// +k8s:optional
+	// +k8s:minimum=0
+	CapacityBytes int64 `protobuf:"varint,1,opt,name=capacity_bytes,json=capacityBytes,proto3" json:"capacity_bytes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2429,6 +2435,13 @@ func (x *DurableDirVolumeSource) ProtoReflect() protoreflect.Message {
 // Deprecated: Use DurableDirVolumeSource.ProtoReflect.Descriptor instead.
 func (*DurableDirVolumeSource) Descriptor() ([]byte, []int) {
 	return file_internal_proto_ateletpb_atelet_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *DurableDirVolumeSource) GetCapacityBytes() int64 {
+	if x != nil {
+		return x.CapacityBytes
+	}
+	return 0
 }
 
 type ExternalVolumeSource struct {
@@ -4791,8 +4804,9 @@ const file_internal_proto_ateletpb_atelet_proto_rawDesc = "" +
 	"\n" +
 	"containers\x18\x01 \x03(\v2\x11.atelet.ContainerR\n" +
 	"containers\x12(\n" +
-	"\avolumes\x18\x02 \x03(\v2\x0e.atelet.VolumeR\avolumes\"\x18\n" +
-	"\x16DurableDirVolumeSource\"\xc0\x03\n" +
+	"\avolumes\x18\x02 \x03(\v2\x0e.atelet.VolumeR\avolumes\"?\n" +
+	"\x16DurableDirVolumeSource\x12%\n" +
+	"\x0ecapacity_bytes\x18\x01 \x01(\x03R\rcapacityBytes\"\xc0\x03\n" +
 	"\x14ExternalVolumeSource\x12*\n" +
 	"\x11storage_volume_id\x18\x01 \x01(\tR\x0fstorageVolumeId\x12\x1f\n" +
 	"\vdriver_name\x18\x02 \x01(\tR\n" +

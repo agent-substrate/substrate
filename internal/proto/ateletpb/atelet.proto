@@ -666,6 +666,12 @@ message WorkloadSpec {
 }
 
 message DurableDirVolumeSource {
+  // capacity_bytes is the maximum number of bytes the volume may store.
+  // 0 means unlimited.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  int64 capacity_bytes = 1;
 }
 
 message ExternalVolumeSource {

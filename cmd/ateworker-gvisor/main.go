@@ -681,6 +681,10 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 	if err := ateworkervalidation.ValidateRunWorkloadRequest(ctx, req); err != nil {
 		return nil, err
 	}
+	durableVols, err := durableVolumes(req.GetSpec())
+	if err != nil {
+		return nil, err
+	}
 	epoch, err := s.epoch.Require()
 	if err != nil {
 		return nil, err
@@ -732,7 +736,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		actorUID:       req.GetActorUid(),
 		actorDirs:      req.GetActorDirs(),
 		size:           sizing.FromLimits(req.GetResources().GetLimits()),
-		durableVolumes: durableVolumeNames(req.GetSpec()),
+		durableVolumes: durableVols,
 		containers:     req.GetSpec().GetContainers(),
 		flags:          s.flags,
 		enableCoreTags: s.enableCoreTags,
@@ -1115,6 +1119,10 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	if err := ateworkervalidation.ValidateRestoreWorkloadRequest(ctx, req); err != nil {
 		return nil, err
 	}
+	durableVols, err := durableVolumes(req.GetSpec())
+	if err != nil {
+		return nil, err
+	}
 	epoch, err := s.epoch.Require()
 	if err != nil {
 		return nil, err
@@ -1195,7 +1203,7 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 		actorUID:       req.GetActorUid(),
 		actorDirs:      req.GetActorDirs(),
 		size:           sizing.FromLimits(req.GetResources().GetLimits()),
-		durableVolumes: durableVolumeNames(req.GetSpec()),
+		durableVolumes: durableVols,
 		containers:     req.GetSpec().GetContainers(),
 		flags:          s.flags,
 		enableCoreTags: s.enableCoreTags,

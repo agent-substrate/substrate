@@ -2108,7 +2108,15 @@ message ImageVolumeSource {
 
 // DurableDirVolumeSource is a durable directory on rootfs that persists
 // across resumes and participates in snapshots.
-message DurableDirVolumeSource {}
+message DurableDirVolumeSource {
+  // capacity_bytes is the maximum number of bytes the volume may store.
+  // 0 means unlimited.
+  //
+  // +k8s:ifDisabled(DurableDirCapacityLimit)=+k8s:forbidden
+  // +k8s:optional
+  // +k8s:minimum=0
+  int64 capacity_bytes = 1 [ (field).preview_gate.name = "DurableDirCapacityLimit" ];
+}
 
 // ExternalVolumeTemplate provisions an external volume per actor; the volume
 // lives only as long as the actor.

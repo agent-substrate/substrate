@@ -802,7 +802,7 @@ func TestBuildWorkerWorkloadSpecForwardsContainerSpecs(t *testing.T) {
 func TestBuildWorkerWorkloadSpecForwardsDurableDirMounts(t *testing.T) {
 	in := &ateletpb.WorkloadSpec{
 		Volumes: []*ateletpb.Volume{
-			{Name: "data", DurableDir: &ateletpb.DurableDirVolumeSource{}},
+			{Name: "data", DurableDir: &ateletpb.DurableDirVolumeSource{CapacityBytes: 2147483648}},
 			{Name: "cache", DurableDir: &ateletpb.DurableDirVolumeSource{}},
 			{Name: "scratch", External: &ateletpb.ExternalVolumeSource{}},
 			{Name: "system-info", SystemInfo: &ateletpb.SystemInfoVolumeSource{}},
@@ -833,7 +833,7 @@ func TestBuildWorkerWorkloadSpecForwardsDurableDirMounts(t *testing.T) {
 			{
 				Name: "main",
 				DurableDirVolumeMounts: []*ateworkerpb.VolumeMount{
-					{Name: "data", MountPath: "/home/counter"},
+					{Name: "data", MountPath: "/home/counter", CapacityBytes: 2147483648},
 					{Name: "cache", MountPath: "/var/cache"},
 				},
 				ExternalVolumeMounts: []*ateworkerpb.VolumeMount{
@@ -846,7 +846,7 @@ func TestBuildWorkerWorkloadSpecForwardsDurableDirMounts(t *testing.T) {
 			{
 				Name: "sidecar",
 				DurableDirVolumeMounts: []*ateworkerpb.VolumeMount{
-					{Name: "data", MountPath: "/shared"},
+					{Name: "data", MountPath: "/shared", CapacityBytes: 2147483648},
 				},
 			},
 			{Name: "no-volumes"},

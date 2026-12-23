@@ -20,11 +20,57 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/tarutil"
 )
+
+func TestValidateDurableVolumeCapacities(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		containers []*ateworkerpb.Container
+		wantErr    string
+	}{
+		{
+			name:       "no durable volumes",
+			containers: []*ateworkerpb.Container{{Name: "app"}},
+		},
+		{
+			name: "durable volume without a limit",
+			containers: []*ateworkerpb.Container{{
+				Name: "app",
+				DurableDirVolumeMounts: []*ateworkerpb.VolumeMount{
+					{Name: "data", MountPath: "/data"},
+				},
+			}},
+		},
+		{
+			name: "durable volume with a limit",
+			containers: []*ateworkerpb.Container{{
+				Name: "app",
+				DurableDirVolumeMounts: []*ateworkerpb.VolumeMount{
+					{Name: "data", MountPath: "/data", CapacityBytes: 1 << 30},
+				},
+			}},
+			wantErr: "durable-dir volume \"data\" has a capacity limit",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateDurableVolumeCapacities(tc.containers)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("validateDurableVolumeCapacities() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("validateDurableVolumeCapacities() = %v, want error containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}
 
 func TestHasDurableVolumes(t *testing.T) {
 	tests := []struct {

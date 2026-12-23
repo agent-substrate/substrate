@@ -412,6 +412,12 @@ message VolumeMount {
   // +k8s:maxLength=4096
   // +k8s:customValidation # clean absolute path, not /dev, outside /dev/pts, /proc and /sys
   string mount_path = 2;
+  // capacity_bytes is the maximum size of a durable-dir volume in bytes.
+  // 0 means unlimited. Only set on durable_dir_volume_mounts.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  int64 capacity_bytes = 3;
 }
 
 // WakeupProbe describes how to check that a container is ready to serve.

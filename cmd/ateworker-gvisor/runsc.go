@@ -41,8 +41,9 @@ type runsc struct {
 	actorDirs *ateworkerpb.ActorDirs
 	// size is the actor's declared limits.
 	size sizing.SandboxSize
-	// durableVolumes are the durable-dir volume names declared to the sandbox.
-	durableVolumes []string
+	// durableVolumes are the durable-dir volume names and capacity limits in
+	// bytes declared to the sandbox. A capacity of 0 means unlimited.
+	durableVolumes map[string]int64
 	// containers are the workload's containers, from the request.
 	containers []*ateworkerpb.Container
 	// flags holds the configured flags; must not be nil.
@@ -86,17 +87,21 @@ func (r *runsc) command(ctx context.Context, args []string) *exec.Cmd {
 	return cmd
 }
 
-// durableVolumeNames returns the sorted, deduplicated durable-dir volume names
-// mounted by workload containers.
-func durableVolumeNames(spec *ateworkerpb.WorkloadSpec) []string {
-	var names []string
+// durableVolumes returns each durable-dir volume mounted by the workload
+// containers and its capacity limit in bytes. A capacity of 0 means unlimited.
+// Every mount of a volume must declare the same limit.
+func durableVolumes(spec *ateworkerpb.WorkloadSpec) (map[string]int64, error) {
+	volumes := make(map[string]int64)
 	for _, c := range spec.GetContainers() {
 		for _, m := range c.GetDurableDirVolumeMounts() {
-			names = append(names, m.GetName())
+			name := m.GetName()
+			if previous, ok := volumes[name]; ok && previous != m.GetCapacityBytes() {
+				return nil, fmt.Errorf("durable-dir volume %q has inconsistent capacity limits %d and %d", name, previous, m.GetCapacityBytes())
+			}
+			volumes[name] = m.GetCapacityBytes()
 		}
 	}
-	slices.Sort(names)
-	return slices.Compact(names)
+	return volumes, nil
 }
 
 // noRootContainerArgs returns the flag that tells runsc the sandbox has no

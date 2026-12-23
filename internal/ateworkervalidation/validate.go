@@ -98,20 +98,29 @@ func ValidateCustom_Container(_ context.Context, _ operation.Operation, fldPath 
 	add := func(list string, i int, path string) {
 		mounts = append(mounts, mount{path: path, list: list, fld: fldPath.Child(list).Index(i).Child("mount_path")})
 	}
+	var errs field.ErrorList
 	for i, m := range value.GetDurableDirVolumeMounts() {
 		add("durable_dir_volume_mounts", i, m.GetMountPath())
 	}
 	for i, m := range value.GetExternalVolumeMounts() {
+		if m.GetCapacityBytes() != 0 {
+			errs = append(errs, field.Forbidden(fldPath.Child("external_volume_mounts").Index(i).Child("capacity_bytes"), "only durable-dir volumes may set capacity_bytes"))
+		}
 		add("external_volume_mounts", i, m.GetMountPath())
 	}
 	for i, m := range value.GetSystemInfoVolumeMounts() {
+		if m.GetCapacityBytes() != 0 {
+			errs = append(errs, field.Forbidden(fldPath.Child("system_info_volume_mounts").Index(i).Child("capacity_bytes"), "only durable-dir volumes may set capacity_bytes"))
+		}
 		add("system_info_volume_mounts", i, m.GetMountPath())
 	}
 	for i, m := range value.GetImageVolumeMounts() {
+		if m.GetCapacityBytes() != 0 {
+			errs = append(errs, field.Forbidden(fldPath.Child("image_volume_mounts").Index(i).Child("capacity_bytes"), "only durable-dir volumes may set capacity_bytes"))
+		}
 		add("image_volume_mounts", i, m.GetMountPath())
 	}
 
-	var errs field.ErrorList
 	firstList := make(map[string]string, len(mounts))
 	paths := make([]string, len(mounts))
 	for i, m := range mounts {

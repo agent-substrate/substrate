@@ -212,7 +212,7 @@ func TestShapeGVisor_Idempotent(t *testing.T) {
 // durable-dir mount hints.
 func TestShapeGVisor_Sandbox(t *testing.T) {
 	spec := BuildSandbox(testActorUID)
-	ShapeGVisor(spec, GVisorOptions{ActorUID: testActorUID, ActorDirs: parityActorDirs, ContainerName: SandboxID, DurableVolumes: []string{"data"}, Size: paritySize})
+	ShapeGVisor(spec, GVisorOptions{ActorUID: testActorUID, ActorDirs: parityActorDirs, ContainerName: SandboxID, DurableVolumes: map[string]int64{"data": 0}, Size: paritySize})
 	if spec.Process != nil || spec.Root != nil || spec.Mounts != nil {
 		t.Errorf("sandbox spec has process %v, root %v, mounts %v; want none", spec.Process, spec.Root, spec.Mounts)
 	}
@@ -230,6 +230,33 @@ func TestShapeGVisor_Sandbox(t *testing.T) {
 	}
 	if got, want := spec.Annotations["dev.gvisor.spec.mount.data.options"], "mode=0777"; got != want {
 		t.Errorf("durable-dir mount options annotation = %q, want %q", got, want)
+	}
+}
+
+// A durable-dir capacity becomes the tmpfs size option; an unlimited volume
+// keeps only the mode option.
+func TestShapeGVisor_DurableDirCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		capacity int64
+		want     string
+	}{
+		{name: "unlimited", capacity: 0, want: "mode=0777"},
+		{name: "limited", capacity: 2 << 30, want: "mode=0777,size=2147483648"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := BuildSandbox(testActorUID)
+			ShapeGVisor(spec, GVisorOptions{
+				ActorUID:       testActorUID,
+				ActorDirs:      parityActorDirs,
+				ContainerName:  SandboxID,
+				DurableVolumes: map[string]int64{"data": tc.capacity},
+				Size:           paritySize,
+			})
+			if got := spec.Annotations["dev.gvisor.spec.mount.data.options"]; got != tc.want {
+				t.Errorf("durable-dir mount options annotation = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -36,8 +36,10 @@ type GVisorOptions struct {
 	ActorUID      string
 	ActorDirs     *ateworkerpb.ActorDirs
 	ContainerName string
-	// DurableVolumes are declared on the sandbox spec only.
-	DurableVolumes []string
+	// DurableVolumes maps each durable-dir volume name to its capacity in
+	// bytes. A capacity of 0 means unlimited. Durable volumes are declared on
+	// the sandbox spec only.
+	DurableVolumes map[string]int64
 	// Size sizes the container's cgroup leaf and caps its /tmp. Only gVisor
 	// applies it; a microVM container's limits come from its own declared
 	// resources (see sizing).
@@ -59,13 +61,18 @@ func ShapeGVisor(spec *specs.Spec, o GVisorOptions) {
 	spec.Annotations["io.kubernetes.cri.container-name"] = o.ContainerName
 	if o.ContainerName == SandboxID {
 		spec.Annotations["io.kubernetes.cri.container-type"] = "sandbox"
-		for _, v := range o.DurableVolumes {
+		for v, capacity := range o.DurableVolumes {
 			spec.Annotations["dev.gvisor.spec.mount."+v+".type"] = "tmpfs"
 			spec.Annotations["dev.gvisor.spec.mount."+v+".share"] = "container"
 			spec.Annotations["dev.gvisor.spec.mount."+v+".source"] = filepath.Join(o.ActorDirs.GetDurableDirVolumeMountsDir(), v)
 			// A tmpfs root is 01777 by default. Make it 0777, as Kubernetes
-			// creates an emptyDir.
-			spec.Annotations["dev.gvisor.spec.mount."+v+".options"] = "mode=0777"
+			// creates an emptyDir. Cap the volume at its declared capacity so
+			// writes past it fail with ENOSPC inside the sandbox.
+			opts := "mode=0777"
+			if capacity > 0 {
+				opts += fmt.Sprintf(",size=%d", capacity)
+			}
+			spec.Annotations["dev.gvisor.spec.mount."+v+".options"] = opts
 		}
 	} else {
 		spec.Annotations["io.kubernetes.cri.container-type"] = "container"
