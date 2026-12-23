@@ -207,6 +207,7 @@ var Registry = []Setting{
 		Key: "ateapi.authz.bootstrapOwners", Env: "ATE_API_AUTHZ_BOOTSTRAP_OWNERS",
 		Flag: "ateapi-authz-bootstrap-owners", Kind: KindString,
 		Usage: "Comma-separated principals that always hold owner on global:root. " +
+			`Quote a principal that contains a comma, for example '"Doe, Jane",bob'. ` +
 			"Unset means kubectl-ate's ServiceAccount, system:serviceaccount:<namespace>:ate-client",
 	},
 	{

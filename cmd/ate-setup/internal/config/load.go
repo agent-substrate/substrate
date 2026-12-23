@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
+	"go.ate.dev/substrate/cmd/ate-setup/internal/principallist"
 	"go.ate.dev/substrate/internal/actoridjwt"
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/preview"
@@ -226,9 +227,14 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 	// tokens minted from the client ServiceAccount, so making it the default
 	// bootstrap owner keeps them working. The deploy warns whenever it is a
 	// bootstrap owner.
-	bootstrapOwners := r.String("ateapi.authz.bootstrapOwners")
-	if bootstrapOwners == "" {
-		bootstrapOwners = installdefaults.ClientPrincipal(r.String("namespace"))
+	bootstrapOwners := []string{installdefaults.ClientPrincipal(r.String("namespace"))}
+	setting, _ := r.Value("ateapi.authz.bootstrapOwners")
+	if setting.Raw != "" {
+		owners, err := principallist.Parse(setting.Raw)
+		if err != nil {
+			return nil, &InvalidError{Value: setting, Want: fmt.Sprintf("a CSV list of bootstrap owners (%v)", err)}
+		}
+		bootstrapOwners = owners
 	}
 
 	cfg := &Config{
@@ -517,12 +523,6 @@ func validateResolved(cfg *Config, r *Resolved) error {
 			provider, _ := r.Value("atenet.egress.credentialProvider")
 			return fmt.Errorf("%w (from %s)", err, provider.From.Describe(provider.Setting))
 		}
-	}
-	// ate-api-server exits without a bootstrap owner, so catch it before
-	// deploying.
-	if strings.Trim(cfg.APIAuthzBootstrapOwners, " ,") == "" {
-		owners, _ := r.Value("ateapi.authz.bootstrapOwners")
-		return &InvalidError{Value: owners, Want: "a list of at least one bootstrap owner"}
 	}
 	return nil
 }
