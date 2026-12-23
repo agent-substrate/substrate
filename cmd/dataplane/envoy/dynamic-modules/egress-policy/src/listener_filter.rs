@@ -193,6 +193,31 @@ mod tests {
     );
   }
 
+  // A client can dial a permitted port and send `host:port` as the SNI, which Envoy
+  // would read as the upstream port. A port-bearing SNI must never match a rule,
+  // wildcard or not, so a rule limited to 443 cannot reach another port.
+  #[test]
+  fn test_tls_verdict_denies_port_bearing_sni() {
+    let passthrough_any = EgressPolicy::from_rules(vec![PolicyRule {
+      pattern: "*".to_string(),
+      protocol: Protocol::TlsPassthrough,
+      ports: vec![443],
+      any_port: false,
+      has_effects: false,
+    }]);
+    let policies = [
+      https_policy(&["*"], &[443]),
+      https_policy(&["api.example.com"], &[443]),
+      passthrough_any,
+    ];
+    for p in &policies {
+      assert_ne!(tls_verdict(Some(p), Some("api.example.com"), Some(443)), ATE_EGRESS_FILTER_CHAIN_DENIED);
+      for sni in ["api.example.com:8443", "api.example.com:443", "api.example.com:"] {
+        assert_eq!(tls_verdict(Some(p), Some(sni), Some(443)), ATE_EGRESS_FILTER_CHAIN_DENIED, "sni {sni}");
+      }
+    }
+  }
+
   #[test]
   fn test_tls_verdict_matches_wildcards_and_ports() {
     let p = https_policy(&["api.example.com", "*.example.org"], &[443]);
