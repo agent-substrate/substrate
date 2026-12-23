@@ -1813,6 +1813,8 @@ func TestRenderAtenetEgressManifestEnvoyConcurrency(t *testing.T) {
 			"atenet-egress",
 			"--service-cluster",
 			"atenet-egress",
+			"--drain-time-s",
+			"12",
 			"--concurrency",
 			"4",
 		}

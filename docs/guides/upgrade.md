@@ -225,7 +225,11 @@ Skip the `rollout status` of a gateway that the install leaves out with `--no-at
 
 - **Done:** each prints `successfully rolled out`.
 - **Stuck:** rollout status does not finish, or a new pod keeps restarting. [Roll back step 4](#roll-back-step-4).
-- **Actors:** a request to an actor, or an outbound connection, still open about 15 seconds after its `atenet` pod starts draining can be cut once.
+- **Actors:** an ingress request still open about 15 seconds into the dataplane
+  drain can be cut. During an Envoy egress rollout, Envoy staggers closure of
+  remaining CONNECT tunnels near the end of its 12-second drain window. If an
+  outbound operation is interrupted, the client running inside the actor may
+  need to retry it.
 
 #### 4d. SandboxConfig
 

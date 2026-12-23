@@ -143,6 +143,9 @@ data:
             typed_config:
               "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
               stat_prefix: egress_connect
+              # Envoy starts proactive draining in the last third of its 12s
+              # window. Leave room for HTTP/2 GOAWAY before resetting CONNECT.
+              drain_timeout: 2s
               common_http_protocol_options:
                 # Set low idle timeout for connections, as atunnel does close tunnels from deleted actors.
                 idle_timeout: 30s
@@ -1764,22 +1767,14 @@ spec:
         - atenet-egress
         - --service-cluster
         - atenet-egress
+        # Finish Envoy's drain before atenet's 15s dataplane deadline.
+        - --drain-time-s
+        - "12"
         # Prevents Envoy from fast-exiting on SIGTERM before the ext-proc
         # sidecar finishes its drain sequence. Polls for the drain-complete
         # marker the sidecar writes on the shared emptyDir, terminating Envoy
         # as soon as the drain completes (or at terminationGracePeriodSeconds
         # if the sidecar crashes).
-        #
-        # TODO(liorlieberman): decide the drain policy for long-lived CONNECT
-        # tunnels. envoyDrainer polls downstream_cx_active until it reaches
-        # zero, which suits ingress (short request/response connections) but
-        # not egress: atunnel holds a tunnel open for the life of the actor's
-        # connection, so an actor still streaming when the rollout starts keeps
-        # the count above zero until the ~15s window expires. Every rollout
-        # with active egress will therefore log "N downstream connections still
-        # active at the drain deadline". Either accept that as the honest
-        # outcome (we tried to drain, then cut), or give egress its own shorter
-        # window so we stop pretending a tunnel will close on its own.
         lifecycle:
           preStop:
             exec:
