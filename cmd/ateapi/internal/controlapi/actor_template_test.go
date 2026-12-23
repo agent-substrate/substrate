@@ -159,7 +159,7 @@ func TestCreateActorTemplate_RejectsExternalVolumeReference(t *testing.T) {
 		t.Fatalf("CreateAtespace failed: %v", err)
 	}
 	req := &ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate(func(tmpl *ateapi.ActorTemplate) {
-		tmpl.Volumes = []*ateapi.Volume{{Name: "shared", External: &ateapi.ExternalVolumeSource{ExternalVolume: &ateapi.ObjectRef{Atespace: "ns1", Name: "ctx"}}}}
+		tmpl.Volumes = []*ateapi.Volume{{Name: "shared", External: &ateapi.ExternalVolumeSource{Reference: &ateapi.ExternalVolumeReference{ExternalVolume: &ateapi.ObjectRef{Atespace: "ns1", Name: "ctx"}}}}}
 		tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{{Name: "shared", MountPath: "/mnt/shared"}}
 	})}
 	if _, err := s.CreateActorTemplate(ctx, req); apierror.Code(err) != codes.Unimplemented {

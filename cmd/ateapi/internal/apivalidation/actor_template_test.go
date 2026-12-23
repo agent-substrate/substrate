@@ -1038,7 +1038,7 @@ func TestValidateActorTemplate(t *testing.T) {
 	}, {
 		name: "valid external volume reference",
 		mutate: func(tmpl *ateapi.ActorTemplate) {
-			tmpl.Volumes = []*ateapi.Volume{{Name: "shared", External: &ateapi.ExternalVolumeSource{ExternalVolume: &ateapi.ObjectRef{Atespace: "ns1", Name: "ctx"}}}}
+			tmpl.Volumes = []*ateapi.Volume{{Name: "shared", External: &ateapi.ExternalVolumeSource{Reference: &ateapi.ExternalVolumeReference{ExternalVolume: &ateapi.ObjectRef{Atespace: "ns1", Name: "ctx"}}}}}
 			tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{{Name: "shared", MountPath: "/mnt/shared"}}
 		},
 		want:            field.ErrorList{field.Forbidden(field.NewPath("volumes").Index(0).Child("external"), "")},
@@ -1046,7 +1046,7 @@ func TestValidateActorTemplate(t *testing.T) {
 	}, {
 		name: "external volume reference in another atespace",
 		mutate: func(tmpl *ateapi.ActorTemplate) {
-			tmpl.Volumes = []*ateapi.Volume{{Name: "shared", External: &ateapi.ExternalVolumeSource{ExternalVolume: &ateapi.ObjectRef{Atespace: "ns2", Name: "ctx"}}}}
+			tmpl.Volumes = []*ateapi.Volume{{Name: "shared", External: &ateapi.ExternalVolumeSource{Reference: &ateapi.ExternalVolumeReference{ExternalVolume: &ateapi.ObjectRef{Atespace: "ns2", Name: "ctx"}}}}}
 			tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{{Name: "shared", MountPath: "/mnt/shared"}}
 		},
 		want:            field.ErrorList{field.Forbidden(field.NewPath("volumes").Index(0).Child("external"), "")},
@@ -1054,23 +1054,31 @@ func TestValidateActorTemplate(t *testing.T) {
 	}, {
 		name: "external volume reference missing name",
 		mutate: func(tmpl *ateapi.ActorTemplate) {
-			tmpl.Volumes = []*ateapi.Volume{{Name: "shared", External: &ateapi.ExternalVolumeSource{ExternalVolume: &ateapi.ObjectRef{Atespace: "ns1"}}}}
+			tmpl.Volumes = []*ateapi.Volume{{Name: "shared", External: &ateapi.ExternalVolumeSource{Reference: &ateapi.ExternalVolumeReference{ExternalVolume: &ateapi.ObjectRef{Atespace: "ns1"}}}}}
 			tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{{Name: "shared", MountPath: "/mnt/shared"}}
 		},
 		want:            field.ErrorList{field.Forbidden(field.NewPath("volumes").Index(0).Child("external"), "")},
-		wantWithPreview: map[string]field.ErrorList{"ALL": {field.Required(field.NewPath("volumes").Index(0).Child("external", "external_volume", "name"), "")}},
+		wantWithPreview: map[string]field.ErrorList{"ALL": {field.Required(field.NewPath("volumes").Index(0).Child("external", "reference", "external_volume", "name"), "")}},
 	}, {
 		name: "external volume reference missing atespace",
 		mutate: func(tmpl *ateapi.ActorTemplate) {
-			tmpl.Volumes = []*ateapi.Volume{{Name: "shared", External: &ateapi.ExternalVolumeSource{ExternalVolume: &ateapi.ObjectRef{Name: "ctx"}}}}
+			tmpl.Volumes = []*ateapi.Volume{{Name: "shared", External: &ateapi.ExternalVolumeSource{Reference: &ateapi.ExternalVolumeReference{ExternalVolume: &ateapi.ObjectRef{Name: "ctx"}}}}}
 			tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{{Name: "shared", MountPath: "/mnt/shared"}}
 		},
 		want:            field.ErrorList{field.Forbidden(field.NewPath("volumes").Index(0).Child("external"), "")},
-		wantWithPreview: map[string]field.ErrorList{"ALL": {field.Required(field.NewPath("volumes").Index(0).Child("external", "external_volume", "atespace"), "")}},
+		wantWithPreview: map[string]field.ErrorList{"ALL": {field.Required(field.NewPath("volumes").Index(0).Child("external", "reference", "external_volume", "atespace"), "")}},
 	}, {
-		name: "external volume with both template and external_volume",
+		name: "external volume reference missing external_volume",
 		mutate: func(tmpl *ateapi.ActorTemplate) {
-			tmpl.Volumes = []*ateapi.Volume{{Name: "shared", External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{CapacityBytes: 10 << 30, ExternalVolumeClass: &ateapi.ObjectRef{Name: "fast-ssd"}}, ExternalVolume: &ateapi.ObjectRef{Atespace: "ns1", Name: "ctx"}}}}
+			tmpl.Volumes = []*ateapi.Volume{{Name: "shared", External: &ateapi.ExternalVolumeSource{Reference: &ateapi.ExternalVolumeReference{}}}}
+			tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{{Name: "shared", MountPath: "/mnt/shared"}}
+		},
+		want:            field.ErrorList{field.Forbidden(field.NewPath("volumes").Index(0).Child("external"), "")},
+		wantWithPreview: map[string]field.ErrorList{"ALL": {field.Required(field.NewPath("volumes").Index(0).Child("external", "reference", "external_volume"), "")}},
+	}, {
+		name: "external volume with both template and reference",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Volumes = []*ateapi.Volume{{Name: "shared", External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{CapacityBytes: 10 << 30, ExternalVolumeClass: &ateapi.ObjectRef{Name: "fast-ssd"}}, Reference: &ateapi.ExternalVolumeReference{ExternalVolume: &ateapi.ObjectRef{Atespace: "ns1", Name: "ctx"}}}}}
 			tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{{Name: "shared", MountPath: "/mnt/shared"}}
 		},
 		want:            field.ErrorList{field.Forbidden(field.NewPath("volumes").Index(0).Child("external"), "")},
