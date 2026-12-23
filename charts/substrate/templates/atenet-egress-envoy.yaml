@@ -147,7 +147,7 @@ spec:
         - name: https
           containerPort: 443
         - name: envoy-metrics
-          containerPort: 15090
+          containerPort: 9902
         readinessProbe:
           httpGet:
             path: /ready
@@ -202,7 +202,6 @@ spec:
         - --ateapi-client-cert=/run/podidentity.podcert.ate.dev/credential-bundle.pem
         - --actor-identity-ca-file=/run/actor-id-ca-certs/ca.crt
         - --otlp-collector-address=
-        - --envoy-admin-address=127.0.0.1:15000
         # Serves the upstream client certificates egress rules select to the
         # client_cert_sds cluster.
         - --client-cert-sds-uds-path=/var/run/client-cert-sds/sds.sock

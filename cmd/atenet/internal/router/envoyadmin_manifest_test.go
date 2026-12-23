@@ -17,9 +17,11 @@ package router
 import (
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/spf13/pflag"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -33,12 +35,13 @@ const routerMonitoringManifestPath = "../../../../manifests/ate-install/atenet-r
 var envoyAdminProxyPaths = map[string]bool{"/ready": true, "/stats/prometheus": true}
 
 // envoyAdminManifests are the Envoy sidecars ate-setup installs, each with the
-// admin path the rest of the manifest depends on through envoy_metrics.
+// admin path the rest of the manifest depends on through envoy_metrics and the
+// container that runs the drain sequence against the admin API.
 var envoyAdminManifests = []struct {
-	path, configMap, deployment, requiredPath string
+	path, configMap, deployment, requiredPath, drainer string
 }{
-	{routerManifestPath, "atenet-router-envoy-config", "atenet-router", "/stats/prometheus"}, // PodMonitoring
-	{egressManifest, "atenet-egress", "atenet-egress", "/ready"},                             // kubelet probes
+	{routerManifestPath, "atenet-router-envoy-config", "atenet-router", "/stats/prometheus", "atenet-router"}, // PodMonitoring
+	{egressManifest, "atenet-egress", "atenet-egress", "/ready", "ext-proc"},                                  // kubelet probes
 }
 
 type socketAddress struct {
@@ -158,6 +161,39 @@ func TestEnvoyAdminIsLoopbackOnly(t *testing.T) {
 						t.Errorf("container %q's %s probe dials the admin port %d, which is loopback-only; probe envoy_metrics instead", c.Name, kind, admin.PortValue)
 					}
 				}
+			}
+		})
+	}
+}
+
+// TestEnvoyDrainerDialsAdmin checks that --envoy-admin-address, or its
+// default, reaches the admin listener. A drainer whose dial is refused takes
+// Envoy for exited and skips the drain.
+func TestEnvoyDrainerDialsAdmin(t *testing.T) {
+	for _, m := range envoyAdminManifests {
+		t.Run(m.deployment, func(t *testing.T) {
+			admin := parseEnvoyAdminBootstrap(t, envoyConfigFrom(t, m.path, m.configMap)).Admin.Address.SocketAddress
+			var args []string
+			for _, c := range findDeployment(t, m.path, m.deployment).Spec.Template.Spec.Containers {
+				if c.Name == m.drainer {
+					args = c.Args
+				}
+			}
+			if len(args) == 0 || args[0] != "router" {
+				t.Fatalf("container %q runs %v; want the router subcommand", m.drainer, args)
+			}
+			var cfg routerConfig
+			fs := pflag.NewFlagSet("router", pflag.ContinueOnError)
+			bindRouterFlags(fs, &cfg)
+			if err := fs.Parse(args[1:]); err != nil {
+				t.Fatalf("container %q flags are not ones the binary accepts: %v", m.drainer, err)
+			}
+			host, port, err := net.SplitHostPort(cfg.EnvoyAdminAddr)
+			if err != nil {
+				t.Fatalf("--envoy-admin-address=%q: %v", cfg.EnvoyAdminAddr, err)
+			}
+			if port != strconv.Itoa(int(admin.PortValue)) || (host != "localhost" && host != admin.Address) {
+				t.Errorf("container %q drains Envoy at %s, but the admin listener is %s", m.drainer, cfg.EnvoyAdminAddr, net.JoinHostPort(admin.Address, strconv.Itoa(int(admin.PortValue))))
 			}
 		})
 	}

@@ -163,9 +163,10 @@ Set `GITHUB_TOKEN` to raise that.
 - The egress gateway's per-request logs (`leg: mitm`, `leg: cleartext`) keep
   only status 400 and above, response flags, non-OK gRPC, and a 1% sample.
   `POST /runtime_modify?access_log.min_status=0` on the `envoy` admin port
-  (15000, loopback only, so port-forward to the pod) logs every request on
-  that replica until the pod restarts. It changes state, so ask first. In
-  v1.0.1 and earlier it answers 503 `No admin layer specified`. The CONNECT
+  (9901, or 15000 in v1.1 and earlier; loopback only, so port-forward to the
+  pod) logs every request on that replica until the pod restarts. It changes
+  state, so ask first. In v1.0.1 and earlier it answers 503
+  `No admin layer specified`. The CONNECT
   log (`[egress] authority=...`) and `leg: passthrough` record every tunnel.
   `leg: clienthello` records only connections that matched no filter chain
   (`NR`).
