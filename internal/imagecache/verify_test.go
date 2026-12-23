@@ -448,3 +448,68 @@ func TestRecordedSizeExcludesTrailingBytes(t *testing.T) {
 		t.Errorf("recorded size = %d, want in (0, %d]", size, len(tarBytes))
 	}
 }
+
+// Multi-MiB gzip layers exercise pgzip's 1 MiB x 8 read-ahead pipeline:
+// valid streams verify to their exact byte count, diffID mismatches fail
+// cleanly, and early consumer aborts terminate background read-ahead
+// goroutines without leaking (enforced by synctest.Test).
+func TestReadVerifiedLayerMultiMiBGzip(t *testing.T) {
+	const payloadSize = 5 << 20 // 5 MiB: spans multiple 1 MiB pgzip read-ahead blocks.
+	body := make([]byte, payloadSize)
+	for i := range body {
+		body[i] = byte((i*31 + i/257) & 0xff)
+	}
+	tarBytes := buildTar(t, []tarEntry{{name: "blob.bin", typeflag: tar.TypeReg, mode: 0o644, body: string(body)}})
+	layer, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(tarBytes)), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	diffID, err := layer.DiffID()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("valid diffID", func(t *testing.T) {
+		var got bytes.Buffer
+		n, err := readVerifiedLayer(layer, diffID, func(r io.Reader) error {
+			_, err := io.Copy(&got, r)
+			return err
+		})
+		if err != nil {
+			t.Fatalf("readVerifiedLayer: %v", err)
+		}
+		if n != int64(len(tarBytes)) {
+			t.Errorf("consumed = %d, want %d", n, len(tarBytes))
+		}
+		if !bytes.Equal(got.Bytes(), tarBytes) {
+			t.Errorf("decompressed bytes mismatch")
+		}
+	})
+
+	t.Run("diffID mismatch", func(t *testing.T) {
+		wrongDiffID := v1.Hash{Algorithm: "sha256", Hex: strings.Repeat("0", 64)}
+		if _, err := readVerifiedLayer(layer, wrongDiffID, func(r io.Reader) error {
+			_, err := io.CopyN(io.Discard, r, 64<<10)
+			return err
+		}); !errors.Is(err, errDiffIDMismatch) {
+			t.Fatalf("readVerifiedLayer(wrong diffID) = %v, want errDiffIDMismatch", err)
+		}
+	})
+
+	t.Run("early consumer abort does not leak read-ahead goroutines", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			abortErr := errors.New("consumer aborted early")
+			_, err := readVerifiedLayer(layer, diffID, func(r io.Reader) error {
+				if _, err := io.CopyN(io.Discard, r, 64<<10); err != nil {
+					return err
+				}
+				return abortErr
+			})
+			if !errors.Is(err, abortErr) {
+				t.Fatalf("readVerifiedLayer(abort) = %v, want %v", err, abortErr)
+			}
+		})
+	})
+}

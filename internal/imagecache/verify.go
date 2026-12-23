@@ -23,8 +23,8 @@ import (
 	"io"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
-	"github.com/klauspost/compress/gzip"
 	"github.com/klauspost/compress/zstd"
+	"github.com/klauspost/pgzip"
 )
 
 // errDiffIDMismatch marks layer content that does not hash to its claimed
@@ -54,7 +54,15 @@ func readVerifiedLayer(layer v1.Layer, diffID v1.Hash, consume func(io.Reader) e
 	if err != nil {
 		return 0, fmt.Errorf("while opening layer stream: %w", err)
 	}
-	defer rc.Close()
+	var closeDecomp func() error
+	defer func() {
+		// Close the underlying stream before waiting on the decompressor so
+		// pgzip's read-ahead goroutine unblocks promptly on early abort.
+		_ = rc.Close()
+		if closeDecomp != nil {
+			_ = closeDecomp()
+		}
+	}()
 
 	buf := bufio.NewReader(rc)
 	// A stream shorter than zstdMagic returns io.EOF with the bytes it has.
@@ -65,18 +73,20 @@ func readVerifiedLayer(layer v1.Layer, diffID v1.Hash, consume func(io.Reader) e
 	var r io.Reader = buf
 	switch {
 	case bytes.HasPrefix(magic, gzipMagic):
-		gzr, err := gzip.NewReader(buf)
+		// Read ahead 8 x 1 MiB blocks in parallel so gzip decompression and
+		// CRC32 overlap with SHA-256 diffID hashing and NVMe tar extraction.
+		gzr, err := pgzip.NewReaderN(buf, 1<<20, 8)
 		if err != nil {
 			return 0, fmt.Errorf("while opening gzip layer stream: %w", err)
 		}
-		defer gzr.Close()
+		closeDecomp = gzr.Close
 		r = gzr
 	case bytes.HasPrefix(magic, zstdMagic):
 		zr, err := zstd.NewReader(buf)
 		if err != nil {
 			return 0, fmt.Errorf("while opening zstd layer stream: %w", err)
 		}
-		defer zr.Close()
+		closeDecomp = func() error { zr.Close(); return nil }
 		r = zr
 	default:
 		// Not compressed. go-containerregistry's Uncompressed() passes these through as is.
