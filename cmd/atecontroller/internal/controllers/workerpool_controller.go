@@ -91,6 +91,8 @@ type WorkerPoolReconciler struct {
 	RouterServiceAccount string
 	// DNSEgressPolicy is the --dns-egress-policy mode propagated to worker pods.
 	DNSEgressPolicy string
+	// DoHToPEP is the --doh-to-pep setting propagated to worker pods.
+	DoHToPEP bool
 	// PreviewGates are the names of the controller's enabled preview gates,
 	// propagated to worker pods.
 	PreviewGates []string
@@ -345,7 +347,7 @@ func (r *WorkerPoolReconciler) applyDeployment(ctx context.Context, wp *atev1.Wo
 		LogsExporter:         r.OTelLogsExporter,
 		TracesExporter:       r.OTelTracesExporter,
 		MetricsExporter:      r.OTelMetricsExporter,
-	}, r.WorkerPprof, r.SystemNamespace, r.AteletServiceAccount, r.RouterServiceAccount, r.DNSEgressPolicy, r.PreviewGates)
+	}, r.WorkerPprof, r.SystemNamespace, r.AteletServiceAccount, r.RouterServiceAccount, r.DNSEgressPolicy, r.DoHToPEP, r.PreviewGates)
 	if err := r.Apply(ctx, depAC, client.FieldOwner(workerPoolFieldOwner), client.ForceOwnership); err != nil {
 		return fmt.Errorf("failed to apply Deployment: %w", err)
 	}

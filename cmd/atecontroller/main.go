@@ -99,7 +99,8 @@ var (
 
 	workerSyncConcurrency = pflag.Int("worker-sync-concurrency", 2, "Number of concurrent worker goroutines reconciling worker pods into the Worker registry. Defaults to 2.")
 
-	dnsEgressPolicy = pflag.String("dns-egress-policy", "", "DNS egress policy enforcement mode propagated to worker pods (must be "+egresspolicy.DNSEgressPolicyEnforceInAtunnel+").")
+	dnsEgressPolicy = pflag.String("dns-egress-policy", "", "DNS egress policy enforcement mode propagated to worker pods ("+egresspolicy.DNSEgressPolicyModes+").")
+	dohToPEP        = pflag.Bool("doh-to-pep", false, "Workers send the actor DNS queries that leave them to the actor's egress PEP as DNS over HTTPS. Required by --dns-egress-policy="+egresspolicy.DNSEgressPolicyEnforceInPEP+".")
 
 	workerPprof = pflag.Bool("worker-pprof", false,
 		"Enable net/http/pprof on :6060 and gRPC method goroutine labels on worker pods. Defaults to ATE_WORKER_PPROF. Never enable pprof on a cluster that serves real actors.")
@@ -184,8 +185,8 @@ func main() {
 		setupLog.Error(nil, "invalid flag", "flag", "--worker-sync-concurrency", "reason", "must be positive", "value", *workerSyncConcurrency)
 		os.Exit(1)
 	}
-	if err := egresspolicy.ValidateDNSEgressPolicy(*dnsEgressPolicy); err != nil {
-		setupLog.Error(err, "invalid flag", "flag", "--dns-egress-policy", "value", *dnsEgressPolicy)
+	if err := egresspolicy.ValidateDNSEgress(*dnsEgressPolicy, *dohToPEP); err != nil {
+		setupLog.Error(err, "invalid flag", "flag", "--dns-egress-policy", "value", *dnsEgressPolicy, "dohToPEP", *dohToPEP)
 		os.Exit(1)
 	}
 
@@ -285,6 +286,7 @@ func main() {
 		AteletServiceAccount: *ateletServiceAccount,
 		RouterServiceAccount: *routerServiceAccount,
 		DNSEgressPolicy:      *dnsEgressPolicy,
+		DoHToPEP:             *dohToPEP,
 		PreviewGates:         previewGates.Enabled(),
 		Recorder:             mgr.GetEventRecorder("workerpool-controller"),
 		APIReader:            mgr.GetAPIReader(),

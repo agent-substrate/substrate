@@ -511,6 +511,10 @@ func (e *Env) DeployAteController(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	manifest, err = patchAteControllerDNSEgress(manifest, e.Cfg.DNSEgressPolicy, e.Cfg.DoHToPEP)
+	if err != nil {
+		return err
+	}
 	if err := e.ResolveAndApplyBytes(ctx, manifest); err != nil {
 		return err
 	}

@@ -1651,6 +1651,69 @@ func TestDockerfileImagePrebuiltNotPublished(t *testing.T) {
 	}
 }
 
+func TestPatchAteControllerDNSEgress(t *testing.T) {
+	base, err := os.ReadFile((&config.Config{Root: repoRoot(t)}).Manifest("ate-controller.yaml"))
+	if err != nil {
+		t.Fatalf("reading ate-controller.yaml: %v", err)
+	}
+	const manifestArg = "        - --dns-egress-policy=enforce-in-atunnel\n"
+
+	for _, mode := range []string{"", "enforce-in-atunnel"} {
+		patched, err := patchAteControllerDNSEgress(base, mode, false)
+		if err != nil {
+			t.Fatalf("patchAteControllerDNSEgress(%q, false) error = %v", mode, err)
+		}
+		if string(patched) != string(base) {
+			t.Errorf("mode %q changed the manifest, want it untouched", mode)
+		}
+	}
+
+	for _, tc := range []struct {
+		mode     string
+		dohToPEP bool
+		want     string
+	}{
+		{"another-mode", false, "        - --dns-egress-policy=another-mode\n"},
+		{"another-mode", true, "        - --dns-egress-policy=another-mode\n        - --doh-to-pep\n"},
+		{"", true, manifestArg + "        - --doh-to-pep\n"},
+	} {
+		patched, err := patchAteControllerDNSEgress(base, tc.mode, tc.dohToPEP)
+		if err != nil {
+			t.Fatalf("patchAteControllerDNSEgress(%q, %v) error = %v", tc.mode, tc.dohToPEP, err)
+		}
+		if want := strings.Replace(string(base), manifestArg, tc.want, 1); string(patched) != want {
+			t.Errorf("patchAteControllerDNSEgress(%q, %v): the arguments are not %q", tc.mode, tc.dohToPEP, tc.want)
+		}
+	}
+
+	// A manifest without the argument must fail, not install the default.
+	without := strings.Replace(string(base), manifestArg, "", 1)
+	if _, err := patchAteControllerDNSEgress([]byte(without), "", true); err == nil {
+		t.Error("patching a manifest with no --dns-egress-policy argument succeeded, want an error")
+	}
+}
+
+// The full install renders ate-controller from the system bundle, not from
+// ate-controller.yaml alone.
+func TestRenderSystemManifestsDNSEgress(t *testing.T) {
+	src := images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}
+	resolver := images.NewPrebuilt(src, func(context.Context, string) (string, error) {
+		return "sha256:" + strings.Repeat("2", 64), nil
+	})
+	for _, kind := range []bool{false, true} {
+		cfg := &config.Config{Root: repoRoot(t), Router: config.RouterEnvoy, Images: src, Kind: kind, DNSEgressPolicy: "another-mode", DoHToPEP: true}
+		manifest, err := (&Env{Cfg: cfg, resolver: resolver}).renderSystemManifests(t.Context())
+		if err != nil {
+			t.Fatalf("renderSystemManifests(kind=%v) error = %v", kind, err)
+		}
+		for _, arg := range []string{"- --dns-egress-policy=another-mode\n", "- --doh-to-pep\n"} {
+			if got := strings.Count(string(manifest), arg); got != 1 {
+				t.Errorf("kind=%v: rendered bundle has %q %d times, want 1", kind, arg, got)
+			}
+		}
+	}
+}
+
 func TestPatchAtenetEgressPEPCacheTTL(t *testing.T) {
 	base, err := os.ReadFile((&config.Config{Root: repoRoot(t)}).Manifest("atenet-egress.yaml"))
 	if err != nil {
@@ -1673,6 +1736,39 @@ func TestPatchAtenetEgressPEPCacheTTL(t *testing.T) {
 			wantLine := fmt.Sprintf(`value: '%s'`, tc.wantValue)
 			if !strings.Contains(string(patched), wantLine) {
 				t.Errorf("patched manifest missing %q", wantLine)
+			}
+		})
+	}
+}
+
+// The DoH lookup stage reads the same store entries as the PEP filter, so the
+// one setting must reach both.
+func TestPatchAtenetEgressPEPCacheTTLPatchesDNSLookup(t *testing.T) {
+	base, err := os.ReadFile((&config.Config{Root: repoRoot(t)}).Manifest("atenet-egress.yaml"))
+	if err != nil {
+		t.Fatalf("reading atenet-egress.yaml: %v", err)
+	}
+	for _, tc := range []struct {
+		name      string
+		ttl       time.Duration
+		wantValue string
+	}{
+		{name: "default 5s", ttl: config.DefaultEgressPEPCacheTTL, wantValue: `{"stage":"lookup","cache_ttl":"5s"}`},
+		{name: "zero disables cache", ttl: 0, wantValue: `{"stage":"lookup","cache_ttl":"0s"}`},
+		{name: "custom 15s", ttl: 15 * time.Second, wantValue: `{"stage":"lookup","cache_ttl":"15s"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			patched, err := patchAtenetEgressPEPCacheTTL(base, tc.ttl)
+			if err != nil {
+				t.Fatalf("patchAtenetEgressPEPCacheTTL(%v) error = %v", tc.ttl, err)
+			}
+			wantLine := fmt.Sprintf(`value: '%s'`, tc.wantValue)
+			if got := strings.Count(string(patched), wantLine); got != 1 {
+				t.Errorf("patched manifest has %d lines %q, want 1", got, wantLine)
+			}
+			// The answer stage has no cache setting to patch.
+			if !strings.Contains(string(patched), `value: '{"stage":"answer"}'`) {
+				t.Errorf("patched manifest lost the answer stage's filter_config")
 			}
 		})
 	}

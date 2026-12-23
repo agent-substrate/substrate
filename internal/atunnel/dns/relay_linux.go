@@ -26,9 +26,39 @@ import (
 	"go.ate.dev/substrate/internal/netns"
 )
 
-// Serve serves UDP and TCP DNS in the sandbox's local gateway namespace. With
-// fakeIPs, A and AAAA queries for names matched by a tcp rule get a fake address.
+// Serve serves UDP and TCP DNS in the sandbox's local gateway namespace. It
+// checks each query against the actor's egress policy and forwards the
+// allowed ones to the upstream resolvers. With fakeIPs, A and AAAA queries
+// for names matched by a tcp rule get a fake address.
 func (r *Relay) Serve(ctx context.Context, ns netns.Handle, policy PolicySource, fakeIPs *fakeip.Map) (*Server, error) {
+	netC, err := r.listen(ctx, ns)
+	if err != nil {
+		return nil, err
+	}
+	return r.serveOn(ctx, netC, policy, fakeIPs)
+}
+
+// ServeDoH serves UDP and TCP DNS in the sandbox's local gateway namespace
+// and contacts no resolver: the actor's egress PEP answers each query through
+// exchanger. Queries are checked against the actor's egress policy first, as
+// in Serve, unless policyInPEP leaves that to the PEP. fakeIPs is as in Serve;
+// with policyInPEP the PEP reports which names matched a tcp rule.
+func (r *Relay) ServeDoH(ctx context.Context, ns netns.Handle, exchanger Exchanger, policy PolicySource, policyInPEP bool, fakeIPs *fakeip.Map) (*Server, error) {
+	netC, err := r.listen(ctx, ns)
+	if err != nil {
+		return nil, err
+	}
+	srv, err := r.serveDoHOn(ctx, netC, exchanger, policy, policyInPEP, fakeIPs)
+	if err != nil {
+		_ = netC.udp.Close()
+		_ = netC.tcpListener.Close()
+		return nil, err
+	}
+	return srv, nil
+}
+
+// listen opens the actor-facing DNS sockets in the namespace ns.
+func (r *Relay) listen(ctx context.Context, ns netns.Handle) (*netConn, error) {
 	// Bind the wildcard because the microVM tap's gateway address is added later.
 	address := net.JoinHostPort("0.0.0.0", strconv.Itoa(dnsPort))
 
@@ -54,5 +84,5 @@ func (r *Relay) Serve(ctx context.Context, ns netns.Handle, policy PolicySource,
 		return nil, err
 	}
 
-	return r.serveOn(ctx, &netC, policy, fakeIPs)
+	return &netC, nil
 }

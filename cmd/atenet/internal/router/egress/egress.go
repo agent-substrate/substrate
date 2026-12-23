@@ -149,6 +149,11 @@ func (h *Handler) Direction() extproc.Direction { return extproc.DirectionEgress
 func (h *Handler) HandleRequestHeaders(ctx context.Context, md *extproc.RequestMetadata) (extproc.Result, error) {
 	switch leg := md.Attribute(extproc.FilterChainNameAttribute); leg {
 	case extproc.EgressFilterChainName, "":
+		// Only Envoy runs the module that answers DNS, so a DNS query on
+		// another dataplane falls through to handleConnect's 405.
+		if leg == extproc.EgressFilterChainName && isDNSQuery(md) {
+			return h.handleDNSQuery(ctx, md, leg)
+		}
 		return h.handleConnect(ctx, md, leg)
 	case extproc.EgressTLSMITMFilterChainName, extproc.EgressCleartextFilterChainName:
 		return h.handleRequest(ctx, md, leg)
@@ -173,26 +178,8 @@ func (h *Handler) handleConnect(ctx context.Context, md *extproc.RequestMetadata
 			"egress denied: expected CONNECT, got %q", md.Method)
 	}
 
-	// Without roots the gateway cannot authenticate anyone. Fail closed, and
-	// as 503 rather than 403: this is our misconfiguration, not the actor's.
-	roots, err := h.loadActorIdentityRoots()
+	actorRef, actorUID, err := h.authenticateActor(ctx, md)
 	if err != nil {
-		return extproc.Result{}, extproc.WrapReqError(envoy_type.StatusCode_ServiceUnavailable, err,
-			"egress unavailable: actor-identity CA failed to load")
-	}
-
-	actorRef, actorUID, err := authenticateActorCertificate(md, roots)
-	if err != nil {
-		// The body stays generic on purpose: an actor that fails authentication
-		// has not proven it is anyone, so it gets no detail about why. The
-		// specific reason rides along as the wrapped cause, which only the
-		// server-side log below reads.
-		slog.WarnContext(ctx, "egress denied: actor certificate rejected", slog.Any("err", err))
-		return extproc.Result{}, extproc.WrapReqError(envoy_type.StatusCode_Forbidden, err,
-			"egress denied: invalid actor certificate")
-	}
-
-	if err := h.validateActor(ctx, actorRef, md.Host); err != nil {
 		return extproc.Result{}, err
 	}
 
@@ -213,8 +200,7 @@ func (h *Handler) handleConnect(ctx context.Context, md *extproc.RequestMetadata
 	if err != nil {
 		return extproc.Result{}, err
 	}
-	rules := policy.Rules()
-	dynamicMetadata, err := connectMetadata(dest, actorUID, rules)
+	dynamicMetadata, err := connectMetadata(dest, actorUID, policy)
 	if err != nil {
 		return extproc.Result{}, err
 	}
@@ -235,24 +221,56 @@ func (h *Handler) handleConnect(ctx context.Context, md *extproc.RequestMetadata
 		return res, nil
 	}
 	slog.InfoContext(ctx, "egress tunnel opened",
-		slog.Any("actor", ref), slog.String("leg", leg), slog.String("destination", md.Host), slog.Int("policyRules", len(rules)))
+		slog.Any("actor", ref), slog.String("leg", leg), slog.String("destination", md.Host), slog.Int("policyRules", policy.RuleCount()))
 	res := allow()
 	res.DynamicMetadata = dynamicMetadata
 	return res, nil
+}
+
+// authenticateActor is the identity check shared by every request on the
+// outer chain: the certificate atunnel presented must be a valid actor
+// certificate, and the actor it names must exist and be placed on a worker.
+// It returns the actor and the actor UID the certificate carries. Every error
+// it returns is already a client-facing ext_proc denial.
+func (h *Handler) authenticateActor(ctx context.Context, md *extproc.RequestMetadata) (resources.ActorRef, string, error) {
+	// Without roots the gateway cannot authenticate anyone. Fail closed, and
+	// as 503 rather than 403: this is our misconfiguration, not the actor's.
+	roots, err := h.loadActorIdentityRoots()
+	if err != nil {
+		return resources.ActorRef{}, "", extproc.WrapReqError(envoy_type.StatusCode_ServiceUnavailable, err,
+			"egress unavailable: actor-identity CA failed to load")
+	}
+
+	actorRef, actorUID, err := authenticateActorCertificate(md, roots)
+	if err != nil {
+		// The body stays generic on purpose: an actor that fails authentication
+		// has not proven it is anyone, so it gets no detail about why. The
+		// specific reason rides along as the wrapped cause, which only the
+		// server-side log below reads.
+		slog.WarnContext(ctx, "egress denied: actor certificate rejected", slog.Any("err", err))
+		return resources.ActorRef{}, "", extproc.WrapReqError(envoy_type.StatusCode_Forbidden, err,
+			"egress denied: invalid actor certificate")
+	}
+
+	if err := h.validateActor(ctx, actorRef, md.Host); err != nil {
+		return resources.ActorRef{}, "", err
+	}
+
+	return actorRef, actorUID, nil
 }
 
 // connectMetadata encodes the full policy rules for EgressPolicyMetadataNamespace,
 // and the dialed port and the worker certificate's actor UID for
 // EgressMetadataNamespace. The port is always set: without it the passthrough
 // chain falls back to its configured port instead of closing.
-func connectMetadata(dest egresspolicy.Destination, actorUID string, rules []egresspolicy.Rule) (*structpb.Struct, error) {
+func connectMetadata(dest egresspolicy.Destination, actorUID string, policy *egresspolicy.Policy) (*structpb.Struct, error) {
 	fields := map[string]string{
 		extproc.EgressDialedPortKey: strconv.Itoa(int(dest.Port)),
 	}
 	if actorUID != "" {
 		fields[extproc.EgressActorUIDKey] = actorUID
 	}
-	return metadataAnswerWithRules(fields, rules)
+	return metadataAnswerWithPolicy(fields, policy)
 }
 
 // metadataAnswer is an answer in the egress metadata namespace.
@@ -268,16 +286,16 @@ func metadataAnswer(fields map[string]string) *structpb.Struct {
 
 type policyJSONPayload struct {
 	Rules []egresspolicy.Rule `json:"rules"`
+	// TCPHostnames are the names of the tcp rules, which Rules leaves out.
+	// The module allows DNS queries for them.
+	TCPHostnames []string `json:"tcp_hostnames,omitempty"`
 }
 
-// metadataAnswerWithRules encodes fields for EgressMetadataNamespace and the
-// full egress policy rules for EgressPolicyMetadataNamespace.
-func metadataAnswerWithRules(fields map[string]string, rules []egresspolicy.Rule) (*structpb.Struct, error) {
+// metadataAnswerWithPolicy encodes fields for EgressMetadataNamespace and
+// policy for EgressPolicyMetadataNamespace. A nil policy has no rules.
+func metadataAnswerWithPolicy(fields map[string]string, policy *egresspolicy.Policy) (*structpb.Struct, error) {
 	out := metadataAnswer(fields)
-	if rules == nil {
-		rules = []egresspolicy.Rule{}
-	}
-	policyJSON, err := json.Marshal(policyJSONPayload{Rules: rules})
+	policyJSON, err := json.Marshal(policyJSONPayload{Rules: policy.Rules(), TCPHostnames: policy.TCPHostnames()})
 	if err != nil {
 		return nil, fmt.Errorf("marshaling egress policy metadata: %w", err)
 	}

@@ -117,3 +117,8 @@ func NewRelayForUpstreams(upstreams []string) (*Relay, error) {
 func (r *Relay) serveOn(ctx context.Context, netC *netConn, policy PolicySource, fakeIPs *fakeip.Map) (*Server, error) {
 	return newServer(ctx, &serverConfig{upstreams: r.upstreams, policy: policy, metrics: r.metrics, fakeIPs: fakeIPs}, netC)
 }
+
+// serveDoHOn serves DNS on netC through the egress PEP. See Relay.ServeDoH.
+func (r *Relay) serveDoHOn(ctx context.Context, netC *netConn, exchanger Exchanger, policy PolicySource, policyInPEP bool, fakeIPs *fakeip.Map) (*Server, error) {
+	return newDoHServer(ctx, &serverConfig{policy: policy, metrics: r.metrics, fakeIPs: fakeIPs}, netC, exchanger, policyInPEP)
+}

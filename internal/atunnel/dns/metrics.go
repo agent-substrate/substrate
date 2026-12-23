@@ -79,9 +79,17 @@ func newMetrics(meter metric.Meter) (*metrics, error) {
 	return &metrics{queries: queries, lookups: lookups}, nil
 }
 
+// withoutQueries returns m without the policy decision counter.
+func (m *metrics) withoutQueries() *metrics {
+	if m == nil {
+		return nil
+	}
+	return &metrics{lookups: m.lookups}
+}
+
 // recordQuery counts one query the egress policy allowed or denied.
 func (m *metrics) recordQuery(allowed bool) {
-	if m == nil {
+	if m == nil || m.queries == nil {
 		return
 	}
 	decision := ateattr.DNSDecisionDenied

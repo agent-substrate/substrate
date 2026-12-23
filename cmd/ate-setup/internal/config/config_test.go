@@ -29,6 +29,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
+	"go.ate.dev/substrate/internal/egresspolicy"
 	"go.ate.dev/substrate/internal/preview"
 )
 
@@ -63,6 +64,8 @@ func loadEnv(t *testing.T) {
 		"ATE_ATENET_DATAPLANE",
 		"ATE_CREDENTIAL_PROVIDER",
 		"ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS",
+		"ATE_DNS_EGRESS_POLICY",
+		"ATE_DOH_TO_PEP",
 		"ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS",
 		"ATE_EGRESS_PEP_CACHE_TTL",
 		"ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP",
@@ -1464,6 +1467,90 @@ func TestLoadEnvoyConcurrency(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadDNSEgressPolicy(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		loadEnv(t)
+		cfg, err := Load(Options{})
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		if cfg.DNSEgressPolicy != egresspolicy.DNSEgressPolicyEnforceInAtunnel {
+			t.Errorf("DNSEgressPolicy = %q, want %q", cfg.DNSEgressPolicy, egresspolicy.DNSEgressPolicyEnforceInAtunnel)
+		}
+	})
+	t.Run("from the environment", func(t *testing.T) {
+		loadEnv(t)
+		t.Setenv("ATE_DNS_EGRESS_POLICY", egresspolicy.DNSEgressPolicyEnforceInAtunnel)
+		cfg, err := Load(Options{})
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		if cfg.DNSEgressPolicy != egresspolicy.DNSEgressPolicyEnforceInAtunnel {
+			t.Errorf("DNSEgressPolicy = %q, want %q", cfg.DNSEgressPolicy, egresspolicy.DNSEgressPolicyEnforceInAtunnel)
+		}
+	})
+	t.Run("enforce-in-pep with doh-to-pep", func(t *testing.T) {
+		loadEnv(t)
+		cfg, err := Load(Options{DNSEgressPolicy: egresspolicy.DNSEgressPolicyEnforceInPEP, DoHToPEP: true})
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		if cfg.DNSEgressPolicy != egresspolicy.DNSEgressPolicyEnforceInPEP || !cfg.DoHToPEP {
+			t.Errorf("DNSEgressPolicy, DoHToPEP = %q, %v, want %q, true", cfg.DNSEgressPolicy, cfg.DoHToPEP, egresspolicy.DNSEgressPolicyEnforceInPEP)
+		}
+	})
+	t.Run("doh-to-pep from the environment", func(t *testing.T) {
+		loadEnv(t)
+		t.Setenv("ATE_DOH_TO_PEP", "true")
+		cfg, err := Load(Options{})
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		if cfg.DNSEgressPolicy != egresspolicy.DNSEgressPolicyEnforceInAtunnel || !cfg.DoHToPEP {
+			t.Errorf("DNSEgressPolicy, DoHToPEP = %q, %v, want %q, true", cfg.DNSEgressPolicy, cfg.DoHToPEP, egresspolicy.DNSEgressPolicyEnforceInAtunnel)
+		}
+	})
+	// The PEP would never receive a query to enforce on.
+	t.Run("enforce-in-pep without doh-to-pep", func(t *testing.T) {
+		loadEnv(t)
+		_, err := Load(Options{DNSEgressPolicy: egresspolicy.DNSEgressPolicyEnforceInPEP})
+		var conflict *ConflictError
+		if !errors.As(err, &conflict) || !strings.Contains(err.Error(), "doh-to-pep") {
+			t.Errorf("Load() error = %v, want a ConflictError naming --doh-to-pep", err)
+		}
+	})
+	// Of the bundled egress gateways, only Envoy answers DNS queries.
+	t.Run("doh-to-pep with the agentgateway egress", func(t *testing.T) {
+		loadEnv(t)
+		_, err := Load(Options{Router: RouterAgentgateway, DoHToPEP: true})
+		var conflict *ConflictError
+		if !errors.As(err, &conflict) || !strings.Contains(err.Error(), "doh-to-pep") {
+			t.Errorf("Load() error = %v, want a ConflictError naming --doh-to-pep", err)
+		}
+	})
+	// The install's own PEP answers the queries.
+	t.Run("enforce-in-pep without atenet-egress", func(t *testing.T) {
+		loadEnv(t)
+		t.Setenv("ATE_INSTALL_NO_ATENET_EGRESS", "true")
+		t.Setenv("ATE_CREDENTIAL_PROVIDER", `{"enabled":false}`)
+		opts := Options{DNSEgressPolicy: egresspolicy.DNSEgressPolicyEnforceInPEP, DoHToPEP: true}
+		for _, router := range []string{RouterEnvoy, RouterAgentgateway} {
+			opts.Router = router
+			if _, err := Load(opts); err != nil {
+				t.Errorf("Load() with dataplane %s: error = %v", router, err)
+			}
+		}
+	})
+	t.Run("an unknown mode is refused", func(t *testing.T) {
+		loadEnv(t)
+		_, err := Load(Options{DNSEgressPolicy: "enforce-somewhere"})
+		var invalid *InvalidError
+		if !errors.As(err, &invalid) || invalid.Value.Setting.Key != "atenet.egress.dnsPolicy" {
+			t.Fatalf("Load() error = %v, want an InvalidError for atenet.egress.dnsPolicy", err)
+		}
+	})
 }
 
 func TestLoadEgressPEPCacheTTL(t *testing.T) {

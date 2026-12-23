@@ -173,13 +173,17 @@ impl PolicyRule {
 pub struct EgressPolicy {
   // Most specific first; the first match wins for request and TLS checks.
   pub rules: Vec<PolicyRule>,
+  // Normalized hostnames of the tcp rules, which `rules` leaves out because
+  // the router decides them. Only DNS queries are checked against them.
+  #[serde(default)]
+  pub tcp_hostnames: Vec<String>,
   #[serde(skip)]
   pub hash: u64,
 }
 
 impl PartialEq for EgressPolicy {
   fn eq(&self, other: &Self) -> bool {
-    self.rules == other.rules
+    self.rules == other.rules && self.tcp_hostnames == other.tcp_hostnames
   }
 }
 
@@ -188,22 +192,34 @@ impl Eq for EgressPolicy {}
 impl Hash for EgressPolicy {
   fn hash<H: Hasher>(&self, state: &mut H) {
     self.rules.hash(state);
+    self.tcp_hostnames.hash(state);
   }
 }
 
 impl EgressPolicy {
-  /// Computes the Rapidhash over `rules`.
-  pub fn compute_hash(rules: &[PolicyRule]) -> u64 {
+  /// Computes the Rapidhash over `rules` and `tcp_hostnames`.
+  pub fn compute_hash(rules: &[PolicyRule], tcp_hostnames: &[String]) -> u64 {
     let mut hasher = RapidHasher::default();
     rules.hash(&mut hasher);
+    tcp_hostnames.hash(&mut hasher);
     hasher.finish()
   }
 
   /// Builds an [`EgressPolicy`] from `rules` with its content hash populated.
   #[cfg(test)]
   pub fn from_rules(rules: Vec<PolicyRule>) -> Self {
-    let hash = Self::compute_hash(&rules);
-    Self { rules, hash }
+    Self::from_rules_and_tcp_hostnames(rules, Vec::new())
+  }
+
+  /// Builds an [`EgressPolicy`] with its content hash populated.
+  #[cfg(test)]
+  pub fn from_rules_and_tcp_hostnames(rules: Vec<PolicyRule>, tcp_hostnames: Vec<String>) -> Self {
+    let hash = Self::compute_hash(&rules, &tcp_hostnames);
+    Self {
+      rules,
+      tcp_hostnames,
+      hash,
+    }
   }
 
   /// Reads the egress policy JSON from dynamic metadata (`dev.ate.policy.egress:policy_json`)
@@ -217,7 +233,7 @@ impl EgressPolicy {
     let mut policy = serde_json::from_slice::<Self>(metadata.as_slice()).ok()?;
     // Clear metadata JSON once parsed so it does not linger in stream memory.
     envoy_filter.set_dynamic_metadata_string(ATE_POLICY_EGRESS_NAMESPACE, ATE_POLICY_JSON_KEY, "");
-    policy.hash = Self::compute_hash(&policy.rules);
+    policy.hash = Self::compute_hash(&policy.rules, &policy.tcp_hostnames);
     Some(Rc::new(policy))
   }
 
@@ -229,6 +245,24 @@ impl EgressPolicy {
         && rule.matches_port(port)
         && rule.pattern_matches(&host)
     })
+  }
+
+  /// Reports whether a DNS query for `qname` may be resolved: some rule of any
+  /// protocol names it, on any port. Must agree with `allowsHostname` in
+  /// `internal/atunnel/dns`, which decides the same question when atunnel
+  /// enforces DNS policy.
+  pub fn allows_dns_name(&self, qname: &str) -> bool {
+    let Some(host) = normalize_hostname(qname) else {
+      return false;
+    };
+    self.rules.iter().any(|rule| rule.pattern_matches(&host)) || self.tcp_hostnames.contains(&host)
+  }
+
+  /// Reports whether a tcp rule names `qname`, so that atunnel answers the
+  /// actor with a fake address for it. Must agree with `fakesHostname` in
+  /// `internal/atunnel/dns`.
+  pub fn correlates_dns_name(&self, qname: &str) -> bool {
+    normalize_hostname(qname).is_some_and(|host| self.tcp_hostnames.contains(&host))
   }
 
   /// Returns the first `https` rule matching normalized `hostname` and dialed `port`.
@@ -478,6 +512,8 @@ mod tests {
     assert_eq!(p1, p2);
     // Re-hashing a constructed EgressPolicy matches compute_hash(&rules).
     assert_eq!(p1.hash, EgressPolicy::from_rules(p1.rules.clone()).hash);
+    // A policy the router sends without tcp rules has no tcp hostnames.
+    assert!(p1.tcp_hostnames.is_empty());
 
     mock_filter
       .expect_get_metadata_string()
@@ -502,6 +538,24 @@ mod tests {
 
     let p3 = EgressPolicy::new_from_metadata(&mut mock_filter).unwrap();
     assert_ne!(p1.hash, p3.hash);
+  }
+
+  #[test]
+  fn test_tcp_hostnames_are_for_dns_only() {
+    let policy: EgressPolicy =
+      serde_json::from_slice(br#"{"rules":[],"tcp_hostnames":["db.example.com"]}"#).unwrap();
+    assert!(policy.allows_dns_name("DB.Example.COM."));
+    assert!(policy.correlates_dns_name("db.example.com"));
+    assert!(!policy.allows_dns_name("a.db.example.com"));
+    assert!(policy.match_tls_sni("db.example.com", 443).is_none());
+    assert!(policy.match_https("db.example.com", 443).is_none());
+
+    let other: EgressPolicy = serde_json::from_slice(br#"{"rules":[]}"#).unwrap();
+    assert_ne!(policy, other);
+    assert_ne!(
+      EgressPolicy::compute_hash(&policy.rules, &policy.tcp_hostnames),
+      EgressPolicy::compute_hash(&other.rules, &other.tcp_hostnames)
+    );
   }
 
   #[test]

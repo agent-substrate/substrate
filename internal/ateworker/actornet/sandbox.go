@@ -73,7 +73,8 @@ type SandboxNetworkConfig struct {
 	EgressPort uint16
 
 	// DNSPolicy supplies the egress policy the actor's DNS queries are checked
-	// against. Nil refuses every query.
+	// against. Nil refuses every query. Unused when the egress PEP enforces
+	// the DNS policy (--dns-egress-policy=enforce-in-pep).
 	DNSPolicy dns.PolicySource
 }
 
@@ -478,7 +479,8 @@ type SandboxSession struct {
 
 // ServeSandbox builds a sandbox's network and serves egress and DNS from its
 // gateway namespace. A nil tunnel leaves both unserved, which fails closed.
-// DNS queries are checked against the policy cfg.DNSPolicy supplies.
+// DNS queries are checked against the policy cfg.DNSPolicy supplies, unless
+// the egress PEP enforces the DNS policy.
 func ServeSandbox(ctx context.Context, cfg SandboxNetworkConfig, tunnel sandboxTunnel) (_ *SandboxSession, retErr error) {
 	network, err := SetupSandboxNetwork(ctx, cfg)
 	if err != nil {

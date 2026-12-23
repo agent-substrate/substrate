@@ -109,6 +109,52 @@ func newServer(
 	return s, nil
 }
 
+// newDoHServer serves the actor's DNS through the egress PEP: queries go to
+// it through exchanger, and no upstream resolver is contacted. Queries are
+// checked against config.policy first unless policyInPEP is set.
+func newDoHServer(ctx context.Context, config *serverConfig, netC *netConn, exchanger Exchanger, policyInPEP bool) (*Server, error) {
+	if exchanger == nil {
+		return nil, errors.New("dns: a DNS exchanger is required")
+	}
+	// Detached from the activation RPC's context, as in newServer.
+	serveCtx, stopServing := context.WithCancel(context.WithoutCancel(ctx))
+
+	s := &Server{
+		stopServing: stopServing,
+		n:           netC,
+		limiter:     newLimiter(),
+	}
+	var (
+		allow   queryPolicy
+		useFake fakeAddressPolicy
+	)
+	// A relay that checks no policy counts no policy decisions.
+	metrics := config.metrics.withoutQueries()
+	if !policyInPEP {
+		// The check fetches with serveCtx, so that Stop cancels one in progress.
+		allow, useFake = egressPolicyCheck(serveCtx, config.policy)
+		metrics = config.metrics
+	}
+	doh := newDoHHandler(netC.udp, netC.tcpListener, s.limiter, exchanger, newDNSHandler(nil, s.limiter, allow, useFake, metrics, config.fakeIPs), policyInPEP)
+	s.dns = doh.dns
+
+	s.serving.Add(2)
+	go func() {
+		defer s.serving.Done()
+		if err := doh.serveUDP(serveCtx); err != nil {
+			slog.WarnContext(ctx, "Actor DNS socket stopped", slog.Any("err", err))
+		}
+	}()
+	go func() {
+		defer s.serving.Done()
+		if err := doh.serveTCP(serveCtx); err != nil {
+			slog.WarnContext(ctx, "Actor DNS listener stopped", slog.Any("err", err))
+		}
+	}()
+
+	return s, nil
+}
+
 // Stop cancels in-flight queries and connections, closes the sockets, and
 // waits for the serving goroutines to exit or ctx to expire.
 func (s *Server) Stop(ctx context.Context) error {
@@ -116,7 +162,11 @@ func (s *Server) Stop(ctx context.Context) error {
 		// Cancel first: closing the sockets alone leaves the queries already
 		// being resolved holding the relay.
 		s.stopServing()
-		for _, c := range []io.Closer{s.n.udp, s.udp.pool, s.n.tcpListener} {
+		closers := []io.Closer{s.n.udp, s.n.tcpListener}
+		if s.udp != nil {
+			closers = append(closers, s.udp.pool)
+		}
+		for _, c := range closers {
 			if c == nil {
 				continue
 			}

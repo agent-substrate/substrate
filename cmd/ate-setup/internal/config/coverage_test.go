@@ -18,6 +18,8 @@ import (
 	"reflect"
 	"strconv"
 	"testing"
+
+	"go.ate.dev/substrate/internal/egresspolicy"
 )
 
 // notFromASetting are Config fields no setting feeds: derived values, the
@@ -98,6 +100,8 @@ func valueFor(key string) string {
 	switch key {
 	case "atenet.dataplane":
 		return RouterEnvoy
+	case "atenet.egress.dnsPolicy":
+		return egresspolicy.DNSEgressPolicyEnforceInAtunnel
 	case "clusterSize":
 		return ClusterSizeSize0
 	case "pprof":

@@ -74,8 +74,9 @@ const (
 	EgressActorUIDKey = "actor_uid"
 	// EgressPolicyMetadataNamespace holds the actor's full egress policy rules as
 	// JSON under EgressPolicyJSONKey:
-	// {"rules": [{"pattern": ..., "protocol": ..., "ports": [...], "any_port": ..., "has_effects": ...}]},
-	// ordered most specific first.
+	// {"rules": [{"pattern": ..., "protocol": ..., "ports": [...], "any_port": ..., "has_effects": ...}],
+	// "tcp_hostnames": [...]}. The rules are ordered most specific first and
+	// leave out tcp rules, whose hostnames are in tcp_hostnames.
 	EgressPolicyMetadataNamespace = "dev.ate.policy.egress"
 	// EgressPolicyHashFilterStateKey holds the hash the inner listener uses to
 	// find the tunnel's policy in the egress-policy module's per-thread store.

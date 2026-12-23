@@ -286,6 +286,12 @@ func TestCompileTCPRule(t *testing.T) {
 	if rules := compiled.Rules(); len(rules) != 0 {
 		t.Errorf("Rules() = %v, want none from a tcp rule", rules)
 	}
+	if got, want := compiled.TCPHostnames(), []string{"db.example.com", "ssh.example.com"}; !slices.Equal(got, want) {
+		t.Errorf("TCPHostnames() = %v, want %v", got, want)
+	}
+	if got := (*Policy)(nil).TCPHostnames(); got != nil {
+		t.Errorf("nil Policy.TCPHostnames() = %v, want none", got)
+	}
 }
 
 func TestCompileReportsAndDropsInvalidEntries(t *testing.T) {
@@ -685,12 +691,35 @@ func TestPolicyRules(t *testing.T) {
 	}
 }
 
+func TestValidateDNSEgress(t *testing.T) {
+	tests := []struct {
+		mode     string
+		dohToPEP bool
+		wantErr  bool
+	}{
+		{mode: DNSEgressPolicyEnforceInAtunnel, dohToPEP: false},
+		{mode: DNSEgressPolicyEnforceInAtunnel, dohToPEP: true},
+		{mode: DNSEgressPolicyEnforceInPEP, dohToPEP: true},
+		// The PEP would never receive a query to enforce on.
+		{mode: DNSEgressPolicyEnforceInPEP, dohToPEP: false, wantErr: true},
+		{mode: "", dohToPEP: true, wantErr: true},
+		{mode: "unknown", dohToPEP: true, wantErr: true},
+	}
+	for _, tc := range tests {
+		err := ValidateDNSEgress(tc.mode, tc.dohToPEP)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("ValidateDNSEgress(%q, %v) error = %v, wantErr = %v", tc.mode, tc.dohToPEP, err, tc.wantErr)
+		}
+	}
+}
+
 func TestValidateDNSEgressPolicy(t *testing.T) {
 	tests := []struct {
 		mode    string
 		wantErr bool
 	}{
 		{mode: DNSEgressPolicyEnforceInAtunnel, wantErr: false},
+		{mode: DNSEgressPolicyEnforceInPEP, wantErr: false},
 		{mode: "", wantErr: true},
 		{mode: "unknown", wantErr: true},
 	}

@@ -33,6 +33,12 @@ const fakeAddressTTL = 30
 // withFakeAddress replaces an upstream A or AAAA response with a fake address
 // when the name matches a tcp rule, so atunnel can tunnel connections by name.
 func (h *dnsHandler) withFakeAddress(raw []byte, hdr dnsmessage.Header, q dnsmessage.Question, p *dnsmessage.Parser) []byte {
+	return h.withFakeAddressFor(raw, hdr, q, p, h.useFake)
+}
+
+// withFakeAddressFor is withFakeAddress with useFake in place of the
+// handler's own policy.
+func (h *dnsHandler) withFakeAddressFor(raw []byte, hdr dnsmessage.Header, q dnsmessage.Question, p *dnsmessage.Parser, useFake fakeAddressPolicy) []byte {
 	if h.fakeIPs == nil || hdr.RCode != dnsmessage.RCodeSuccess || q.Class != dnsmessage.ClassINET {
 		return raw
 	}
@@ -40,7 +46,7 @@ func (h *dnsHandler) withFakeAddress(raw []byte, hdr dnsmessage.Header, q dnsmes
 		return raw
 	}
 	name, isHostname := egresspolicy.NormalizeHostname(q.Name.String())
-	if !isHostname || !h.useFake(name) {
+	if !isHostname || !useFake(name) {
 		return raw
 	}
 	tunneled, err := resolvesToTunneledAddress(p, q.Type)

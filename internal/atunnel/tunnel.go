@@ -33,6 +33,7 @@ import (
 
 	"go.ate.dev/substrate/internal/ateletdial"
 	"go.ate.dev/substrate/internal/atunnel/dns"
+	"go.ate.dev/substrate/internal/atunnel/dns/protocol"
 	"go.ate.dev/substrate/internal/atunnel/egress"
 	"go.ate.dev/substrate/internal/atunnel/ingress"
 	"go.ate.dev/substrate/internal/egresspolicy"
@@ -78,6 +79,9 @@ type Config struct {
 	EgressTrustBundle string
 	// DNSEgressPolicy selects the DNS egress policy enforcement mode.
 	DNSEgressPolicy string
+	// DoHToPEP sends the actor DNS queries that leave the worker to the
+	// actor's egress PEP as DNS over HTTPS.
+	DoHToPEP bool
 }
 
 // RegisterFlags registers the atunnel flags on fs and returns the Config they
@@ -94,7 +98,8 @@ func RegisterFlags(fs FlagSet) *Config {
 	fs.StringVar(&c.BrokerIdentity, "atunnel-broker-identity", installdefaults.AteletSPIFFEID(installdefaults.SystemNamespace), "SPIFFE identity the node-local atelet must present on the credential broker connection. Override when atelet runs outside the default namespace.")
 	fs.StringVar(&c.EgressListenAddress, "atunnel-egress-listen-address", "0.0.0.0:15001", "Address for transparently intercepted actor egress TCP")
 	fs.StringVar(&c.EgressTrustBundle, "atunnel-egress-trust-bundle", "/run/servicedns.podcert.ate.dev/trust-bundle.pem", "Service DNS trust bundle for the remote egress gateway")
-	fs.StringVar(&c.DNSEgressPolicy, "dns-egress-policy", "", "DNS egress policy enforcement mode (must be "+egresspolicy.DNSEgressPolicyEnforceInAtunnel+")")
+	fs.StringVar(&c.DNSEgressPolicy, "dns-egress-policy", "", "DNS egress policy enforcement mode ("+egresspolicy.DNSEgressPolicyModes+")")
+	fs.BoolVar(&c.DoHToPEP, "doh-to-pep", false, "Send the actor DNS queries that leave the worker to the actor's egress PEP as DNS over HTTPS. Required by --dns-egress-policy="+egresspolicy.DNSEgressPolicyEnforceInPEP+".")
 	return c
 }
 
@@ -130,7 +135,7 @@ type Tunnel struct {
 // nothing listens for it here. The DNS relay and egress report their metrics
 // on meter.
 func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter, gates *preview.Gates) (*Tunnel, error) {
-	if err := egresspolicy.ValidateDNSEgressPolicy(cfg.DNSEgressPolicy); err != nil {
+	if err := egresspolicy.ValidateDNSEgress(cfg.DNSEgressPolicy, cfg.DoHToPEP); err != nil {
 		return nil, err
 	}
 	upstreamURL, err := url.Parse(upstream)
@@ -325,6 +330,35 @@ func (t *Tunnel) Deactivate(ctx context.Context, actor resources.ActorAttributio
 		return fmt.Errorf("while deactivating actor networking: %w", err)
 	}
 	return nil
+}
+
+// ActorDNSExchanger returns what the actor's DNS relay sends queries to the
+// egress PEP through, or nil without --doh-to-pep. A nil result leaves the
+// relay asking the worker's resolvers.
+//
+// Queries travel on the actor's egress to its gateway, so an actor with no
+// gateway, or whose egress is not active yet, gets SERVFAIL for every query.
+func (t *Tunnel) ActorDNSExchanger(actor resources.ActorAttribution) dns.Exchanger {
+	if !t.cfg.DoHToPEP {
+		return nil
+	}
+	return actorDNSExchanger{egress: t.Egress, actorUID: actor.UID}
+}
+
+// DNSPolicyInPEP reports whether the egress PEP enforces the actors' DNS
+// policy, so that the DNS relay checks nothing itself.
+func (t *Tunnel) DNSPolicyInPEP() bool {
+	return t.cfg.DNSEgressPolicy == egresspolicy.DNSEgressPolicyEnforceInPEP
+}
+
+// actorDNSExchanger binds the egress proxy's DNS exchange to one actor.
+type actorDNSExchanger struct {
+	egress   *egress.Proxy
+	actorUID string
+}
+
+func (x actorDNSExchanger) ExchangeDNS(ctx context.Context, query []byte) (protocol.DoHAnswer, error) {
+	return x.egress.ExchangeDNS(ctx, x.actorUID, query)
 }
 
 // tunedDial sets TCP_NOTSENT_LOWAT tcpNotSentLowat on every connection dial

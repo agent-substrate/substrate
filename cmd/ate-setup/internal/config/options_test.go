@@ -37,6 +37,8 @@ type Options struct {
 	RolloutTimeout                 string
 	PodcertWorkersPerSigner        int
 	EnvoyConcurrency               int
+	DNSEgressPolicy                string
+	DoHToPEP                       bool
 	EgressPEPCacheTTL              string
 	ClusterSize                    string
 	CordonSystemInfraComponents    bool
@@ -95,6 +97,7 @@ func optionsFlagSet(opts Options) (*pflag.FlagSet, error) {
 		{"pprof", opts.Pprof},
 		{"experimental-additional-egress-extproc-service", opts.AdditionalEgressExtprocService},
 		{"egress-upstream-ca-bundle-configmap", opts.EgressUpstreamCABundle},
+		{"dns-egress-policy", opts.DNSEgressPolicy},
 		{"egress-pep-cache-ttl", opts.EgressPEPCacheTTL},
 		{"credential-provider", opts.CredentialProvider},
 		{"otlp-endpoint", opts.OtlpEndpoint},
@@ -112,6 +115,7 @@ func optionsFlagSet(opts Options) (*pflag.FlagSet, error) {
 		{"kind", opts.Kind},
 		{"cordon-system-infra-components", opts.CordonSystemInfraComponents},
 		{"fake-data-plane", opts.FakeDataPlane},
+		{"doh-to-pep", opts.DoHToPEP},
 		{"e2e-tuning", opts.E2ETuning},
 	} {
 		if kv.val {

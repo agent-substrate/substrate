@@ -104,7 +104,7 @@ enum DurationInput {
   Seconds(u64),
 }
 
-fn deserialize_duration<'de, D>(deserializer: D) -> Result<Duration, D::Error>
+pub(crate) fn deserialize_duration<'de, D>(deserializer: D) -> Result<Duration, D::Error>
 where
   D: Deserializer<'de>,
 {

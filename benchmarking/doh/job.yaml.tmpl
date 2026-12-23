@@ -1,0 +1,92 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# One run of `dohbench load` against the egress gateway. run.sh substitutes
+# the ${...} values.
+#
+# The ate.dev/worker-pool label is what the gateway's NetworkPolicy admits.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ${JOB_NAME}
+  namespace: doh-bench
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: dohbench
+        ate.dev/worker-pool: dohbench
+    spec:
+      restartPolicy: Never
+      # run.sh fills in DOHBENCH_NODE_SELECTOR. A node set aside for the load
+      # client carries a taint with this key.
+      nodeSelector: ${NODE_SELECTOR}
+      tolerations:
+      - key: ate.dev/dohbench
+        operator: Exists
+      # Keep the load client off the gateway's node where there is another.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              namespaceSelector: {}
+              labelSelector:
+                matchLabels:
+                  app: atenet-egress
+      containers:
+      - name: dohbench
+        image: ko://go.ate.dev/substrate/benchmarking/doh/cmd/dohbench
+        args:
+        - load
+        - --gateway=${GATEWAY}
+        - --credential=/run/actor-credential/credential-bundle.pem
+        - --trust-bundle=/run/servicedns.podcert.ate.dev/trust-bundle.pem
+        - --name=${QUERY_NAME}
+        - --connections=${CONNECTIONS}
+        - --in-flight=${IN_FLIGHT}
+        - --duration=${DURATION}
+        resources:
+          requests:
+            cpu: "1"
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 65532
+          runAsGroup: 65532
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+        - name: actor-credential
+          mountPath: /run/actor-credential
+        - name: servicedns-ca
+          mountPath: /run/servicedns.podcert.ate.dev
+      volumes:
+      - name: actor-credential
+        secret:
+          secretName: dohbench-actor-credential
+      - name: servicedns-ca
+        projected:
+          sources:
+          - clusterTrustBundle:
+              signerName: servicedns.podcert.ate.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.ate.dev/canarying: live
+              path: trust-bundle.pem

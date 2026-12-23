@@ -508,10 +508,10 @@ func TestConnectLegOpensForAnyRules(t *testing.T) {
 	}
 }
 
-func TestMetadataAnswerWithRulesEmptySlice(t *testing.T) {
-	md, err := metadataAnswerWithRules(map[string]string{extproc.EgressDialedPortKey: "443"}, nil)
+func TestMetadataAnswerWithPolicyEmptySlice(t *testing.T) {
+	md, err := metadataAnswerWithPolicy(map[string]string{extproc.EgressDialedPortKey: "443"}, nil)
 	if err != nil {
-		t.Fatalf("metadataAnswerWithRules(nil) error = %v", err)
+		t.Fatalf("metadataAnswerWithPolicy(nil) error = %v", err)
 	}
 	got := md.GetFields()[extproc.EgressPolicyMetadataNamespace].GetStructValue().GetFields()[extproc.EgressPolicyJSONKey].GetStringValue()
 	if got != `{"rules":[]}` {
@@ -532,6 +532,12 @@ func equalPolicyRules(a, b []egresspolicy.Rule) bool {
 // policyRulesOf reads the serialized policy rules from a CONNECT or MITM result.
 func policyRulesOf(t *testing.T, res extproc.Result) []egresspolicy.Rule {
 	t.Helper()
+	return policyPayloadOf(t, res).Rules
+}
+
+// policyPayloadOf reads the serialized policy from a CONNECT, MITM or DNS result.
+func policyPayloadOf(t *testing.T, res extproc.Result) policyJSONPayload {
+	t.Helper()
 	nsStruct := res.DynamicMetadata.GetFields()[extproc.EgressPolicyMetadataNamespace].GetStructValue()
 	if nsStruct == nil {
 		t.Fatalf("missing %q struct in DynamicMetadata", extproc.EgressPolicyMetadataNamespace)
@@ -547,7 +553,7 @@ func policyRulesOf(t *testing.T, res extproc.Result) []egresspolicy.Rule {
 	if payload.Rules == nil {
 		t.Fatalf("rules in %q is null or missing, want JSON array: %s", extproc.EgressPolicyJSONKey, policyJSON)
 	}
-	return payload.Rules
+	return payload
 }
 
 // Verifies that handleConnect returns relay metadata and clears the route
@@ -590,7 +596,9 @@ func TestConnectLegRelaysForTCPRule(t *testing.T) {
 			if got := dialedPortOf(res); got != wantPort {
 				t.Errorf("dialed port = %q, want %q", got, wantPort)
 			}
-			policyRulesOf(t, res)
+			if got, want := policyPayloadOf(t, res).TCPHostnames, []string{"db.example.com"}; !slices.Equal(got, want) {
+				t.Errorf("tcp hostnames = %v, want %v", got, want)
+			}
 			answer := res.DynamicMetadata.GetFields()[extproc.EgressMetadataNamespace].GetStructValue().GetFields()
 			common := res.Response.GetResponse()
 			if tc.wantHost == "" {
