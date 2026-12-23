@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -196,7 +197,7 @@ func (w recordWriter) Write(p []byte) (int, error) {
 func TestStartContainerLogsOrder(t *testing.T) {
 	records := make(recordWriter, 2)
 	s, hosted := exitService(records)
-	pw, err := s.startContainerLogs(hosted, &fakeExitReader{status: containerStopped, code: 1}, "app")
+	pw, err := s.startContainerLogs(hosted, &fakeExitReader{status: containerStopped, code: 1}, "app", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,5 +353,218 @@ func TestCmdExitCode(t *testing.T) {
 		if _, err := r.cmdExitCode(context.Background(), "app"); err == nil {
 			t.Errorf("cmdExitCode took %s", name)
 		}
+	}
+}
+
+func TestWatchContainerExit(t *testing.T) {
+	tests := []struct {
+		name      string
+		code      int32
+		waitErr   error
+		logLine   string
+		cancelCtx bool
+		wantErr   string
+	}{
+		{
+			name:    "non-zero exit with logs",
+			code:    2,
+			logLine: "flag provided but not defined: -invalid-flag-exit-immediately\n",
+			wantErr: "exit status 2: flag provided but not defined: -invalid-flag-exit-immediately",
+		},
+		{
+			name:    "non-zero exit without logs",
+			code:    137,
+			wantErr: "exit status 137",
+		},
+		{
+			name:    "zero exit before wakeup probe",
+			code:    0,
+			wantErr: "exit status 0 before wakeup probe succeeded",
+		},
+		{
+			name:    "zero exit with logs",
+			code:    0,
+			logLine: "exiting cleanly\n",
+			wantErr: "exit status 0 before wakeup probe succeeded: exiting cleanly",
+		},
+		{
+			name:    "wait error with active context",
+			waitErr: errors.New("wait failed"),
+			wantErr: "wait failed",
+		},
+		{
+			name:    "wait error with logs",
+			waitErr: errors.New("wait failed"),
+			logLine: "out of memory\n",
+			wantErr: "wait failed: out of memory",
+		},
+		{
+			name:      "wait error when context canceled",
+			waitErr:   errors.New("signal: killed"),
+			cancelCtx: true,
+			wantErr:   "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logger := actorlog.NewActorLogger(io.Discard, false)
+			tail := actorlog.NewLogTail()
+			logger.WrapContainerLogsWithTail(strings.NewReader(tc.logLine), testActor, "counter", "", tail)
+
+			rcmd := &fakeExitReader{code: tc.code, waitErr: tc.waitErr}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancelCtx {
+				cancel()
+			}
+
+			err := watchContainerExit(ctx, rcmd, "counter", tail)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("watchContainerExit = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || err.Error() != tc.wantErr {
+				t.Errorf("watchContainerExit = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestContainerOutputEndedWaitsForBoot verifies that containers closing stdout
+// during RunWorkload or RestoreWorkload do not hold exitChecks slots while the
+// actor's lock is held, and emit no WARN record when a failed boot unhosts the
+// actor.
+func TestContainerOutputEndedWaitsForBoot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var buf bytes.Buffer
+		s, running := exitService(&buf)
+		stopped := &fakeExitReader{status: containerStopped, code: 1}
+		ctx := context.Background()
+
+		var booting []*hostedActor
+		for i := range containerExitChecks {
+			attribution := testActor
+			attribution.UID = "booting-" + strconv.Itoa(i)
+			h := &hostedActor{
+				attribution: attribution,
+				bootDone:    make(chan struct{}),
+			}
+			s.actors[attribution.UID] = h
+			if !s.locks.Lock(ctx, attribution.UID) {
+				t.Fatal("cannot take the actor's lock")
+			}
+			booting = append(booting, h)
+		}
+		for _, h := range booting {
+			go s.containerOutputEnded(h, stopped, "app")
+		}
+		synctest.Wait()
+
+		if got := len(s.exitChecks); got != 0 {
+			t.Errorf("exit-check slots held during boot = %d, want 0", got)
+		}
+
+		// An already-running actor's container exits and must not be blocked.
+		go s.containerOutputEnded(running, stopped, "app")
+		synctest.Wait()
+		if buf.Len() == 0 {
+			t.Error("no exit record for running actor while other actors are booting")
+		}
+		buf.Reset()
+
+		// Failed boot cleanup marks stopping, unhosts, closes bootDone, and unlocks.
+		for _, h := range booting {
+			h.stopping.Store(true)
+			s.actorsMu.Lock()
+			delete(s.actors, h.attribution.UID)
+			s.actorsMu.Unlock()
+			close(h.bootDone)
+			s.locks.Unlock(h.attribution.UID)
+		}
+		synctest.Wait()
+		if buf.Len() != 0 {
+			t.Errorf("log after failed boot cleanup = %q, want no record", buf.String())
+		}
+
+		// When a boot succeeds, an exit that happened during boot is logged once
+		// bootDone closes and the actor lock is released.
+		succeeded := &hostedActor{
+			attribution: testActor,
+			bootDone:    make(chan struct{}),
+		}
+		succeeded.attribution.UID = "boot-succeeded"
+		s.actorsMu.Lock()
+		s.actors[succeeded.attribution.UID] = succeeded
+		s.actorsMu.Unlock()
+		if !s.locks.Lock(ctx, succeeded.attribution.UID) {
+			t.Fatal("cannot take the actor's lock")
+		}
+		go s.containerOutputEnded(succeeded, stopped, "sidecar")
+		synctest.Wait()
+		if buf.Len() != 0 {
+			t.Errorf("log before boot finished = %q, want empty", buf.String())
+		}
+		close(succeeded.bootDone)
+		s.locks.Unlock(succeeded.attribution.UID)
+		synctest.Wait()
+		if !strings.Contains(buf.String(), actorlog.ContainerExitedMessage) {
+			t.Errorf("log after succeeded boot = %q, want %q", buf.String(), actorlog.ContainerExitedMessage)
+		}
+	})
+}
+
+// TestWatchContainerExit_WithStartContainerLogs verifies that a container exit
+// during boot drains its log pipe (including a trailing line without a newline)
+// into the wakeup-probe error and forwards the container log record.
+func TestWatchContainerExit_WithStartContainerLogs(t *testing.T) {
+	records := make(recordWriter, 4)
+	s, hosted := exitService(records)
+	ctx := context.Background()
+	hosted.ctx, hosted.cancel = context.WithCancel(ctx)
+	defer hosted.cancel()
+	hosted.bootDone = make(chan struct{})
+	if !s.locks.Lock(ctx, testActor.UID) {
+		t.Fatal("cannot take actor lock")
+	}
+
+	rcmd := &fakeExitReader{status: containerStopped, code: 2}
+	tail := actorlog.NewLogTail()
+	pw, err := s.startContainerLogs(hosted, rcmd, "app", tail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pw.WriteString("fatal: missing config"); err != nil {
+		t.Fatal(err)
+	}
+	// Closing pw mimics both the worker dropping its write end after start and
+	// the container exiting.
+	pw.Close()
+
+	gotErr := watchContainerExit(ctx, rcmd, "app", tail)
+	wantErr := "exit status 2: fatal: missing config"
+	if gotErr == nil || gotErr.Error() != wantErr {
+		t.Fatalf("watchContainerExit = %v, want %q", gotErr, wantErr)
+	}
+
+	// Failed RunWorkload cleanup stops the tail, marks stopping, unhosts, closes
+	// bootDone, and unlocks.
+	tail.Stop()
+	hosted.stopping.Store(true)
+	if err := s.unhostActor(ctx, testActor.UID); err != nil {
+		t.Fatalf("unhostActor: %v", err)
+	}
+	close(hosted.bootDone)
+	s.locks.Unlock(testActor.UID)
+
+	select {
+	case rec := <-records:
+		if got := rec["message"]; got != "fatal: missing config" {
+			t.Errorf("first record = %v, want container log line", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for container log record")
 	}
 }

@@ -15,7 +15,11 @@
 package wakeupprobe
 
 import (
+	"bufio"
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +28,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
@@ -241,6 +246,256 @@ func TestWaitAll_SkipsContainersWithoutProbe(t *testing.T) {
 	if err := WaitAll(ctx, containers, "127.0.0.1", nil); err != nil {
 		t.Fatalf("WaitAll with no probes returned error: %v", err)
 	}
+}
+
+// pipeHTTPDialer serves HTTP responses over in-memory net.Pipe connections so
+// synctest bubbles can drive Wait deterministically without real sockets or sleeps.
+// A status of 0 simulates connection refused.
+func pipeHTTPDialer(statusFn func() int) DialFunc {
+	return func(context.Context, string, string) (net.Conn, error) {
+		code := statusFn()
+		if code == 0 {
+			return nil, errors.New("connection refused")
+		}
+		clientConn, serverConn := net.Pipe()
+		go func() {
+			defer serverConn.Close()
+			req, err := http.ReadRequest(bufio.NewReader(serverConn))
+			if err != nil {
+				return
+			}
+			_, _ = io.Copy(io.Discard, req.Body)
+			_ = req.Body.Close()
+			resp := &http.Response{
+				StatusCode:    code,
+				ProtoMajor:    1,
+				ProtoMinor:    1,
+				Header:        http.Header{"Connection": []string{"close"}},
+				Body:          io.NopCloser(strings.NewReader("")),
+				ContentLength: 0,
+				Close:         true,
+			}
+			_ = resp.Write(serverConn)
+		}()
+		return clientConn, nil
+	}
+}
+
+func TestWait_ExitWatchDelay(t *testing.T) {
+	probe := &ateworkerpb.WakeupProbe{
+		HttpGet:        &ateworkerpb.HttpGetAction{Path: "/readyz", Port: 8080},
+		TimeoutSeconds: 10,
+	}
+
+	t.Run("fast probe skips exit watch", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var ready atomic.Bool
+			go func() {
+				time.Sleep(50 * time.Millisecond)
+				ready.Store(true)
+			}()
+			dial := pipeHTTPDialer(func() int {
+				if ready.Load() {
+					return http.StatusOK
+				}
+				return 0
+			})
+
+			var watchCalls atomic.Int32
+			waitExit := func(ctx context.Context, _ string) error {
+				watchCalls.Add(1)
+				<-ctx.Done()
+				return ctx.Err()
+			}
+
+			if err := Wait(context.Background(), "app", probe, "127.0.0.1", dial, WithExitFunc(waitExit)); err != nil {
+				t.Fatalf("Wait returned error: %v", err)
+			}
+			if got := watchCalls.Load(); got != 0 {
+				t.Errorf("waitExit calls = %d, want 0 for fast probe", got)
+			}
+		})
+	})
+
+	t.Run("slow probe starts and cancels exit watch", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var ready atomic.Bool
+			started := make(chan struct{})
+			var watcherExited atomic.Bool
+
+			go func() {
+				<-started
+				ready.Store(true)
+			}()
+			dial := pipeHTTPDialer(func() int {
+				if ready.Load() {
+					return http.StatusOK
+				}
+				return http.StatusServiceUnavailable
+			})
+
+			waitExit := func(ctx context.Context, _ string) error {
+				close(started)
+				<-ctx.Done()
+				watcherExited.Store(true)
+				return ctx.Err()
+			}
+
+			if err := Wait(context.Background(), "app", probe, "127.0.0.1", dial, WithExitFunc(waitExit)); err != nil {
+				t.Fatalf("Wait returned error: %v", err)
+			}
+			if !watcherExited.Load() {
+				t.Error("Wait returned before exit watcher finished after cancellation")
+			}
+		})
+	})
+
+	t.Run("context canceled before delay skips exit watch", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), ExitWatchDelay/2)
+			defer cancel()
+
+			dial := pipeHTTPDialer(func() int { return 0 })
+			var watchCalls atomic.Int32
+			waitExit := func(ctx context.Context, _ string) error {
+				watchCalls.Add(1)
+				<-ctx.Done()
+				return ctx.Err()
+			}
+
+			if err := Wait(ctx, "app", probe, "127.0.0.1", dial, WithExitFunc(waitExit)); err == nil {
+				t.Fatal("Wait returned nil, want cancellation error")
+			}
+			if got := watchCalls.Load(); got != 0 {
+				t.Errorf("waitExit calls = %d, want 0 when canceled before delay", got)
+			}
+		})
+	})
+}
+
+func TestWait_ContainerExits(t *testing.T) {
+	tests := []struct {
+		name          string
+		hangRequest   bool
+		exitAfter     time.Duration
+		exitErr       error
+		wantElapsed   time.Duration
+		wantSubstring string
+	}{
+		{
+			name:          "exits before delay elapses",
+			exitAfter:     0,
+			exitErr:       fmt.Errorf("exit status 2: flag provided but not defined: -invalid-flag-exit-immediately"),
+			wantElapsed:   ExitWatchDelay,
+			wantSubstring: `container "counter" exited during wakeup probe: exit status 2: flag provided but not defined`,
+		},
+		{
+			name:          "exits after exit watch starts",
+			exitAfter:     150 * time.Millisecond,
+			exitErr:       fmt.Errorf("exit status 137"),
+			wantElapsed:   ExitWatchDelay + 150*time.Millisecond,
+			wantSubstring: `container "counter" exited during wakeup probe: exit status 137`,
+		},
+		{
+			name:          "exits during in-flight request",
+			hangRequest:   true,
+			exitAfter:     50 * time.Millisecond,
+			exitErr:       fmt.Errorf("exit status 137"),
+			wantElapsed:   ExitWatchDelay + 50*time.Millisecond,
+			wantSubstring: `container "counter" exited during wakeup probe: exit status 137`,
+		},
+	}
+
+	probe := &ateworkerpb.WakeupProbe{
+		HttpGet:        &ateworkerpb.HttpGetAction{Path: "/readyz", Port: 8080},
+		TimeoutSeconds: 10,
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dial := pipeHTTPDialer(func() int { return 0 })
+				if tc.hangRequest {
+					dial = func(context.Context, string, string) (net.Conn, error) {
+						clientConn, serverConn := net.Pipe()
+						go func() {
+							defer serverConn.Close()
+							_, _ = io.Copy(io.Discard, serverConn)
+						}()
+						return clientConn, nil
+					}
+				}
+				waitExit := func(ctx context.Context, _ string) error {
+					if tc.exitAfter > 0 {
+						timer := time.NewTimer(tc.exitAfter)
+						defer timer.Stop()
+						select {
+						case <-ctx.Done():
+							return ctx.Err()
+						case <-timer.C:
+						}
+					}
+					return tc.exitErr
+				}
+
+				start := time.Now()
+				err := Wait(context.Background(), "counter", probe, "127.0.0.1", dial, WithExitFunc(waitExit))
+				elapsed := time.Since(start)
+
+				if err == nil {
+					t.Fatal("Wait returned nil, want container exit error")
+				}
+				if elapsed != tc.wantElapsed {
+					t.Errorf("Wait elapsed = %v, want %v", elapsed, tc.wantElapsed)
+				}
+				if !strings.Contains(err.Error(), tc.wantSubstring) {
+					t.Errorf("Wait error = %q, want substring %q", err.Error(), tc.wantSubstring)
+				}
+			})
+		})
+	}
+}
+
+func TestWaitAll_ContainerExited(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		containers := []*ateworkerpb.Container{
+			{
+				Name: "crash",
+				WakeupProbe: &ateworkerpb.WakeupProbe{
+					HttpGet:        &ateworkerpb.HttpGetAction{Path: "/readyz", Port: 8080},
+					TimeoutSeconds: 10,
+				},
+			},
+			{
+				Name: "slow",
+				WakeupProbe: &ateworkerpb.WakeupProbe{
+					HttpGet:        &ateworkerpb.HttpGetAction{Path: "/readyz", Port: 8081},
+					TimeoutSeconds: 10,
+				},
+			},
+		}
+
+		dial := pipeHTTPDialer(func() int { return 0 })
+		waitExit := func(ctx context.Context, containerName string) error {
+			if containerName == "crash" {
+				return fmt.Errorf("exit status 1")
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+
+		start := time.Now()
+		err := WaitAll(context.Background(), containers, "127.0.0.1", dial, WithExitFunc(waitExit))
+		if err == nil {
+			t.Fatal("WaitAll returned nil, want error")
+		}
+		if elapsed := time.Since(start); elapsed != ExitWatchDelay {
+			t.Errorf("WaitAll elapsed = %v, want %v", elapsed, ExitWatchDelay)
+		}
+		if !strings.Contains(err.Error(), `container "crash" exited during wakeup probe: exit status 1`) {
+			t.Errorf("WaitAll error = %q, want container exit error", err.Error())
+		}
+	})
 }
 
 func splitHostPort(t *testing.T, raw string) (string, int) {
