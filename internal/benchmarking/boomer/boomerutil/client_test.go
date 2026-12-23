@@ -32,6 +32,39 @@ import (
 	"time"
 )
 
+func TestRouterGRPCTarget(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{input: "", want: "dns:///atenet-router.ate-system.svc:443"},
+		{input: "https://atenet-router.ate-system.svc", want: "dns:///atenet-router.ate-system.svc:443"},
+		{input: "https://atenet-router.ate-system.svc.cluster.local", want: "dns:///atenet-router.ate-system.svc.cluster.local:443"},
+		{input: "https://atenet-router.ate-system.svc.cluster.local:8443", want: "dns:///atenet-router.ate-system.svc.cluster.local:8443"},
+		{input: "atenet-router.ate-system.svc", want: "dns:///atenet-router.ate-system.svc:443"},
+		{input: "router.example.internal:9000", want: "dns:///router.example.internal:9000"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			got, err := RouterGRPCTarget(tt.input)
+			if err != nil {
+				t.Fatalf("RouterGRPCTarget(%q) unexpected err: %v", tt.input, err)
+			}
+			if got != tt.want {
+				t.Errorf("RouterGRPCTarget(%q) = %q, want %q", tt.input, got, tt.want)
+			}
+		})
+	}
+
+	if _, err := RouterGRPCTarget("https:///missing-host"); err == nil {
+		t.Errorf("RouterGRPCTarget(empty host) succeeded, want error")
+	}
+	if _, err := RouterGRPCTarget("http://atenet-router.ate-system.svc.cluster.local"); err == nil {
+		t.Errorf("RouterGRPCTarget(http) succeeded, want error")
+	}
+}
+
 func TestNewRouterTLSConfigMTLS(t *testing.T) {
 	caCert, caKey, caPEM := generateTestCA(t)
 	dir := t.TempDir()
