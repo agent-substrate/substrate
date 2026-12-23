@@ -54,6 +54,8 @@ func NewS3Client(client *s3.Client) ObjectStorage {
 		uploader: manager.NewUploader(client, func(u *manager.Uploader) {
 			u.PartSize = uploadPartSize
 			u.Concurrency = uploadConcurrency
+			// NewUploader does not read the client's request checksum setting.
+			u.RequestChecksumCalculation = client.Options().RequestChecksumCalculation
 		}),
 	}
 }
