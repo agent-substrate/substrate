@@ -292,3 +292,83 @@ func TestRouterClientCertsFallback(t *testing.T) {
 		t.Fatal("get succeeded with expired cached cert, want error")
 	}
 }
+
+// TestRouterDialerTarget checks the router that the dialer reaches and the
+// namespace of the client certificate that it presents.
+func TestRouterDialerTarget(t *testing.T) {
+	tests := []struct {
+		name                     string
+		namespace                string
+		routerNamespace          string
+		routerService            string
+		wantServerName           string
+		wantService              string
+		wantCertificateNamespace string
+	}{
+		{
+			name:                     "unset variables give atenet-router of the system namespace",
+			wantServerName:           "atenet-router.ate-system.svc",
+			wantService:              "ate-system/atenet-router",
+			wantCertificateNamespace: "ate-system",
+		},
+		{
+			name:                     "ATE_NAMESPACE moves atenet-router",
+			namespace:                "custom",
+			wantServerName:           "atenet-router.custom.svc",
+			wantService:              "custom/atenet-router",
+			wantCertificateNamespace: "custom",
+		},
+		{
+			name:                     "the router variables give another router and keep the certificate",
+			routerNamespace:          "my-ns",
+			routerService:            "my-router",
+			wantServerName:           "my-router.my-ns.svc",
+			wantService:              "my-ns/my-router",
+			wantCertificateNamespace: "ate-system",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(NamespaceEnv, tc.namespace)
+			t.Setenv(RouterNamespaceEnv, tc.routerNamespace)
+			t.Setenv(RouterServiceEnv, tc.routerService)
+			clientset := fake.NewClientset()
+			clientset.Resources = []*metav1.APIResourceList{{
+				GroupVersion: "certificates.k8s.io/v1",
+				APIResources: []metav1.APIResource{{Name: "podcertificaterequests", Kind: "PodCertificateRequest", Namespaced: true}},
+			}}
+			clientset.PrependReactor("create", "podcertificaterequests", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, io.ErrUnexpectedEOF
+			})
+
+			// Both calls fail on the fake, after the read or the request that
+			// names the target.
+			dialer := &RouterDialer{clientset: clientset}
+			if _, err := dialer.DialActor(t.Context(), resources.ActorRef{Atespace: "team", Name: "my-counter"}, 80); err == nil {
+				t.Fatal("DialActor succeeded without a router Service, want an error")
+			}
+			if _, err := (&routerClientCerts{clientset: clientset}).get(t.Context()); err == nil {
+				t.Fatal("get succeeded after a failed request, want an error")
+			}
+
+			if got := routerServerName(); got != tc.wantServerName {
+				t.Errorf("routerServerName() = %q, want %q", got, tc.wantServerName)
+			}
+			var gotService, gotCertificateNamespace string
+			for _, action := range clientset.Actions() {
+				switch {
+				case action.Matches("get", "services"):
+					gotService = action.GetNamespace() + "/" + action.(k8stesting.GetAction).GetName()
+				case action.Matches("create", "podcertificaterequests"):
+					gotCertificateNamespace = action.GetNamespace()
+				}
+			}
+			if gotService != tc.wantService {
+				t.Errorf("DialActor port-forwarded to the Service %q, want %q", gotService, tc.wantService)
+			}
+			if gotCertificateNamespace != tc.wantCertificateNamespace {
+				t.Errorf("the client certificate was requested in %q, want %q", gotCertificateNamespace, tc.wantCertificateNamespace)
+			}
+		})
+	}
+}
