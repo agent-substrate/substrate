@@ -64,6 +64,7 @@ const (
 	reasonGoldenTagConflict          = "GoldenTagConflict"
 	reasonGoldenEgressPolicyConflict = "GoldenEgressPolicyConflict"
 	reasonGoldenActorInvalid         = "GoldenActorInvalid"
+	reasonGoldenActorDenied          = "GoldenActorDenied"
 	reasonGoldenActorCrashed         = "GoldenActorCrashed"
 	reasonUnexpectedState            = "GoldenActorUnexpectedState"
 )
@@ -320,7 +321,13 @@ func (r *ActorTemplateReconciler) reconcileOne(ctx context.Context, ref resource
 
 		actor, err := r.ensureActorExists(ctx, tmpl, goldenActorRef)
 		if err != nil {
-			if apierror.Code(err) == codes.InvalidArgument || errors.Is(err, errMissingExternalVolumeClass) {
+			switch apierror.Code(err) {
+			case codes.InvalidArgument:
+				return 0, r.fail(ctx, tmpl, reasonGoldenActorInvalid, err.Error())
+			case codes.PermissionDenied, codes.ResourceExhausted:
+				return 0, r.fail(ctx, tmpl, reasonGoldenActorDenied, err.Error())
+			}
+			if errors.Is(err, errMissingExternalVolumeClass) {
 				// Invalid or retired template spec; retrying can't help.
 				return 0, r.fail(ctx, tmpl, reasonGoldenActorInvalid, err.Error())
 			}

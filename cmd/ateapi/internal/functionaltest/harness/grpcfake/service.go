@@ -41,8 +41,9 @@ func NewService[M ~string](methods ...M) *Service[M] {
 }
 
 // NewServer returns a gRPC server that applies s to its calls.
-func (s *Service[M]) NewServer() *grpc.Server {
-	return grpc.NewServer(grpc.UnaryInterceptor(s.intercept))
+func (s *Service[M]) NewServer(opts ...grpc.ServerOption) *grpc.Server {
+	opts = append([]grpc.ServerOption{grpc.UnaryInterceptor(s.intercept)}, opts...)
+	return grpc.NewServer(opts...)
 }
 
 // On returns the Fault deciding how calls to method behave.

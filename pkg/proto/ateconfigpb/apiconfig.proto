@@ -16,6 +16,8 @@ syntax = "proto3";
 
 package ateconfigpb;
 
+import "google/protobuf/duration.proto";
+
 option go_package = "go.ate.dev/substrate/pkg/proto/ateconfigpb";
 
 // The unified configuration object for ate-api-server.
@@ -25,9 +27,47 @@ message APIConfig {
   // When true, ate-api-server attaches the full server-side error as a
   // google.rpc.DebugInfo detail on gRPC error responses. Defaults to false.
   bool include_error_debug_info = 2;
+
+  // Optional validating API actor hook configuration for actor mutations.
+  APIActorHooksConfig api_actor_hooks = 3;
 }
 
 message APILogging {
   // debug, info, warn, or error
   string level = 1;
+}
+
+// APIActorHooksConfig configures validating APIActorHook targets invoked
+// during CreateActor, UpdateActor, and DeleteActor.
+message APIActorHooksConfig {
+  // Preview enforces at most one hook target.
+  repeated APIActorHookTarget hooks = 1;
+}
+
+// APIActorHookTarget configures a single validating APIActorHook endpoint.
+message APIActorHookTarget {
+  // Unique operator-chosen name for logs and errors.
+  string name = 1;
+
+  // Direct gRPC endpoint (dns://, passthrough://, or tcp://).
+  string endpoint = 2;
+
+  // Per-call RPC timeout. Defaults to 100ms; max 250ms.
+  google.protobuf.Duration timeout = 3;
+
+  // Outbound TLS 1.3 mTLS configuration for dialing endpoint.
+  APIActorHookTLSConfig tls = 4;
+}
+
+// APIActorHookTLSConfig configures outbound TLS 1.3 mTLS verification.
+message APIActorHookTLSConfig {
+  // PEM CA bundle verifying the hook server (defaults to --pod-identity-ca-certs).
+  string ca_bundle_file = 1;
+
+  // Client cert/key bundle presented to the hook server (defaults to
+  // --atelet-client-cred-bundle).
+  string client_cred_bundle_file = 2;
+
+  // Expected DNS SAN or spiffe:// URI SAN on the hook server certificate.
+  string server_name = 3;
 }

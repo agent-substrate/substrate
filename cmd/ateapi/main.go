@@ -32,6 +32,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/spf13/pflag"
 	"go.ate.dev/substrate/api/objectstore/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/actorhook"
 	"go.ate.dev/substrate/cmd/ateapi/internal/apiauthn"
 	"go.ate.dev/substrate/cmd/ateapi/internal/authz"
 	"go.ate.dev/substrate/cmd/ateapi/internal/controlapi"
@@ -49,6 +50,7 @@ import (
 	"go.ate.dev/substrate/internal/serverboot"
 	"go.ate.dev/substrate/internal/serverboot/pprofserver"
 	"go.ate.dev/substrate/internal/version"
+	"go.ate.dev/substrate/pkg/proto/ateconfigpb"
 	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -314,6 +316,17 @@ func main() {
 		serverboot.Fatal(ctx, "while loading the Actor ID JWT authority pool", err)
 	}
 
+	hookClient, err := initActorHooks(config.GetApiActorHooks(), previewGates, actorhook.TLSOptions{
+		DefaultCABundleFile:         *podIdentityCACerts,
+		DefaultClientCredBundleFile: *ateletClientCredBundle,
+	})
+	if err != nil {
+		serverboot.Fatal(ctx, "Failed to initialize API actor hooks", err)
+	}
+	if hookClient != nil {
+		defer func() { _ = hookClient.Close() }()
+	}
+
 	cacheCtx, stopCaches := context.WithCancel(ctx)
 	defer stopCaches()
 	srv, err := server.New(cacheCtx, shutdownCtx, server.Config{
@@ -337,6 +350,7 @@ func main() {
 		TemplateReconcilerWorkers:   *templateReconcilerWorkers,
 		IncludeErrorDebugInfo:       config.GetIncludeErrorDebugInfo(),
 		PreviewGates:                previewGates,
+		ActorHooks:                  hookClient,
 		Meter:                       otel.Meter("ateapi"),
 	})
 	if err != nil {
@@ -628,6 +642,20 @@ func buildJWTProviders(ctx context.Context, cfg *apiconfig.AuthenticationConfig)
 		slog.InfoContext(ctx, "Configured JWT provider", slog.String("name", providerCfg.Name), slog.String("issuer", providerCfg.Issuer))
 	}
 	return serverCfg, nil
+}
+
+func initActorHooks(hooksCfg *ateconfigpb.APIActorHooksConfig, gates *preview.Gates, tlsOpts actorhook.TLSOptions) (actorhook.Hooks, error) {
+	if len(hooksCfg.GetHooks()) == 0 {
+		return nil, nil
+	}
+	if gates == nil || !gates.IsEnabled(preview.GateAPIActorHooks) {
+		return nil, fmt.Errorf("api_actor_hooks config requires the %s preview gate to be enabled", preview.GateAPIActorHooks)
+	}
+	client, err := actorhook.NewClient(hooksCfg, actorhook.WithTLSOptions(tlsOpts))
+	if err != nil {
+		return nil, err
+	}
+	return client, nil
 }
 
 // validateActorJWTIssuer checks that issuer is an OpenID issuer identifier: an

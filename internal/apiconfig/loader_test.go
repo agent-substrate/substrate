@@ -80,3 +80,235 @@ func TestLoadConfigValidatesLogLevel(t *testing.T) {
 		})
 	}
 }
+
+func TestParseTextProtoAPIActorHooks(t *testing.T) {
+	testCases := []struct {
+		name    string
+		content string
+		wantErr bool
+	}{
+		{
+			name:    "empty api_actor_hooks",
+			content: `logging { level: "info" } api_actor_hooks {}`,
+		},
+		{
+			name: "valid dns endpoint",
+			content: `logging { level: "info" }
+api_actor_hooks {
+  hooks {
+    name: "egress-pep"
+    endpoint: "dns:///hook.example.svc:8443"
+    timeout { nanos: 100000000 }
+    tls { server_name: "hook.example.svc" }
+  }
+}`,
+		},
+		{
+			name: "valid passthrough endpoint and spiffe server_name",
+			content: `logging { level: "info" }
+api_actor_hooks {
+  hooks {
+    name: "identity-hook"
+    endpoint: "passthrough:///hook.example.svc:8443"
+    tls {
+      ca_bundle_file: "/etc/certs/ca.pem"
+      client_cred_bundle_file: "/etc/certs/client.pem"
+      server_name: "spiffe://cluster.local/ns/hooks/sa/hook"
+    }
+  }
+}`,
+		},
+		{
+			name: "valid tcp endpoint",
+			content: `logging { level: "info" }
+api_actor_hooks {
+  hooks {
+    name: "local-hook"
+    endpoint: "tcp://127.0.0.1:8443"
+    tls { server_name: "hook.local" }
+  }
+}`,
+		},
+		{
+			name: "rejects missing name",
+			content: `logging { level: "info" }
+api_actor_hooks {
+  hooks {
+    endpoint: "dns:///hook.example.svc:8443"
+    tls { server_name: "hook.local" }
+  }
+}`,
+			wantErr: true,
+		},
+		{
+			name: "rejects invalid name",
+			content: `logging { level: "info" }
+api_actor_hooks {
+  hooks {
+    name: "Invalid Name"
+    endpoint: "dns:///hook.example.svc:8443"
+    tls { server_name: "hook.local" }
+  }
+}`,
+			wantErr: true,
+		},
+		{
+			name: "rejects multiple hooks in preview",
+			content: `logging { level: "info" }
+api_actor_hooks {
+  hooks {
+    name: "hook-1"
+    endpoint: "dns:///hook1.example.svc:8443"
+    tls { server_name: "hook1.example.svc" }
+  }
+  hooks {
+    name: "hook-2"
+    endpoint: "dns:///hook2.example.svc:8443"
+    tls { server_name: "hook2.example.svc" }
+  }
+}`,
+			wantErr: true,
+		},
+		{
+			name: "rejects unix socket endpoint",
+			content: `logging { level: "info" }
+api_actor_hooks {
+  hooks {
+    name: "hook-1"
+    endpoint: "unix:///run/hook.sock"
+    tls { server_name: "hook.local" }
+  }
+}`,
+			wantErr: true,
+		},
+		{
+			name: "rejects missing endpoint",
+			content: `logging { level: "info" }
+api_actor_hooks {
+  hooks {
+    name: "hook-1"
+    tls { server_name: "hook.local" }
+  }
+}`,
+			wantErr: true,
+		},
+		{
+			name: "rejects empty authority target endpoints",
+			content: `logging { level: "info" }
+api_actor_hooks {
+  hooks {
+    name: "hook-1"
+    endpoint: "dns:///"
+    tls { server_name: "hook.local" }
+  }
+}`,
+			wantErr: true,
+		},
+		{
+			name: "rejects empty passthrough target",
+			content: `logging { level: "info" }
+api_actor_hooks {
+  hooks {
+    name: "hook-1"
+    endpoint: "passthrough:///"
+    tls { server_name: "hook.local" }
+  }
+}`,
+			wantErr: true,
+		},
+		{
+			name: "rejects triple-slash tcp endpoint",
+			content: `logging { level: "info" }
+api_actor_hooks {
+  hooks {
+    name: "hook-1"
+    endpoint: "tcp:///127.0.0.1:8443"
+    tls { server_name: "hook.local" }
+  }
+}`,
+			wantErr: true,
+		},
+		{
+			name: "rejects tcp endpoint without port",
+			content: `logging { level: "info" }
+api_actor_hooks {
+  hooks {
+    name: "hook-1"
+    endpoint: "tcp://127.0.0.1"
+    tls { server_name: "hook.local" }
+  }
+}`,
+			wantErr: true,
+		},
+		{
+			name: "rejects dns endpoint without port",
+			content: `logging { level: "info" }
+api_actor_hooks {
+  hooks {
+    name: "hook-1"
+    endpoint: "dns:///hook.example.svc"
+    tls { server_name: "hook.local" }
+  }
+}`,
+			wantErr: true,
+		},
+		{
+			name: "rejects timeout above 250ms",
+			content: `logging { level: "info" }
+api_actor_hooks {
+  hooks {
+    name: "hook-1"
+    endpoint: "dns:///hook.example.svc:8443"
+    timeout { nanos: 250000001 }
+    tls { server_name: "hook.example.svc" }
+  }
+}`,
+			wantErr: true,
+		},
+		{
+			name: "rejects non-positive timeout",
+			content: `logging { level: "info" }
+api_actor_hooks {
+  hooks {
+    name: "hook-1"
+    endpoint: "dns:///hook.example.svc:8443"
+    timeout { nanos: 0 }
+    tls { server_name: "hook.example.svc" }
+  }
+}`,
+			wantErr: true,
+		},
+		{
+			name: "rejects missing tls",
+			content: `logging { level: "info" }
+api_actor_hooks {
+  hooks {
+    name: "hook-1"
+    endpoint: "dns:///hook.example.svc:8443"
+  }
+}`,
+			wantErr: true,
+		},
+		{
+			name: "rejects invalid spiffe server_name",
+			content: `logging { level: "info" }
+api_actor_hooks {
+  hooks {
+    name: "hook-1"
+    endpoint: "dns:///hook.example.svc:8443"
+    tls { server_name: "spiffe://" }
+  }
+}`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseTextProto([]byte(tc.content))
+			if gotErr := err != nil; gotErr != tc.wantErr {
+				t.Errorf("ParseTextProto() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}

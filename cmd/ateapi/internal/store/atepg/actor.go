@@ -19,12 +19,29 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+func setActorCreateMetadata(metadata *ateapi.ResourceMetadata) {
+	if metadata == nil {
+		return
+	}
+	if metadata.Uid == "" {
+		metadata.Uid = uuid.NewString()
+	}
+	metadata.Version = 1
+	if metadata.CreateTime == nil {
+		metadata.CreateTime = timestamppb.Now()
+	}
+	metadata.UpdateTime = proto.CloneOf(metadata.CreateTime)
+	metadata.DeleteTime = nil
+}
 
 func (p *Persistence) CreateActor(ctx context.Context, actor *ateapi.Actor) (*ateapi.Actor, error) {
 	atespace := actor.GetMetadata().GetAtespace()
@@ -35,7 +52,7 @@ func (p *Persistence) CreateActor(ctx context.Context, actor *ateapi.Actor) (*at
 	// mutate it in place.  This breaks some of the contract tests, so we can
 	// fix it later.
 	dbActor := proto.Clone(actor).(*ateapi.Actor)
-	setCreateMetadata(dbActor.Metadata)
+	setActorCreateMetadata(dbActor.Metadata)
 	if err := validateSnapshotURIs("actor "+resources.ActorRefFromActor(dbActor).String(), dbActor.GetStatus().GetSnapshots()...); err != nil {
 		return nil, err
 	}
