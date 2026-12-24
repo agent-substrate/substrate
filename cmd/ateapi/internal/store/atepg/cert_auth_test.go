@@ -19,6 +19,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -226,7 +227,11 @@ func TestBundledPostgresCertificateAuthentication(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		// Keep a connection open across rotation, and retain configurations that
-		// would be used for new connections without the BeforeConnect hook.
+		// hold the startup TLS material. staleRuntime and staleOwner retain only
+		// the startup server trust roots unless the old client certificate is
+		// pinned explicitly: ConnConfig.Copy carries pgx's per-connection
+		// client-certificate loader over to the copies, so without pinning they
+		// would reload the rotated client certificate from disk below.
 		existing, err := persistence.pool.Acquire(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -234,6 +239,8 @@ func TestBundledPostgresCertificateAuthentication(t *testing.T) {
 		defer existing.Release()
 		staleRuntime := persistence.pool.Config().ConnConfig.Copy()
 		staleOwner := persistence.ownerPool.Config().ConnConfig.Copy()
+		pinClientCertificate(t, staleRuntime, runtimeBundle)
+		pinClientCertificate(t, staleOwner, ownerBundle)
 
 		rotatedServerCA, err := localca.GenerateCA("rotated-service-dns", localca.KeyTypeED25519, 24*time.Hour)
 		if err != nil {
@@ -337,6 +344,19 @@ func TestBundledPostgresCertificateAuthentication(t *testing.T) {
 		}
 	})
 
+}
+
+// pinClientCertificate loads the client certificate from bundle and assigns
+// it to cfg.TLSConfig.Certificates. A non-empty Certificates list overrides
+// pgx's file-backed per-connection loader (pgconn prepareTLSConfigForConnect),
+// so cfg keeps presenting the startup certificate after the bundle rotates.
+func pinClientCertificate(t *testing.T, cfg *pgx.ConnConfig, bundle string) {
+	t.Helper()
+	cert, err := tls.LoadX509KeyPair(bundle, bundle)
+	if err != nil {
+		t.Fatalf("loading startup client certificate: %v", err)
+	}
+	cfg.TLSConfig.Certificates = []tls.Certificate{cert}
 }
 
 func writeTestCertificate(t *testing.T, dir, name string, ca *localca.CA, cn string, server bool) (string, string) {
