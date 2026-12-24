@@ -266,6 +266,8 @@ const tunnelCircuitBreakerLimit = 1048576
 // actor_connect.
 const actorConnectCircuitBreakerLimit = 1048576
 
+const mainInternalCircuitBreakerLimit = 1048576
+
 // tunnelIdleTimeout closes unused tunnels, which hold actor connections.
 const tunnelIdleTimeout = 60 * time.Second
 
@@ -947,6 +949,14 @@ func (x *XdsServer) buildMainInternalCluster() *clusterv3.Cluster {
 			Type: clusterv3.Cluster_STATIC,
 		},
 		LoadAssignment: internalListenerAssignment(MainInternalName, MainInternalName),
+		CircuitBreakers: &clusterv3.CircuitBreakers{
+			Thresholds: []*clusterv3.CircuitBreakers_Thresholds{{
+				Priority:           corev3.RoutingPriority_DEFAULT,
+				MaxConnections:     wrapperspb.UInt32(mainInternalCircuitBreakerLimit),
+				MaxPendingRequests: wrapperspb.UInt32(mainInternalCircuitBreakerLimit),
+				MaxRequests:        wrapperspb.UInt32(mainInternalCircuitBreakerLimit),
+			}},
+		},
 		TransportSocket: &corev3.TransportSocket{
 			Name: "internal_upstream",
 			ConfigType: &corev3.TransportSocket_TypedConfig{
