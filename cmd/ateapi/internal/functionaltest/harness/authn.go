@@ -19,6 +19,9 @@ import (
 	"errors"
 
 	"go.ate.dev/substrate/cmd/ateapi/internal/apiauthn"
+	"go.ate.dev/substrate/internal/oidcjwt"
+	"go.opentelemetry.io/otel/metric/noop"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 const (
@@ -45,12 +48,20 @@ func Member(name string) string {
 // client uses, rejecting every token. Clients authenticate with certificates,
 // as in-cluster components do, and ate-api requires at least one provider. The
 // bearer-token path is covered by apiauthn's and oidcjwt's own tests.
-func noTokens() apiauthn.ServerConfig {
-	return apiauthn.ServerConfig{JWTProviders: []apiauthn.JWTProvider{{
-		Name:   "none",
-		Issuer: "https://no-tokens." + clientTrustDomain,
-		Verify: func(context.Context, string) (string, error) {
-			return "", errors.New("harness clients authenticate with certificates")
-		},
-	}}}
+func noTokens() (apiauthn.ServerConfig, error) {
+	issuer := "https://no-tokens." + clientTrustDomain
+	reviewer, err := apiauthn.NewTokenReviewer(fake.NewClientset().AuthenticationV1().TokenReviews(), issuer, noop.NewMeterProvider().Meter(""))
+	if err != nil {
+		return apiauthn.ServerConfig{}, err
+	}
+	return apiauthn.ServerConfig{
+		JWTProviders: []apiauthn.JWTProvider{{
+			Name:   "none",
+			Issuer: issuer,
+			Verify: func(context.Context, string) (*oidcjwt.Claims, error) {
+				return nil, errors.New("harness clients authenticate with certificates")
+			},
+		}},
+		TokenReviewer: reviewer,
+	}, nil
 }
