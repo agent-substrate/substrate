@@ -48,6 +48,7 @@ func TestRenderIngressRouter(t *testing.T) {
 	manifest := string(raw)
 
 	const allowedID = "spiffe://cluster.local/ns/client/sa/client"
+	const secondID = "spiffe://cluster.local/ns/ate-system/sa/atenet-client"
 	replace := func(old, replacement string) func(string) string {
 		return func(manifest string) string { return strings.ReplaceAll(manifest, old, replacement) }
 	}
@@ -89,7 +90,7 @@ func TestRenderIngressRouter(t *testing.T) {
 			if tc.change != nil {
 				manifest = tc.change(manifest)
 			}
-			copied, err := renderIngressRouter([]byte(manifest), IngressRouter{Namespace: "ns", Name: "byo-router", ServiceAccount: "sa"}, "router:1", "envoy:1", allowedID)
+			copied, err := renderIngressRouter([]byte(manifest), IngressRouter{Namespace: "ns", Name: "byo-router", ServiceAccount: "sa"}, "router:1", "envoy:1", allowedID, secondID)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("renderIngressRouter error = %v, want an error that holds %q", err, tc.wantErr)
@@ -139,7 +140,7 @@ func TestRenderIngressRouter(t *testing.T) {
 			if diff := cmp.Diff(want, got); diff != "" {
 				t.Errorf("the copy differs (-want +got):\n%s", diff)
 			}
-			for _, want := range []string{"--namespace=ns", "--ateapi-address=dns:///api.ate-system.svc:443", "--ingress-allowed-spiffe-ids=" + allowedID} {
+			for _, want := range []string{"--namespace=ns", "--ateapi-address=dns:///api.ate-system.svc:443", "--ingress-allowed-spiffe-ids=" + allowedID + "," + secondID} {
 				if !slices.Contains(args, want) {
 					t.Errorf("the arguments of atenet-router = %q, want them to hold %q", args, want)
 				}

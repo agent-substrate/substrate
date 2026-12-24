@@ -132,9 +132,9 @@ const ingressRouterReadyTimeout = 5 * time.Minute
 
 // renderIngressRouter returns the objects of the product manifest
 // manifests/ate-install/atenet-router.yaml as the copy r. routerImage and
-// envoyImage are the images of its two containers. allowedClientID is the
-// SPIFFE ID that may call the copy.
-func renderIngressRouter(manifest []byte, r IngressRouter, routerImage, envoyImage, allowedClientID string) (*ingressRouterObjects, error) {
+// envoyImage are the images of its two containers. allowedClientIDs are the
+// SPIFFE IDs that may call the copy.
+func renderIngressRouter(manifest []byte, r IngressRouter, routerImage, envoyImage string, allowedClientIDs ...string) (*ingressRouterObjects, error) {
 	objects := &ingressRouterObjects{ServiceAccount: &corev1.ServiceAccount{}, EnvoyConfig: &corev1.ConfigMap{}, Deployment: &appsv1.Deployment{}, Service: &corev1.Service{}}
 	counts := map[string]int{}
 	for doc := range strings.SplitSeq(string(manifest), "\n---\n") {
@@ -235,7 +235,7 @@ func renderIngressRouter(manifest []byte, r IngressRouter, routerImage, envoyIma
 		return nil, err
 	}
 	router.Image, envoy.Image = routerImage, envoyImage
-	router.Args = append(router.Args, "--ingress-allowed-spiffe-ids="+allowedClientID)
+	router.Args = append(router.Args, "--ingress-allowed-spiffe-ids="+strings.Join(allowedClientIDs, ","))
 
 	service := objects.Service
 	service.Namespace, service.Name = r.Namespace, r.Name
@@ -284,7 +284,8 @@ func DeployIngressRouter(t *testing.T, ctx context.Context, clients *Clients, r 
 	if err != nil {
 		t.Fatalf("reading the router manifest %s: %v", ingressRouterManifest, err)
 	}
-	objects, err := renderIngressRouter(manifest, r, routerImage, envoyImage, RouterClientSPIFFEID(RouterClientServiceAccount))
+	// kubectl ate proxy actor presents the ID of atenet-client in the system namespace.
+	objects, err := renderIngressRouter(manifest, r, routerImage, envoyImage, RouterClientSPIFFEID(RouterClientServiceAccount), installdefaults.SPIFFEID(SystemNamespace(), "atenet-client"))
 	if err != nil {
 		t.Fatalf("rendering the router copy %s/%s: %v", r.Namespace, r.Name, err)
 	}

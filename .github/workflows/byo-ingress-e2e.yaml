@@ -22,7 +22,7 @@ on:
   schedule:
     - cron: '13 6 * * *'
   pull_request:
-    # The files of the lane, the manifest that it copies, and the client that
+    # The files of the lane, the manifest that it copies, and the clients that
     # it aims at the copy.
     paths:
       - '.github/workflows/byo-ingress-e2e.yaml'
@@ -32,6 +32,7 @@ on:
       - 'internal/e2e/byoingress/**'
       - 'internal/e2e/ingressrouter.go'
       - 'internal/e2e/router_client.go'
+      - 'internal/ateclient/router.go'
       - 'manifests/ate-install/atenet-router.yaml'
   workflow_dispatch:
 permissions:

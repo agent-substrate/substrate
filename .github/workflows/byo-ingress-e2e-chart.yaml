@@ -20,7 +20,7 @@
 name: byo-ingress-e2e-chart
 on:
   pull_request:
-    # The files of the lane, the manifest that it copies, the client that it
+    # The files of the lane, the manifest that it copies, the clients that it
     # aims at the copy, the chart template that takes the client ID, and the
     # chart install script.
     paths:
@@ -31,6 +31,7 @@ on:
       - 'internal/e2e/byoingress/**'
       - 'internal/e2e/ingressrouter.go'
       - 'internal/e2e/router_client.go'
+      - 'internal/ateclient/router.go'
       - 'manifests/ate-install/atenet-router.yaml'
       - 'charts/substrate/templates/ate-controller.yaml'
       - 'hack/install-charts-kind.sh'
