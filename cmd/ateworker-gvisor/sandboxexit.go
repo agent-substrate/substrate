@@ -35,6 +35,10 @@ import (
 // sandboxExitTimeout bounds the wait for a checkpointed sandbox to exit.
 const sandboxExitTimeout = 10 * time.Second
 
+// cleanupSandboxExitTimeout bounds the wait for a killed sandbox to exit once
+// its cgroups are empty.
+const cleanupSandboxExitTimeout = time.Second
+
 // sandboxProcess is the runsc sandbox across a checkpoint, which stops it.
 // Since gvisor/gvisor@f80859d424 (release-20260921.0) runsc treats an exited
 // sandbox as stopped, zombie included, so cleanup can delete it once it exits.

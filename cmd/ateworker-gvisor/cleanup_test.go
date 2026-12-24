@@ -79,9 +79,18 @@ func TestTeardownContainers(t *testing.T) {
 		wantCkptKilled string
 		wantErr        bool
 	}{{
-		name:         "deleted",
-		leaf:         map[string]string{"cgroup.kill": ""},
-		wantReleased: true,
+		name:               "deleted",
+		wantReleased:       true,
+		wantAppLeafRemoved: true,
+		wantCkptKilled:     "1",
+	}, {
+		// runsc delete -force succeeds for a sandbox whose records are gone.
+		name:               "deleted, sandbox still running",
+		leaf:               map[string]string{"cgroup.kill": ""},
+		wantKilled:         "1",
+		wantAppLeafRemoved: true,
+		wantCkptKilled:     "1",
+		wantErr:            true,
 	}, {
 		name:               "delete failed, no sandbox leaf",
 		deleteErr:          errors.New("exit status 128"),
@@ -146,5 +155,24 @@ func TestTeardownContainers(t *testing.T) {
 				t.Errorf("checkpoint cgroup.kill = %q, %v; want %q", got, err, tc.wantCkptKilled)
 			}
 		})
+	}
+}
+
+// A sandbox that is not in the actor's cgroups is still found running.
+func TestTeardownContainersChecksPinnedSandbox(t *testing.T) {
+	s := &AteWorkerService{cgroupRoot: t.TempDir()}
+	setHostedActor(s, &testActor)
+	cmd, sandbox := startFakeSandbox(t)
+	s.lookupActor(testActor.UID).sandbox = sandbox
+	actorDirs := &ateworkerpb.ActorDirs{RootDir: t.TempDir(), OciBundleDir: t.TempDir()}
+
+	if err := s.teardownContainers(context.Background(), &fakeRunsc{}, testActor.UID, actorDirs, appContainers); err == nil {
+		t.Fatal("teardownContainers() = nil with the sandbox running")
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.teardownContainers(context.Background(), &fakeRunsc{}, testActor.UID, actorDirs, appContainers); err != nil {
+		t.Fatalf("teardownContainers() = %v after the sandbox exited", err)
 	}
 }
