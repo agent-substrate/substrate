@@ -215,7 +215,11 @@ func recordForArch(cfg *atev1.SandboxConfig, ver *atev1.SandboxVersionConfig) (*
 		Assets:       make(map[string]assetEntry, len(files)),
 	}
 	for name, f := range files {
-		rec.Assets[name] = assetEntry{URL: f.URL, SHA256: f.SHA256}
+		entry := assetEntry{URL: f.URL, SHA256: f.SHA256}
+		if f.ArchivePath != nil {
+			entry.ArchivePath = *f.ArchivePath
+		}
+		rec.Assets[name] = entry
 	}
 	return rec, true
 }
@@ -262,13 +266,14 @@ func hashVersions(plan *sandboxPlan) []hashedVersion {
 // binary for its cpu_features. A version with a bad sha256 fails
 // verification without being cached or memoized, so retries re-download it
 // until the SandboxConfig is fixed.
-func (s *workerSandboxSyncer) buildFile(ctx context.Context, uid string, plan *sandboxPlan, hashed []hashedVersion) (*sandboxruntimes.File, error) {
+func (s *workerSandboxSyncer) buildFile(ctx context.Context, uid string, plan *sandboxPlan, hashed []hashedVersion) (*sandboxruntimes.File, []hashedVersion, error) {
 	class := sandboxruntimes.Class{SandboxClass: string(plan.sandboxClass)}
 	seen := make(map[string]bool, len(hashed))
+	built := make([]hashedVersion, 0, len(hashed))
 	var incomplete error
 	for _, v := range hashed {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		}
 		if seen[v.hash] {
 			continue
@@ -276,13 +281,13 @@ func (s *workerSandboxSyncer) buildFile(ctx context.Context, uid string, plan *s
 		attrs, err := s.versionAttrs(ctx, uid, plan.sandboxClass, v)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return nil, nil, ctx.Err()
 			}
 			err = fmt.Errorf("SandboxConfig %q, version %q: %w", plan.config, v.name, err)
 			if v.isDefault {
 				// Without the default no worker of the pool could start
 				// actors on this node.
-				return nil, err
+				return nil, nil, err
 			}
 			if errors.Is(err, errPermanent) {
 				slog.WarnContext(ctx, "Leaving a sandbox version out of the worker sandbox runtimes file", slog.Any("err", err))
@@ -293,6 +298,7 @@ func (s *workerSandboxSyncer) buildFile(ctx context.Context, uid string, plan *s
 			continue
 		}
 		seen[v.hash] = true
+		built = append(built, v)
 		if v.isDefault {
 			class.DefaultRuntime = sandboxruntimes.Runtime{Version: attrs}
 		} else {
@@ -302,9 +308,9 @@ func (s *workerSandboxSyncer) buildFile(ctx context.Context, uid string, plan *s
 	// One class per pool today.
 	out := &sandboxruntimes.File{SandboxClasses: []sandboxruntimes.Class{class}}
 	if incomplete != nil {
-		return out, fmt.Errorf("%w: %w", errIncomplete, incomplete)
+		return out, built, fmt.Errorf("%w: %w", errIncomplete, incomplete)
 	}
-	return out, nil
+	return out, built, nil
 }
 
 // versionAttrs returns the attributes of v's runtime: architecture and the
@@ -402,8 +408,9 @@ func (s *workerSandboxSyncer) stageScratch(ctx context.Context, rec *sandboxAsse
 // in the cache before the previous default is unlinked; a restorable version
 // once per atelet process (see stageScratch).
 func (s *workerSandboxSyncer) ensureMicroVMAssets(ctx context.Context, uid string, v hashedVersion) error {
+	recKey := assetRecordKey(v.rec)
 	s.mu.Lock()
-	verified := s.verifiedBundles[v.hash]
+	verified := s.verifiedBundles[recKey]
 	s.mu.Unlock()
 	switch {
 	case v.isDefault:
@@ -420,7 +427,7 @@ func (s *workerSandboxSyncer) ensureMicroVMAssets(ctx context.Context, uid strin
 		return nil
 	}
 	s.mu.Lock()
-	s.verifiedBundles[v.hash] = true
+	s.verifiedBundles[recKey] = true
 	s.mu.Unlock()
 	return nil
 }
@@ -437,9 +444,10 @@ func (s *workerSandboxSyncer) gvisorCPUFeatures(ctx context.Context, uid string,
 	if digest == "" {
 		return "", fmt.Errorf("%w: gvisor version has no %q asset", errPermanent, gvisorAssetName)
 	}
+	recKey := assetRecordKey(v.rec)
 	s.mu.Lock()
 	mask, probed := s.cpuFeatures[digest]
-	verified := s.verifiedBundles[v.hash]
+	verified := s.verifiedBundles[recKey]
 	s.mu.Unlock()
 	if v.isDefault {
 		if err := s.stageDefault(ctx, uid, v); err != nil {
@@ -454,7 +462,7 @@ func (s *workerSandboxSyncer) gvisorCPUFeatures(ctx context.Context, uid string,
 			return "", err
 		}
 		s.mu.Lock()
-		verified = verified || s.verifiedBundles[v.hash]
+		verified = verified || s.verifiedBundles[recKey]
 		s.mu.Unlock()
 	}
 	if !verified {
@@ -465,7 +473,7 @@ func (s *workerSandboxSyncer) gvisorCPUFeatures(ctx context.Context, uid string,
 		done()
 	}
 	s.mu.Lock()
-	s.verifiedBundles[v.hash] = true
+	s.verifiedBundles[recKey] = true
 	s.mu.Unlock()
 	return mask, nil
 }
@@ -506,10 +514,10 @@ func (s *workerSandboxSyncer) probeCPUFeatures(ctx context.Context, digest strin
 		}
 		s.mu.Lock()
 		s.cpuFeatures[digest] = mask
-		// Record the single-asset bundle hash so restorable bundles with only
-		// the gVisor asset skip a second stageScratch in gvisorCPUFeatures,
-		// while multi-asset bundles still verify their extra assets.
-		s.verifiedBundles[bundleHash(gvisorRec)] = true
+		// Record the single-asset record so restorable bundles with only the
+		// gVisor asset skip a second stageScratch in gvisorCPUFeatures, while
+		// multi-asset bundles or changed URLs still verify their assets.
+		s.verifiedBundles[assetRecordKey(gvisorRec)] = true
 		s.mu.Unlock()
 		return mask, nil
 	})
@@ -605,6 +613,19 @@ func bundleHash(rec *sandboxAssetsRecord) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// assetRecordKey hashes rec including its asset URLs and archivePaths so
+// verifiedBundles distinguishes mirror changes that share a bundleHash.
+func assetRecordKey(rec *sandboxAssetsRecord) string {
+	lines := make([]string, 0, len(rec.Assets)+1)
+	lines = append(lines, "class="+rec.SandboxClass)
+	for name, a := range rec.Assets {
+		lines = append(lines, "asset/"+name+"="+a.SHA256+"\x00"+a.URL+"\x00"+a.ArchivePath)
+	}
+	slices.Sort(lines[1:])
+	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	return hex.EncodeToString(sum[:])
+}
+
 // syncPod writes pod's sandbox runtimes file:
 //   - plan: resolve the pool's config and its versions for this node
 //   - hash: hash each version's runtime, and make each resolvable by its
@@ -639,7 +660,7 @@ func (s *workerSandboxSyncer) syncPod(ctx context.Context, pod *corev1.Pod) (k8s
 		return related, err
 	}
 	uid := string(pod.UID)
-	want, buildErr := s.buildFile(ctx, uid, plan, hashed)
+	want, built, buildErr := s.buildFile(ctx, uid, plan, hashed)
 	if buildErr != nil && !errors.Is(buildErr, errIncomplete) {
 		return related, buildErr
 	}
@@ -653,14 +674,13 @@ func (s *workerSandboxSyncer) syncPod(ctx context.Context, pod *corev1.Pod) (k8s
 	// failed before the write left the previous entry, and one that wrote
 	// a partial file names only the runtimes in it. One class per pool
 	// today; a pool that runs several will yield one plan per class here.
-	written := writtenVersions(hashed, want)
-	if err := s.index.register(uid, advertisedClass{class: plan.sandboxClass, config: plan.config, hashed: written}); err != nil {
+	if err := s.index.register(uid, advertisedClass{class: plan.sandboxClass, config: plan.config, hashed: built}); err != nil {
 		return related, err
 	}
 	// Only now, with the file naming its defaults, each linked into its
 	// directory by the build.
 	var defaults []string
-	for _, v := range written {
+	for _, v := range built {
 		if v.isDefault {
 			defaults = append(defaults, v.hash)
 		}
@@ -669,25 +689,6 @@ func (s *workerSandboxSyncer) syncPod(ctx context.Context, pod *corev1.Pod) (k8s
 		return related, err
 	}
 	return related, buildErr
-}
-
-// writtenVersions returns the versions of hashed whose runtime file names,
-// in hashed's order: every version whose attributes were built.
-func writtenVersions(hashed []hashedVersion, file *sandboxruntimes.File) []hashedVersion {
-	written := make(map[string]bool, len(hashed))
-	for _, c := range file.SandboxClasses {
-		written[c.DefaultRuntime.Version[hardware.AttrSandboxBundleHash]] = true
-		for _, rt := range c.RestorableRuntimes {
-			written[rt.Version[hardware.AttrSandboxBundleHash]] = true
-		}
-	}
-	out := make([]hashedVersion, 0, len(hashed))
-	for _, v := range hashed {
-		if written[v.hash] {
-			out = append(out, v)
-		}
-	}
-	return out
 }
 
 // write replaces the pod's file if its content changed. The build created

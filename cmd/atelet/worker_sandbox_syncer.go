@@ -143,8 +143,10 @@ type workerSandboxSyncer struct {
 	// cpuFeatures maps each gVisor asset SHA256 digest to its encoded
 	// cpu_features mask.
 	cpuFeatures map[string]string
-	// verifiedBundles holds bundle hashes whose assets have been verified in
-	// this atelet process.
+	// verifiedBundles holds assetRecordKey values whose assets have been
+	// verified in this atelet process. Keyed by full asset record (including
+	// URL and archivePath) so mirror changes on a restorable version are
+	// verified before updating the runtime index.
 	verifiedBundles map[string]bool
 	// podCancel maps each currently syncing pod UID to its cancel function
 	// so pod deletion or a config change can unblock it.

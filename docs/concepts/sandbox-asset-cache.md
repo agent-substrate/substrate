@@ -55,10 +55,13 @@ invalidates: changed content arrives under a new key.
    never advertised that runtime, which is a placement error to surface, not
    something to serve from whatever the request describes.
 3. Each asset is looked up in the cache by its sha256. A miss downloads it
-   through the object-store plugin's asset provider (anonymously from a
-   public `gs://` bucket when the plugin cannot serve it), verifies the
-   sha256 twice, extracts a gVisor release, and publishes the entry
-   atomically. Concurrent callers for one asset share one download.
+   through the object-store plugin's asset provider (or anonymously from a
+   public `gs://`, `http://`, or `https://` URL when the plugin cannot serve
+   it, or directly when `archivePath` extracts members from a tar archive),
+   verifies the sha256, extracts a gVisor release, and publishes the entry
+   atomically. Multiple `archivePath` assets sharing one URL are extracted in a
+   single streaming pass, distinct URLs download in parallel, and concurrent
+   callers for one asset share one download.
 4. The asset is **hard-linked** into the actor's `sandbox-assets/`
    directory. `Run` stages into `sandbox-assets.staging/` first and swaps the
    set in only after the actor's previous state is reset, so a failed fetch

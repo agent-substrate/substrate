@@ -296,7 +296,8 @@ func planAndBuild(s *workerSandboxSyncer, pod *corev1.Pod) (*sandboxruntimes.Fil
 	if err != nil {
 		return nil, err
 	}
-	return s.buildFile(context.Background(), string(pod.UID), plan, hashVersions(plan))
+	want, _, err := s.buildFile(context.Background(), string(pod.UID), plan, hashVersions(plan))
+	return want, err
 }
 
 func TestPlanAndBuild(t *testing.T) {
@@ -1186,6 +1187,91 @@ func TestSyncPodAdvertisesWhatItWrote(t *testing.T) {
 		}
 		if _, ok := s.index.lookup(hashOf("v1")); !ok {
 			t.Error("the runtime left out of the partial file does not resolve; it must, before the retry writes it")
+		}
+	})
+
+	t.Run("broken mirror on a second pool keeps the working pool record", func(t *testing.T) {
+		goodCfg := multiVersionConfig()
+		goodCfg.Name = "good-cfg"
+		badCfg := multiVersionConfig()
+		badCfg.Name = "bad-cfg"
+		for i := range badCfg.Spec.Versions {
+			for arch, assets := range badCfg.Spec.Versions[i].Assets {
+				for k, f := range assets {
+					f.URL = "https://broken.example/" + k
+					assets[k] = f
+				}
+				badCfg.Spec.Versions[i].Assets[arch] = assets
+			}
+		}
+
+		s := newTestSyncer(t,
+			resolvedPool("good-pool", "good-cfg"),
+			resolvedPool("bad-pool", "bad-cfg"),
+			goodCfg,
+			badCfg,
+		)
+		s.assets = &fakeAssetFetcher{
+			fn: func(_ context.Context, rec *sandboxAssetsRecord) (map[string]string, error) {
+				if strings.HasPrefix(rec.Assets[gvisorAssetName].URL, "https://broken.example/") {
+					return nil, errors.New("broken mirror")
+				}
+				return map[string]string{gvisorAssetName: rec.Assets[gvisorAssetName].SHA256}, nil
+			},
+		}
+
+		goodPod := workerPod("pod-good", "good-pool")
+		badPod := workerPod("pod-bad", "bad-pool")
+		if _, err := s.syncPod(ctx, goodPod); err != nil {
+			t.Fatalf("syncPod(goodPod): %v", err)
+		}
+		if _, err := s.syncPod(ctx, badPod); err == nil {
+			t.Fatal("syncPod(badPod) = nil, want error")
+		}
+
+		for _, ver := range []string{"v2", "v1"} {
+			rt, ok := s.index.lookup(hashOf(ver))
+			if !ok {
+				t.Fatalf("runtime %s missing from index", ver)
+			}
+			if got := rt.rec.Assets[gvisorAssetName].URL; strings.HasPrefix(got, "https://broken.example/") {
+				t.Errorf("runtime %s URL = %q, want working mirror kept", ver, got)
+			}
+		}
+	})
+
+	t.Run("second same-hash version succeeds after first fails and updates index", func(t *testing.T) {
+		cfg := multiVersionConfig()
+		// Add a second restorable version sharing v1's digest with a working URL,
+		// and point v1 at a broken URL.
+		v1Copy := *cfg.Spec.Versions[1].DeepCopy()
+		v1Copy.Name = "v1-mirror"
+		cfg.Spec.Versions[1].Assets[runtime.GOARCH][gvisorAssetName] = atev1.AssetFile{
+			URL:    "https://broken.example/v1",
+			SHA256: cfg.Spec.Versions[1].Assets[runtime.GOARCH][gvisorAssetName].SHA256,
+		}
+		cfg.Spec.Versions = append(cfg.Spec.Versions, v1Copy)
+
+		s := newTestSyncer(t, resolvedPool("pool", "gvisor-release"), cfg)
+		s.assets = &fakeAssetFetcher{
+			fn: func(_ context.Context, rec *sandboxAssetsRecord) (map[string]string, error) {
+				if rec.Assets[gvisorAssetName].URL == "https://broken.example/v1" {
+					return nil, errors.New("broken mirror")
+				}
+				return map[string]string{gvisorAssetName: rec.Assets[gvisorAssetName].SHA256}, nil
+			},
+		}
+
+		if _, err := s.syncPod(ctx, pod); !errors.Is(err, errIncomplete) {
+			t.Fatalf("syncPod = %v, want errIncomplete from broken v1", err)
+		}
+		rt, ok := s.index.lookup(hashOf("v1"))
+		if !ok {
+			t.Fatal("v1 hash missing from index")
+		}
+		wantURL := v1Copy.Assets[runtime.GOARCH][gvisorAssetName].URL
+		if got := rt.rec.Assets[gvisorAssetName].URL; got != wantURL {
+			t.Errorf("index URL for v1 hash = %q, want working fallback %q", got, wantURL)
 		}
 	})
 }

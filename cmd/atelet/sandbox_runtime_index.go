@@ -20,7 +20,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"sync"
 
 	atev1 "go.ate.dev/substrate/api/infra/k8s/ate/v1"
@@ -183,10 +185,13 @@ func (x *runtimeIndex) writeIndex(extraHash string, extra *indexedRuntime) error
 
 // register records what the worker pod advertises, replacing what it
 // advertised before, and makes each runtime resolvable by its hash. The
-// syncer calls it once the pod's file is written, so a worker's entry says
-// what the file the worker registers from says; the hashes themselves are
-// registered earlier through registerRuntimes. It fails only if a runtime
-// not yet indexed cannot be persisted.
+// syncer calls it once buildFile has verified the versions and the pod's file
+// is written, so a worker's entry says what the file the worker registers
+// from says; new hashes are also registered earlier through registerRuntimes.
+// When a hash is already indexed with a different asset record, register
+// replaces it if it belongs to the same config or no other registered worker
+// still advertises the previous config for that hash. It fails only if a
+// runtime change cannot be persisted.
 func (x *runtimeIndex) register(podUID string, advertised ...advertisedClass) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -195,16 +200,17 @@ func (x *runtimeIndex) register(podUID string, advertised ...advertisedClass) er
 		cr := &classRuntime{config: a.config}
 		seen := make(map[string]bool, len(a.hashed))
 		for _, v := range a.hashed {
-			if err := x.addRuntime(a.config, v); err != nil {
-				return err
-			}
 			if v.isDefault {
 				cr.defaultHash = v.hash
 			}
-			if !seen[v.hash] {
-				seen[v.hash] = true
-				cr.hashes = append(cr.hashes, v.hash)
+			if seen[v.hash] {
+				continue
 			}
+			seen[v.hash] = true
+			if err := x.addRuntime(a.config, v, true, podUID); err != nil {
+				return err
+			}
+			cr.hashes = append(cr.hashes, v.hash)
 		}
 		wr.classes[a.class] = cr
 	}
@@ -213,31 +219,40 @@ func (x *runtimeIndex) register(podUID string, advertised ...advertisedClass) er
 }
 
 // registerRuntimes makes each hashed version of config resolvable without
-// changing what any worker advertises. The syncer calls it the moment a
-// SandboxConfig or WorkerPool changes, ahead of the jittered sync that
-// rewrites the files, so the index knows a config's runtimes as soon as the
-// listers do, and a request for the new default that arrives within that
-// delay resolves (see enqueuePool). It fails only if a runtime not yet
-// indexed cannot be persisted; the ones before it are indexed.
+// changing what any worker advertises or overwriting hashes already indexed.
+// The syncer calls it before staging (when a SandboxConfig or WorkerPool
+// changes, ahead of the jittered sync that rewrites the files), so a new hash
+// resolves right away while an unverified mirror cannot clobber a working
+// pool's record. It fails only if a runtime not yet indexed cannot be
+// persisted; the ones before it are indexed.
 func (x *runtimeIndex) registerRuntimes(config string, hashed []hashedVersion) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	seen := make(map[string]bool, len(hashed))
 	for _, v := range hashed {
-		if err := x.addRuntime(config, v); err != nil {
+		if seen[v.hash] {
+			continue
+		}
+		seen[v.hash] = true
+		if err := x.addRuntime(config, v, false, ""); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// addRuntime records v under its hash, unless the hash is already known,
-// persisting the index first when it has a path. The hash covers every
-// asset's name and digest, so two versions with one hash differ at most in
-// where identical bytes are fetched from; keeping the first keeps the version
-// the file was built from. Called with mu held.
-func (x *runtimeIndex) addRuntime(config string, v hashedVersion) error {
-	if _, ok := x.runtimes[v.hash]; ok {
-		return nil
+// addRuntime records v under its hash, persisting the index first when it has
+// a path. When replace is false (registerRuntimes, before staging), an
+// existing entry is kept. When replace is true (register, after buildFile), a
+// changed asset record replaces the stored entry when it belongs to the same
+// config or no other registered worker still advertises the previous config
+// for this hash, letting mirror updates and URL rollbacks take effect without
+// cross-pool clobbering. Called with mu held.
+func (x *runtimeIndex) addRuntime(config string, v hashedVersion, replace bool, podUID string) error {
+	if cur, ok := x.runtimes[v.hash]; ok {
+		if !replace || sandboxAssetsRecordEqual(cur.rec, v.rec) || !x.canReplaceRuntime(podUID, cur.config, config, v.hash) {
+			return nil
+		}
 	}
 	rt := &indexedRuntime{rec: v.rec, config: config, version: v.name}
 	if x.path != "" {
@@ -247,6 +262,36 @@ func (x *runtimeIndex) addRuntime(config string, v hashedVersion) error {
 	}
 	x.runtimes[v.hash] = rt
 	return nil
+}
+
+// canReplaceRuntime reports whether a post-build registration for nextConfig
+// on podUID may replace an existing entry owned by prevConfig. Called with mu
+// held.
+func (x *runtimeIndex) canReplaceRuntime(podUID, prevConfig, nextConfig, hash string) bool {
+	if prevConfig == nextConfig {
+		return true
+	}
+	for uid, wr := range x.workers {
+		if uid == podUID {
+			continue
+		}
+		for _, cr := range wr.classes {
+			if cr.config == prevConfig && slices.Contains(cr.hashes, hash) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func sandboxAssetsRecordEqual(a, b *sandboxAssetsRecord) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.SandboxClass == b.SandboxClass && maps.Equal(a.Assets, b.Assets)
 }
 
 // forget drops what the worker pod advertised. The runtimes themselves stay
