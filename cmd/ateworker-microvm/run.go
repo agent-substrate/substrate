@@ -749,11 +749,10 @@ func (s *AteWorkerService) stageMergedRootfs(ctx context.Context, rr resolvedRun
 
 // kernelParams returns the guest kernel params
 func (s *AteWorkerService) kernelParams() string {
-	kparams := kata.BaseKernelParams
 	if s.guestDebug {
-		kparams = kata.WithAgentDebug(kparams)
+		return kata.WithAgentDebug(kata.BaseKernelParams)
 	}
-	return kparams
+	return kata.WithAgentWarnLog(kata.BaseKernelParams)
 }
 
 // resolveGuestMemMiB returns the micro-VM guest RAM (MiB) for an actor's declared
