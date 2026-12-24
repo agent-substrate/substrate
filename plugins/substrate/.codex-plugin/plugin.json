@@ -1,0 +1,47 @@
+{
+  "name": "substrate",
+  "version": "0.1.0",
+  "description": "Install, operate, and develop Agent Substrate: kind/GKE install, kubectl-ate and actor workflows, plus project troubleshooting and contributor skills.",
+  "author": {
+    "name": "Agent Substrate",
+    "url": "https://ate.dev/"
+  },
+  "homepage": "https://ate.dev/",
+  "repository": "https://github.com/agent-substrate/substrate",
+  "license": "Apache-2.0",
+  "keywords": [
+    "agent-substrate",
+    "substrate",
+    "kubernetes",
+    "sandbox",
+    "gvisor",
+    "microvm",
+    "actors",
+    "kubectl-ate",
+    "coding-agents"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Agent Substrate",
+    "shortDescription": "Install and operate Agent Substrate on Kubernetes",
+    "longDescription": "Agent Substrate is a zero-trust runtime that multiplexes sandboxed actors onto warm Kubernetes worker pods with gVisor or microVM isolation.\n\nThis plugin teaches coding agents how to install Substrate (kind or GKE), drive day-to-day actor workflows with kubectl-ate, call the control-plane API, develop in this repository, and troubleshoot stuck actors or failed installs. It packages the project's existing operator and contributor skills alongside install and lifecycle guidance grounded in the real docs and CLI.",
+    "developerName": "Agent Substrate",
+    "category": "Coding",
+    "capabilities": [
+      "Cluster install and teardown",
+      "Actor lifecycle management",
+      "kubectl-ate CLI and gRPC API guidance",
+      "Operator troubleshooting",
+      "Contributor workflows"
+    ],
+    "websiteURL": "https://ate.dev/",
+    "defaultPrompt": [
+      "Install Agent Substrate on a local kind cluster and run the counter demo.",
+      "Create, resume, and proxy an actor with kubectl-ate.",
+      "Troubleshoot an actor stuck in CRASHED or RESUMING."
+    ],
+    "brandColor": "#63d76c",
+    "composerIcon": "./assets/logo.png",
+    "logo": "./assets/logo.png"
+  }
+}
