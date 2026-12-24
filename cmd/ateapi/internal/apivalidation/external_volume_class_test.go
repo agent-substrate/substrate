@@ -35,6 +35,13 @@ func TestValidateCreateExternalVolumeClassRequest(t *testing.T) {
 	}{{
 		name: "valid",
 	}, {
+		name:   "default capacity",
+		mutate: func(c *ateapi.ExternalVolumeClass) { c.DefaultCapacityBytes = 10 << 30 },
+	}, {
+		name:   "negative default capacity",
+		mutate: func(c *ateapi.ExternalVolumeClass) { c.DefaultCapacityBytes = -1 },
+		want:   field.ErrorList{field.Invalid(evc.Child("default_capacity_bytes"), nil, "").WithOrigin("minimum")},
+	}, {
 		name:   "missing csi backend",
 		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi = nil },
 		want:   field.ErrorList{field.Invalid(evc, "", "").WithOrigin("union")},

@@ -989,21 +989,23 @@ func TestResolveExternalVolumeClass(t *testing.T) {
 	}
 
 	for _, tt := range []struct {
-		name             string
-		tmpl             *ateapi.ExternalVolumeTemplate
-		classes          *fakeExternalVolumeClassGetter
-		wantCode         codes.Code
-		wantErr          error
-		wantDriver       string
-		wantParams       map[string]string
-		wantMountOptions []string
+		name                string
+		tmpl                *ateapi.ExternalVolumeTemplate
+		classes             *fakeExternalVolumeClassGetter
+		wantCode            codes.Code
+		wantErr             error
+		wantDriver          string
+		wantParams          map[string]string
+		wantMountOptions    []string
+		wantDefaultCapacity int64
 	}{
 		{
-			name: "ExternalVolumeClass resolves CsiDriver, parameters, and mount options",
+			name: "ExternalVolumeClass resolves CsiDriver, parameters, mount options, and default capacity",
 			tmpl: evcTmpl,
 			classes: &fakeExternalVolumeClassGetter{
 				classes: map[string]*ateapi.ExternalVolumeClass{
 					"gold": {
+						DefaultCapacityBytes: 10 << 30,
 						Csi: &ateapi.CsiExternalVolumeClass{
 							CsiDriver:    &ateapi.ObjectRef{Name: "csi-standard"},
 							Parameters:   map[string]string{"tier": "gold"},
@@ -1015,10 +1017,11 @@ func TestResolveExternalVolumeClass(t *testing.T) {
 					"csi-standard": {DriverName: "mock-standard"},
 				},
 			},
-			wantCode:         codes.OK,
-			wantDriver:       "mock-standard",
-			wantParams:       map[string]string{"tier": "gold"},
-			wantMountOptions: []string{"nfsvers=4.1", "noatime"},
+			wantCode:            codes.OK,
+			wantDriver:          "mock-standard",
+			wantParams:          map[string]string{"tier": "gold"},
+			wantMountOptions:    []string{"nfsvers=4.1", "noatime"},
+			wantDefaultCapacity: 10 << 30,
 		},
 		{
 			name:     "missing ExternalVolumeClass returns FailedPrecondition",
@@ -1097,6 +1100,9 @@ func TestResolveExternalVolumeClass(t *testing.T) {
 			}
 			if diff := cmp.Diff(tt.wantMountOptions, got.mountOptions); diff != "" {
 				t.Errorf("mountOptions mismatch (-want +got):\n%s", diff)
+			}
+			if got.defaultCapacityBytes != tt.wantDefaultCapacity {
+				t.Errorf("defaultCapacityBytes = %d, want %d", got.defaultCapacityBytes, tt.wantDefaultCapacity)
 			}
 		})
 	}
@@ -1188,6 +1194,69 @@ func TestActorVolumesFromExternalVolumeClass(t *testing.T) {
 			t.Errorf("provisionActorVolumes() error = %v, want FailedPrecondition", err)
 		}
 	})
+}
+
+func TestProvisionActorVolumesCapacity(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name             string
+		templateCapacity int64
+		classDefault     int64
+		want             int64
+	}{
+		{
+			name:             "template capacity wins over the class default",
+			templateCapacity: 2 << 30,
+			classDefault:     10 << 30,
+			want:             2 << 30,
+		},
+		{
+			name:         "class default sizes a volume whose template omits capacity",
+			classDefault: 10 << 30,
+			want:         10 << 30,
+		},
+		{
+			name: "neither set leaves the size to the driver",
+			want: 0,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tmpl := &ateapi.ActorTemplate{Volumes: []*ateapi.Volume{{
+				Name: "data-vol",
+				External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
+					ExternalVolumeClass: &ateapi.ObjectRef{Name: "gold"},
+					CapacityBytes:       tt.templateCapacity,
+				}},
+			}}}
+			classes := &fakeExternalVolumeClassGetter{
+				classes: map[string]*ateapi.ExternalVolumeClass{
+					"gold": {
+						DefaultCapacityBytes: tt.classDefault,
+						Csi:                  &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-standard"}},
+					},
+				},
+				drivers: map[string]*ateapi.CsiDriver{"csi-standard": {DriverName: "mock-standard"}},
+			}
+			persistence := newTestPersistence(t)
+			actor := volumeTestActorWith(recordedVolume(volumeTestActor(), "data-vol"))
+			evName := actor.GetStatus().GetExternalVolumes()[0].GetExternalVolume().GetName()
+			if _, err := persistence.CreateExternalVolume(ctx, bareRecord(evName)); err != nil {
+				t.Fatalf("CreateExternalVolume failed: %v", err)
+			}
+			plugin := &trackingVolumePlugin{VolumePluginControlPlane: volume.NewMockVolumePlugin()}
+			registry := &mockPluginRegistry{plugins: map[string]volume.VolumePluginControlPlane{"mock-standard": plugin}}
+
+			if _, err := provisionActorVolumes(ctx, registry, classes, persistence, actor, tmpl); err != nil {
+				t.Fatalf("provisionActorVolumes() failed: %v", err)
+			}
+			if len(plugin.createdReqs) != 1 {
+				t.Fatalf("CreateVolume called %d times, want 1", len(plugin.createdReqs))
+			}
+			if got := plugin.createdReqs[0].CapacityBytes; got != tt.want {
+				t.Errorf("CreateVolume CapacityBytes = %d, want %d", got, tt.want)
+			}
+		})
+	}
 }
 
 func TestLegacyStorageClassTemplateLifecycle(t *testing.T) {

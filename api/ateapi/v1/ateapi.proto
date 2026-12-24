@@ -2113,9 +2113,11 @@ message DurableDirVolumeSource {}
 // ExternalVolumeTemplate provisions an external volume per actor; the volume
 // lives only as long as the actor.
 message ExternalVolumeTemplate {
-  // capacity_bytes is the size of the volume to create, in bytes. Required.
+  // capacity_bytes is the size of the volume to create, in bytes. When
+  // omitted, the volume gets its class's `default_capacity_bytes`; if the class
+  // sets none, the driver chooses the size.
   //
-  // +k8s:required
+  // +k8s:optional
   // +k8s:minimum=1
   int64 capacity_bytes = 1;
 
@@ -2151,6 +2153,14 @@ message ExternalVolumeClass {
   // +k8s:optional
   // +k8s:unionMember
   CsiExternalVolumeClass csi = 2;
+
+  // `default_capacity_bytes` is the size of volumes this class provisions when
+  // their template omits `capacity_bytes`, in bytes. When unset, the driver
+  // chooses the size, which suits drivers that ignore capacity.
+  //
+  // +k8s:optional
+  // +k8s:minimum=1
+  int64 default_capacity_bytes = 3;
 }
 
 // CsiExternalVolumeClass holds CSI-specific provisioning settings for an
