@@ -83,6 +83,30 @@ Run every step from this shell. A record holds no database connection strings: w
 
 Keep `old.yaml` as it is, for rollback. With prebuilt images, `new.yaml` now names the new tag. From source, the checkout you run from decides the release.
 
+For an upgrade from v1.0.0 or later, run the check before each manual step.
+Set `STEP` to the command you plan to run:
+
+```bash
+STEP=podcertificate-controller # then atelet, worker-pools, apiserver,
+                               # ate-controller, atenet, sandboxconfig, ate-system
+go run ./cmd/ate-setup upgrade check \
+  --from-config ~/ate-upgrade/old.yaml \
+  --config ~/ate-upgrade/new.yaml \
+  --step "$STEP"
+```
+
+`ready` means both records came from successful runs, name the selected
+cluster, describe a supported release transition, and show that the earlier
+workloads have reached the target release and finished rolling out. It also
+checks that WorkerPool Deployments are not paused before the control-plane
+steps. `blocked` identifies conflicting evidence, an unsupported transition,
+or an unfinished rollout. `unknown` lists missing evidence. Images that do not
+carry the configured release tag are unknown. Both `blocked` and `unknown`
+exit nonzero. Pass `-o json` for machine-readable output. The check reads the
+cluster but makes no changes. The `ate-system` check remains unknown because
+Kubernetes does not retain evidence that the preceding `sandboxconfig` command
+completed; confirm step 4d before continuing.
+
 > [!CAUTION]
 > Do not run `ate-setup setup csi` or `ate-setup delete` during the upgrade, or `ate-setup deploy ate-system` before step 4e. They change components out of upgrade order.
 
