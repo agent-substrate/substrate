@@ -37,13 +37,14 @@ func isSnapshotDataFile(name string, includeMemory bool) bool {
 // tar archives in a scratch restoreDir once an eager ("Copy") restore has
 // finished reading guest memory.
 func dropStagedMemoryImage(ctx context.Context, restoreDir string) {
-	targets := snapshotcache.FindFiles(restoreDir, func(name string) bool {
+	dir := snapshotcache.OpenDir(restoreDir, func(name string) bool {
 		return isSnapshotDataFile(name, true)
 	})
-	if len(targets) == 0 {
+	if dir == nil {
 		return
 	}
-	if snapshotcache.DropFiles(targets) {
+	defer func() { _ = dir.Close() }()
+	if dir.Drop() {
 		slog.InfoContext(ctx, "dropped the staged memory image (eager restore needs no merge base)")
 	}
 }
@@ -52,11 +53,14 @@ func dropStagedMemoryImage(ctx context.Context, restoreDir string) {
 // while the caller holds the actor lock, then evicts their clean pages from the
 // host page cache in the background.
 func dropActorSnapshotCacheAsync(restoreDir string, includeMemory bool) {
-	targets := snapshotcache.FindFiles(restoreDir, func(name string) bool {
+	dir := snapshotcache.OpenDir(restoreDir, func(name string) bool {
 		return isSnapshotDataFile(name, includeMemory)
 	})
-	if len(targets) == 0 {
+	if dir == nil {
 		return
 	}
-	go snapshotcache.EvictWithRetries(targets)
+	go func() {
+		defer func() { _ = dir.Close() }()
+		dir.EvictWithRetries(context.Background())
+	}()
 }
