@@ -66,7 +66,7 @@ func (w *ActorWorkflow) DeleteActor(ctx context.Context, actorRef resources.Acto
 		atletTerminatedErr = fmt.Errorf("while terminating atelet: %w", err)
 		errs = append(errs, atletTerminatedErr)
 	}
-	if err := w.ensureVolumesDetachedForDelete(ctx, actor, actorTemplate); err != nil {
+	if err := w.ensureVolumesDetached(ctx, actor, cleanupTemplate(actor, actorTemplate), "DetachVolumesForDelete", ateattr.OperationDelete); err != nil {
 		volumesDetachedErr = fmt.Errorf("while detaching volumes: %w", err)
 		errs = append(errs, volumesDetachedErr)
 	}
@@ -149,7 +149,18 @@ func (w *ActorWorkflow) ensureAteletTerminated(ctx context.Context, actorRef res
 		return err
 	}
 	var workloadSpec *ateletpb.WorkloadSpec
-	if actorTemplate != nil {
+	switch {
+	case actorTemplate == nil:
+		slog.WarnContext(ctx, "actor template not found, constructing fallback workload spec for atelet terminate",
+			slog.String("actor", actorRef.Name),
+			slog.String("templateAtespace", actor.GetActorTemplate().GetAtespace()),
+			slog.String("templateName", actor.GetActorTemplate().GetName()))
+	case validateExternalVolumeNames(actor, actorTemplate) != nil:
+		slog.WarnContext(ctx, "actor template external volumes do not match the actor, constructing fallback workload spec for atelet terminate",
+			slog.String("actor", actorRef.Name),
+			slog.String("templateAtespace", actor.GetActorTemplate().GetAtespace()),
+			slog.String("templateName", actor.GetActorTemplate().GetName()))
+	default:
 		spec, err := workloadSpecFromActorTemplate(actorTemplate, volumes, nil)
 		switch {
 		case errors.Is(err, errVolumeNotProvisioned):
@@ -162,16 +173,19 @@ func (w *ActorWorkflow) ensureAteletTerminated(ctx context.Context, actorRef res
 		default:
 			workloadSpec = spec
 		}
-	} else {
-		slog.WarnContext(ctx, "actor template not found, constructing fallback workload spec for atelet terminate",
-			slog.String("actor", actorRef.Name),
-			slog.String("templateAtespace", actor.GetActorTemplate().GetAtespace()),
-			slog.String("templateName", actor.GetActorTemplate().GetName()))
 	}
 	if workloadSpec == nil {
 		// The fallback spec carries the external volumes still recorded for
-		// the actor, so atelet can unmount them on the node.
+		// the actor so atelet can unmount them, plus container identities from
+		// the template so runtimes can clean up container cgroups without
+		// using mismatched volume mounts.
 		workloadSpec = fallbackWorkloadSpec(volumes)
+		for _, ctr := range actorTemplate.GetContainers() {
+			workloadSpec.Containers = append(workloadSpec.Containers, &ateletpb.Container{
+				Name:  ctr.GetName(),
+				Image: ctr.GetImage(),
+			})
+		}
 	}
 
 	req := &ateletpb.TerminateRequest{
@@ -195,12 +209,19 @@ func (w *ActorWorkflow) ensureAteletTerminated(ctx context.Context, actorRef res
 	return nil
 }
 
-// fallbackWorkloadSpec is the spec to terminate an actor with when its template
-// cannot be resolved, whether deleted or never readable from the caller. Only
-// the external volumes recorded on the actor are carried, because atelet still
-// unmounts them from the node. A volume with no CSI volume was never
-// provisioned (e.g. the actor failed while PENDING), so there is nothing
-// mounted to name.
+// cleanupTemplate returns actorTemplate when its external volumes still match
+// actor, and nil otherwise so detach falls back to all provisioned volumes.
+func cleanupTemplate(actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate) *ateapi.ActorTemplate {
+	if actorTemplate == nil || validateExternalVolumeNames(actor, actorTemplate) != nil {
+		return nil
+	}
+	return actorTemplate
+}
+
+// fallbackWorkloadSpec builds a terminate spec from the actor's provisioned
+// external volumes when its template is missing or no longer matches them. A
+// volume with no CSI volume was never provisioned, so there is nothing mounted
+// to name.
 func fallbackWorkloadSpec(volumes []actorVolume) *ateletpb.WorkloadSpec {
 	// Given that external volumes has been in the codebase for a while and
 	// its preview-ness is solely around the API, and that the impact of
@@ -222,23 +243,6 @@ func fallbackWorkloadSpec(volumes []actorVolume) *ateletpb.WorkloadSpec {
 		})
 	}
 	return spec
-}
-
-// ensureVolumesDetachedForDelete detaches external volumes.
-func (w *ActorWorkflow) ensureVolumesDetachedForDelete(ctx context.Context, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate) (err error) {
-	ctx, done := stepSpan(ctx, "DetachVolumesForDelete")
-	defer func() { err = done(err) }()
-
-	// Given that external volumes has been in the codebase for a while and
-	// its preview-ness is solely around the API, and that the impact of
-	// disabling the gate while in use would be an orphaned volume
-	// attachment, we are NOT checking the ExternalVolumes gate in the
-	// delete/suspend path.
-	volumes, err := resolveActorVolumes(ctx, w.store, actor)
-	if err != nil {
-		return err
-	}
-	return detachActorVolumes(ctx, w.pluginRegistry, actor, volumes, actorTemplate, "delete")
 }
 
 // ensureWorkerReleased releases the worker assigned to the actor. An actor

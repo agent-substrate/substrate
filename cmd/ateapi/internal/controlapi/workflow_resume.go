@@ -117,6 +117,12 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 	default:
 		return nil, false, apierror.FailedPrecondition("Actor %s cannot be resumed from %v", actorRef, state)
 	}
+	// A deleted template can be recreated under the same name without an
+	// UpdateActor. Reject mismatched external volume declarations before
+	// provisioning volumes or booking a worker.
+	if err := validateExternalVolumeNames(actor, actorTemplate); err != nil {
+		return nil, false, err
+	}
 	var created *ateapi.Actor
 	var volumes []actorVolume
 	if created, volumes, err = w.ensureVolumesCreated(leaseCtx, actorRef, actor, actorTemplate); err != nil {

@@ -17,21 +17,27 @@ package controlapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store/storetest"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/objectstore/objectstoretest"
 	"go.ate.dev/substrate/internal/objectstoreplugin/objectstoreplugintest"
+	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/volume"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/testing/protocmp"
 )
 
 func TestDeleteActorWorkflow_ExecutionPaths(t *testing.T) {
@@ -802,5 +808,341 @@ func TestEnsureWorkerReleased_RecreatedActorKeepsAssignment(t *testing.T) {
 	}
 	if got := mustReadActor(t, ctx, persistence, actorRef).GetStatus().GetWorkerAssignment().GetWorker().GetName(); got != wantWorker {
 		t.Errorf("status.worker_assignment names %q, want %q", got, wantWorker)
+	}
+}
+
+type deleteStepStore struct {
+	store.Interface
+	actor     *ateapi.Actor
+	volumes   map[resources.ExternalVolumeRef]*ateapi.ExternalVolume
+	templates map[resources.ActorTemplateRef]*ateapi.ActorTemplate
+}
+
+func (s *deleteStepStore) AcquireLease(ctx context.Context, _ string) (*store.Lease, error) {
+	return store.NewLease(ctx, func() {}), nil
+}
+
+func (s *deleteStepStore) MarkActorForDeletion(_ context.Context, _ resources.ActorRef, _ store.Precondition, mutate func(*ateapi.Actor) error) (*ateapi.Actor, error) {
+	if mutate != nil {
+		if err := mutate(s.actor); err != nil {
+			return nil, err
+		}
+	}
+	return proto.CloneOf(s.actor), nil
+}
+
+func (s *deleteStepStore) DeleteActor(_ context.Context, _ resources.ActorRef, _ store.Precondition) (*ateapi.Actor, error) {
+	deleted := proto.CloneOf(s.actor)
+	s.actor = nil
+	return deleted, nil
+}
+
+func (s *deleteStepStore) GetExternalVolume(_ context.Context, ref resources.ExternalVolumeRef) (*ateapi.ExternalVolume, error) {
+	v, ok := s.volumes[ref]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	return proto.CloneOf(v), nil
+}
+
+func (s *deleteStepStore) DeleteExternalVolume(_ context.Context, ref resources.ExternalVolumeRef, _ store.Precondition) (*ateapi.ExternalVolume, error) {
+	v, ok := s.volumes[ref]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	delete(s.volumes, ref)
+	return proto.CloneOf(v), nil
+}
+
+func (s *deleteStepStore) GetActorTemplate(_ context.Context, ref resources.ActorTemplateRef) (*ateapi.ActorTemplate, error) {
+	tmpl, ok := s.templates[ref]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	return proto.CloneOf(tmpl), nil
+}
+
+func TestEnsureAteletTerminated_TemplateVolumeMismatch(t *testing.T) {
+	const (
+		img      = "example.com/app:v1@sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+		actorUID = "3b9f1e77-2c4d-4a80-91be-6d5c8f0a7e21"
+	)
+	wa := wireTestAssignment()
+	wa.WorkerPodUid = testWorkerUID(wa.GetWorkerPod())
+	actor := &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: "actor-1", Uid: actorUID},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: "team-a", Name: "tmpl-1"},
+		Status: &ateapi.ActorStatus{
+			State:            ateapi.ActorState_ACTOR_STATE_DELETING,
+			AssignedNode:     wa.GetNodeName(),
+			WorkerAssignment: wa,
+		},
+	}
+	actor.Status.ExternalVolumes = []*ateapi.ActorExternalVolume{
+		recordedVolume(actor, "vol1"),
+		recordedVolume(actor, "vol2"),
+		{Name: "pending"},
+	}
+	vol1Ref := provisionedExternalVolumeRef(actor, "vol1")
+	vol2Ref := provisionedExternalVolumeRef(actor, "vol2")
+	vol1Rec := externalVolumeRecord(vol1Ref.Name, "mock", "disk-vol1", map[string]string{"server": "nfs"})
+	vol1Rec.Status.Csi.MountOptions = []string{"ro"}
+	extVol := func(name string) *ateapi.Volume {
+		return &ateapi.Volume{
+			Name: name,
+			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
+				ExternalVolumeClass: &ateapi.ObjectRef{Name: "standard"},
+				CapacityBytes:       1 << 30,
+			}},
+		}
+	}
+	wantMountedVol1 := &ateletpb.Volume{
+		Name: "vol1",
+		External: &ateletpb.ExternalVolumeSource{
+			StorageVolumeId: "disk-vol1",
+			DriverName:      "mock",
+			VolumeContext:   map[string]string{"server": "nfs"},
+			MountOptions:    []string{"ro"},
+		},
+	}
+	wantFallbackVol1 := &ateletpb.Volume{
+		Name: "vol1",
+		External: &ateletpb.ExternalVolumeSource{
+			StorageVolumeId: "disk-vol1",
+			DriverName:      "mock",
+			VolumeContext:   map[string]string{"server": "nfs"},
+		},
+	}
+	wantFallbackVol2 := &ateletpb.Volume{
+		Name:     "vol2",
+		External: &ateletpb.ExternalVolumeSource{StorageVolumeId: "disk-vol2", DriverName: "mock"},
+	}
+	wantFallbackContainers := []*ateletpb.Container{{Name: "main", Image: img}}
+
+	var maxDurableDirs []*ateapi.Volume
+	for i := range 32 {
+		maxDurableDirs = append(maxDurableDirs, &ateapi.Volume{
+			Name:       fmt.Sprintf("dir-%d", i),
+			DurableDir: &ateapi.DurableDirVolumeSource{},
+		})
+	}
+
+	for _, tc := range []struct {
+		name        string
+		dropVol1Rec bool
+		template    *ateapi.ActorTemplate
+		wantSpec    *ateletpb.WorkloadSpec
+	}{
+		{
+			name: "matching template skips unmounted provisioned volume",
+			template: &ateapi.ActorTemplate{
+				Volumes:    []*ateapi.Volume{extVol("vol1"), extVol("vol2"), extVol("pending")},
+				Containers: []*ateapi.Container{{Name: "main", Image: img, VolumeMounts: []*ateapi.VolumeMount{{Name: "vol1", MountPath: "/data"}}}},
+			},
+			wantSpec: &ateletpb.WorkloadSpec{
+				Containers: []*ateletpb.Container{{Name: "main", Image: img, VolumeMounts: []*ateletpb.VolumeMount{{Name: "vol1", MountPath: "/data"}}}},
+				Volumes:    []*ateletpb.Volume{wantMountedVol1},
+			},
+		},
+		{
+			name:     "missing template",
+			template: nil,
+			wantSpec: &ateletpb.WorkloadSpec{Volumes: []*ateletpb.Volume{wantFallbackVol1, wantFallbackVol2}},
+		},
+		{
+			name:        "mounted volume record missing preserves container names",
+			dropVol1Rec: true,
+			template: &ateapi.ActorTemplate{
+				Volumes:    []*ateapi.Volume{extVol("vol1"), extVol("vol2"), extVol("pending")},
+				Containers: []*ateapi.Container{{Name: "main", Image: img, VolumeMounts: []*ateapi.VolumeMount{{Name: "vol1", MountPath: "/data"}}}},
+			},
+			wantSpec: &ateletpb.WorkloadSpec{
+				Containers: wantFallbackContainers,
+				Volumes:    []*ateletpb.Volume{wantFallbackVol2},
+			},
+		},
+		{
+			name: "removed external volume",
+			template: &ateapi.ActorTemplate{
+				Containers: []*ateapi.Container{{Name: "main", Image: img}},
+			},
+			wantSpec: &ateletpb.WorkloadSpec{
+				Containers: wantFallbackContainers,
+				Volumes:    []*ateletpb.Volume{wantFallbackVol1, wantFallbackVol2},
+			},
+		},
+		{
+			name: "external volume changed to durableDir",
+			template: &ateapi.ActorTemplate{
+				Volumes:    []*ateapi.Volume{{Name: "vol1", DurableDir: &ateapi.DurableDirVolumeSource{}}, extVol("vol2"), extVol("pending")},
+				Containers: []*ateapi.Container{{Name: "main", Image: img, VolumeMounts: []*ateapi.VolumeMount{{Name: "vol1", MountPath: "/data"}}}},
+			},
+			wantSpec: &ateletpb.WorkloadSpec{
+				Containers: wantFallbackContainers,
+				Volumes:    []*ateletpb.Volume{wantFallbackVol1, wantFallbackVol2},
+			},
+		},
+		{
+			name: "extra unprovisioned external volume",
+			template: &ateapi.ActorTemplate{
+				Volumes:    []*ateapi.Volume{extVol("vol1"), extVol("vol2"), extVol("pending"), extVol("vol3")},
+				Containers: []*ateapi.Container{{Name: "main", Image: img, VolumeMounts: []*ateapi.VolumeMount{{Name: "vol1", MountPath: "/data"}, {Name: "vol3", MountPath: "/data3"}}}},
+			},
+			wantSpec: &ateletpb.WorkloadSpec{
+				Containers: wantFallbackContainers,
+				Volumes:    []*ateletpb.Volume{wantFallbackVol1, wantFallbackVol2},
+			},
+		},
+		{
+			name: "replacement at 32-volume limit",
+			template: &ateapi.ActorTemplate{
+				Volumes:    maxDurableDirs,
+				Containers: []*ateapi.Container{{Name: "main", Image: img}},
+			},
+			wantSpec: &ateletpb.WorkloadSpec{
+				Containers: wantFallbackContainers,
+				Volumes:    []*ateletpb.Volume{wantFallbackVol1, wantFallbackVol2},
+			},
+		},
+	} {
+		for _, op := range []string{ateattr.OperationDelete, ateattr.OperationRevert} {
+			t.Run(tc.name+"/"+op, func(t *testing.T) {
+				vols := map[resources.ExternalVolumeRef]*ateapi.ExternalVolume{
+					vol2Ref: externalVolumeRecord(vol2Ref.Name, "mock", "disk-vol2", nil),
+				}
+				if !tc.dropVol1Rec {
+					vols[vol1Ref] = vol1Rec
+				}
+				w, atelet := newWireCaptureWorkflow(t, &deleteStepStore{volumes: vols})
+				err := w.ensureAteletTerminated(context.Background(), resources.ActorRefFromActor(actor), actor, tc.template, op)
+				if err != nil {
+					t.Fatalf("ensureAteletTerminated: %v", err)
+				}
+				got := atelet.terminateRequest()
+				if got == nil {
+					t.Fatal("Terminate was not sent")
+				}
+				if diff := cmp.Diff(tc.wantSpec, got.GetSpec(), protocmp.Transform()); diff != "" {
+					t.Errorf("TerminateRequest.Spec mismatch (-want +got):\n%s", diff)
+				}
+			})
+		}
+	}
+}
+
+func TestDeleteAndRevert_DetachBehavior(t *testing.T) {
+	const (
+		img      = "example.com/app:v1@sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+		actorUID = "3b9f1e77-2c4d-4a80-91be-6d5c8f0a7e21"
+	)
+	extVol := func(name string) *ateapi.Volume {
+		return &ateapi.Volume{
+			Name: name,
+			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
+				ExternalVolumeClass: &ateapi.ObjectRef{Name: "standard"},
+				CapacityBytes:       1 << 30,
+			}},
+		}
+	}
+
+	for _, tc := range []struct {
+		name            string
+		template        *ateapi.ActorTemplate
+		detachErrs      map[string]error
+		wantDetachCalls []detachCall
+		wantTermVols    []string
+	}{
+		{
+			name: "template removed external volumes detaches all provisioned",
+			template: &ateapi.ActorTemplate{
+				Metadata:   &ateapi.ResourceMetadata{Atespace: "team-a", Name: "tmpl-1"},
+				Containers: []*ateapi.Container{{Name: "main", Image: img}},
+			},
+			wantDetachCalls: []detachCall{
+				{VolumeID: "disk-vol1", Node: "node-1"},
+				{VolumeID: "disk-vol2", Node: "node-1"},
+			},
+			wantTermVols: []string{"vol1", "vol2"},
+		},
+		{
+			name: "matching template skips unmounted volume even when its detach fails",
+			template: &ateapi.ActorTemplate{
+				Metadata:   &ateapi.ResourceMetadata{Atespace: "team-a", Name: "tmpl-1"},
+				Volumes:    []*ateapi.Volume{extVol("vol1"), extVol("vol2"), extVol("pending")},
+				Containers: []*ateapi.Container{{Name: "main", Image: img, VolumeMounts: []*ateapi.VolumeMount{{Name: "vol1", MountPath: "/data"}}}},
+			},
+			detachErrs: map[string]error{
+				"disk-vol2": status.Error(codes.Unavailable, "csi unavailable"),
+			},
+			wantDetachCalls: []detachCall{
+				{VolumeID: "disk-vol1", Node: "node-1"},
+			},
+			wantTermVols: []string{"vol1"},
+		},
+	} {
+		newRig := func(t *testing.T) (*ActorWorkflow, *ateapi.Actor, *capturingAtelet, *detachDeletePlugin) {
+			t.Helper()
+			actor := &ateapi.Actor{
+				Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: "actor-1", Uid: actorUID},
+				ActorTemplate: &ateapi.ObjectRef{Atespace: "team-a", Name: "tmpl-1"},
+				Status: &ateapi.ActorStatus{
+					State:        ateapi.ActorState_ACTOR_STATE_CRASHED,
+					AssignedNode: "node-1",
+				},
+			}
+			actor.Status.ExternalVolumes = []*ateapi.ActorExternalVolume{
+				recordedVolume(actor, "vol1"),
+				recordedVolume(actor, "vol2"),
+				{Name: "pending"},
+			}
+			vol1Ref := provisionedExternalVolumeRef(actor, "vol1")
+			vol2Ref := provisionedExternalVolumeRef(actor, "vol2")
+			st := &deleteStepStore{
+				actor: proto.CloneOf(actor),
+				volumes: map[resources.ExternalVolumeRef]*ateapi.ExternalVolume{
+					vol1Ref: externalVolumeRecord(vol1Ref.Name, "mock", "disk-vol1", nil),
+					vol2Ref: externalVolumeRecord(vol2Ref.Name, "mock", "disk-vol2", nil),
+				},
+				templates: map[resources.ActorTemplateRef]*ateapi.ActorTemplate{
+					{Atespace: "team-a", Name: "tmpl-1"}: tc.template,
+				},
+			}
+			w, atelet := newWireCaptureWorkflow(t, st)
+			plugin := &detachDeletePlugin{mockDetachVolumePlugin{detachErrs: tc.detachErrs}}
+			w.pluginRegistry = &mockPluginRegistry{plugins: map[string]volume.VolumePluginControlPlane{"mock": plugin}}
+			return w, actor, atelet, plugin
+		}
+
+		for _, op := range []string{ateattr.OperationDelete, ateattr.OperationRevert} {
+			t.Run(tc.name+"/"+op, func(t *testing.T) {
+				w, actor, atelet, plugin := newRig(t)
+				var err error
+				if op == ateattr.OperationDelete {
+					_, err = w.DeleteActor(context.Background(), resources.ActorRefFromActor(actor), store.Precondition{})
+				} else {
+					err = w.ensureWorkerDiscarded(context.Background(), resources.ActorRefFromActor(actor), actor, tc.template)
+				}
+				if err != nil {
+					t.Fatalf("%s: %v", op, err)
+				}
+				if diff := cmp.Diff(tc.wantDetachCalls, plugin.detachCalls); diff != "" {
+					t.Errorf("detachCalls mismatch (-want +got):\n%s", diff)
+				}
+				req := atelet.terminateRequest()
+				if req == nil {
+					t.Fatal("Terminate was not sent")
+				}
+				var gotTermVols []string
+				for _, v := range req.GetSpec().GetVolumes() {
+					gotTermVols = append(gotTermVols, v.GetName())
+				}
+				if diff := cmp.Diff(tc.wantTermVols, gotTermVols); diff != "" {
+					t.Errorf("terminate volumes mismatch (-want +got):\n%s", diff)
+				}
+				if got := req.GetSpec().GetContainers(); len(got) != 1 || got[0].GetName() != "main" {
+					t.Errorf("terminate containers = %v, want [main]", got)
+				}
+			})
+		}
 	}
 }

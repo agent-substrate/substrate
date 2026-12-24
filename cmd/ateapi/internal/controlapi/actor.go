@@ -363,6 +363,11 @@ func (s *ServiceImpl) validatedActorMutation(ctx context.Context, mutate func(*a
 			if err := s.validateSnapshotLocationUnchanged(oldVal, newTemplate); err != nil {
 				return err
 			}
+			// Always check recorded external volumes, since the old template may
+			// have been deleted or recreated under the same name.
+			if err := validateExternalVolumeNames(oldVal, newTemplate); err != nil {
+				return err
+			}
 			oldTemplate, err := resolveActorTemplate(ctx, s.store, oldVal)
 			switch {
 			case err == nil:
@@ -370,8 +375,6 @@ func (s *ServiceImpl) validatedActorMutation(ctx context.Context, mutate func(*a
 					return err
 				}
 			case errors.Is(err, errActorTemplateNotFound):
-				// The old template is gone, so there is nothing left to
-				// compare the volume layout against.
 			default:
 				return err
 			}

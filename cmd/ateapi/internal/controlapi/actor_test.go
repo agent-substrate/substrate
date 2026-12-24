@@ -359,8 +359,8 @@ func TestUpdateActor_RepointTemplate(t *testing.T) {
 	}
 
 	// When the old template no longer exists there is nothing left to
-	// compare the volume layout against, so the repoint only requires the new
-	// ref to resolve.
+	// compare the full layout against. The external volume names must still
+	// match the actor's records.
 	orphan := storetest.MustCreateActor(t, ctx, persistence, &ateapi.Actor{
 		Metadata:      &ateapi.ResourceMetadata{Atespace: testAtespace, Name: "orphan-actor"},
 		ActorTemplate: &ateapi.ObjectRef{Atespace: testAtespace, Name: "tmpl-gone"},
@@ -1416,5 +1416,106 @@ func TestResumeActor_PreconditionCheckedUnderLease(t *testing.T) {
 	}
 	if diff := cmp.Diff(recreated, mustReadActor(t, ctx, persistence, actorRef), protocmp.Transform()); diff != "" {
 		t.Errorf("ResumeActor changed the recreated actor (-recreated +stored):\n%s", diff)
+	}
+}
+
+type templateLookupStore struct {
+	store.Interface
+	templates map[resources.ActorTemplateRef]*ateapi.ActorTemplate
+}
+
+func (s *templateLookupStore) GetActorTemplate(_ context.Context, ref resources.ActorTemplateRef) (*ateapi.ActorTemplate, error) {
+	tmpl, ok := s.templates[ref]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	return proto.CloneOf(tmpl), nil
+}
+
+func TestValidatedActorMutation_ExternalVolumeNames(t *testing.T) {
+	const pinnedImg = "example.com/app:v1@sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	buildTemplate := func(name string, externals, durableDirs []string) *ateapi.ActorTemplate {
+		tmpl := &ateapi.ActorTemplate{
+			Metadata:   &ateapi.ResourceMetadata{Atespace: testAtespace, Name: name},
+			Containers: []*ateapi.Container{{Name: "main", Image: pinnedImg}},
+		}
+		for _, v := range externals {
+			tmpl.Volumes = append(tmpl.Volumes, &ateapi.Volume{
+				Name: v,
+				External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
+					ExternalVolumeClass: &ateapi.ObjectRef{Name: "standard"},
+					CapacityBytes:       1 << 30,
+				}},
+			})
+			tmpl.Containers[0].VolumeMounts = append(tmpl.Containers[0].VolumeMounts, &ateapi.VolumeMount{Name: v, MountPath: "/" + v})
+		}
+		for _, v := range durableDirs {
+			tmpl.Volumes = append(tmpl.Volumes, &ateapi.Volume{
+				Name:       v,
+				DurableDir: &ateapi.DurableDirVolumeSource{},
+			})
+			tmpl.Containers[0].VolumeMounts = append(tmpl.Containers[0].VolumeMounts, &ateapi.VolumeMount{Name: v, MountPath: "/" + v})
+		}
+		return tmpl
+	}
+
+	for _, tc := range []struct {
+		name        string
+		recorded    []*ateapi.ActorExternalVolume
+		oldDeclared []string
+		declared    []string
+		durableDirs []string
+		recreateOld bool
+		wantCode    codes.Code
+	}{
+		{name: "missing old template, added external volume", declared: []string{"data"}, wantCode: codes.FailedPrecondition},
+		{
+			name:     "missing old template, removed provisioned external volume",
+			recorded: []*ateapi.ActorExternalVolume{{Name: "data", ExternalVolume: &ateapi.ObjectRef{Atespace: testAtespace, Name: "ev-data"}}},
+			wantCode: codes.FailedPrecondition,
+		},
+		{name: "missing old template, renamed external volume", recorded: []*ateapi.ActorExternalVolume{{Name: "data"}}, declared: []string{"cache"}, wantCode: codes.FailedPrecondition},
+		{name: "missing old template, extra external volume", recorded: []*ateapi.ActorExternalVolume{{Name: "data"}}, declared: []string{"data", "cache"}, wantCode: codes.FailedPrecondition},
+		{name: "missing old template, external changed to durableDir", recorded: []*ateapi.ActorExternalVolume{{Name: "data"}}, durableDirs: []string{"data"}, wantCode: codes.FailedPrecondition},
+		{name: "missing old template, pending volumes reordered", recorded: []*ateapi.ActorExternalVolume{{Name: "data"}, {Name: "cache"}}, declared: []string{"cache", "data"}},
+		{name: "missing old template, no external volumes"},
+		{name: "recreated old template adds volume matching target", oldDeclared: []string{"data"}, declared: []string{"data"}, recreateOld: true, wantCode: codes.FailedPrecondition},
+		{
+			name:        "recreated old template omits provisioned volume matching target",
+			recorded:    []*ateapi.ActorExternalVolume{{Name: "data", ExternalVolume: &ateapi.ObjectRef{Atespace: testAtespace, Name: "ev-data"}}},
+			recreateOld: true,
+			wantCode:    codes.FailedPrecondition,
+		},
+		{name: "recreated old template differs from target external volumes", recorded: []*ateapi.ActorExternalVolume{{Name: "data"}}, oldDeclared: []string{"other"}, declared: []string{"data"}, recreateOld: true, wantCode: codes.FailedPrecondition},
+		{
+			name:        "recreated old template matches provisioned volume",
+			recorded:    []*ateapi.ActorExternalVolume{{Name: "data", ExternalVolume: &ateapi.ObjectRef{Atespace: testAtespace, Name: "ev-data"}}},
+			oldDeclared: []string{"data"},
+			declared:    []string{"data"},
+			recreateOld: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			templates := map[resources.ActorTemplateRef]*ateapi.ActorTemplate{
+				{Atespace: testAtespace, Name: "tmpl-b"}: buildTemplate("tmpl-b", tc.declared, tc.durableDirs),
+			}
+			if tc.recreateOld {
+				templates[resources.ActorTemplateRef{Atespace: testAtespace, Name: "tmpl-a"}] = buildTemplate("tmpl-a", tc.oldDeclared, tc.durableDirs)
+			}
+			impl := newServiceImpl(&templateLookupStore{templates: templates}, testGates)
+			actor := &ateapi.Actor{
+				Metadata:      &ateapi.ResourceMetadata{Atespace: testAtespace, Name: "actor-1", Uid: "3b9f1e77-2c4d-4a80-91be-6d5c8f0a7e21", Version: 1},
+				ActorTemplate: &ateapi.ObjectRef{Atespace: testAtespace, Name: "tmpl-a"},
+				Status:        &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED, ExternalVolumes: proto.CloneOf(&ateapi.ActorStatus{ExternalVolumes: tc.recorded}).GetExternalVolumes()},
+			}
+			mutate := impl.validatedActorMutation(context.Background(), func(a *ateapi.Actor) error {
+				a.ActorTemplate = &ateapi.ObjectRef{Atespace: testAtespace, Name: "tmpl-b"}
+				return nil
+			})
+			err := mutate(actor)
+			if got := apierror.Code(err); got != tc.wantCode {
+				t.Fatalf("validatedActorMutation = %v (code %v), want %v", err, got, tc.wantCode)
+			}
+		})
 	}
 }
