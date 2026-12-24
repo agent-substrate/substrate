@@ -89,6 +89,11 @@ func TestCache_CreatedEvent(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
+	// Build the snapshot so the event has to clear it.
+	if _, err := c.Workers(); err != nil {
+		t.Fatalf("Workers: %v", err)
+	}
+
 	w := makeWorker("ns", "pod1", 1)
 	fs.send(store.WorkerEvent{Type: store.WorkerEventCreated, Worker: w})
 
@@ -111,6 +116,11 @@ func TestCache_UpdatedEvent_NewerVersionApplied(t *testing.T) {
 
 	if err := c.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
+	}
+
+	// Build the snapshot so the event has to clear it.
+	if _, err := c.Workers(); err != nil {
+		t.Fatalf("Workers: %v", err)
 	}
 
 	updated := makeWorker("ns", "pod1", 2)
@@ -171,6 +181,11 @@ func TestCache_DeletedEvent(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
+	// Build the snapshot so the event has to clear it.
+	if _, err := c.Workers(); err != nil {
+		t.Fatalf("Workers: %v", err)
+	}
+
 	// Delete events carry only the name.
 	fs.send(store.WorkerEvent{
 		Type:   store.WorkerEventDeleted,
@@ -183,6 +198,50 @@ func TestCache_DeletedEvent(t *testing.T) {
 	}, 2*time.Second)
 }
 
+func TestCache_Forget(t *testing.T) {
+	c := workercache.New(newFakeStore(makeWorker("ns", "pod1", 1)), time.Hour)
+	if err := c.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if workers, err := c.Workers(); err != nil || len(workers) != 1 {
+		t.Fatalf("Workers() = %d workers, %v; want 1, nil", len(workers), err)
+	}
+
+	c.Forget(workerName("ns", "pod1"))
+
+	if workers, err := c.Workers(); err != nil || len(workers) != 0 {
+		t.Fatalf("Workers() after Forget = %d workers, %v; want 0, nil", len(workers), err)
+	}
+}
+
+func TestCache_Workers_ReusesSliceUntilWrite(t *testing.T) {
+	c := workercache.New(newFakeStore(makeWorker("ns", "pod1", 1), makeWorker("ns", "pod2", 1)), time.Hour)
+	if err := c.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	a, err := c.Workers()
+	if err != nil {
+		t.Fatalf("Workers: %v", err)
+	}
+	b, err := c.Workers()
+	if err != nil {
+		t.Fatalf("Workers: %v", err)
+	}
+	if &a[0] != &b[0] {
+		t.Errorf("Workers() with no write between calls returned different slices")
+	}
+
+	c.Forget(workerName("ns", "pod1"))
+
+	got, err := c.Workers()
+	if err != nil {
+		t.Fatalf("Workers: %v", err)
+	}
+	if &got[0] == &a[0] {
+		t.Errorf("Workers() after a write returned the old slice")
+	}
+}
+
 func TestCache_Disconnect_ResyncsWithFreshSnapshot(t *testing.T) {
 	w1 := makeWorker("ns", "pod1", 1)
 	fs := newFakeStore(w1)
@@ -191,6 +250,11 @@ func TestCache_Disconnect_ResyncsWithFreshSnapshot(t *testing.T) {
 
 	if err := c.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
+	}
+
+	// Build the snapshot so the relist has to clear it.
+	if _, err := c.Workers(); err != nil {
+		t.Fatalf("Workers: %v", err)
 	}
 
 	// Add a worker to the store snapshot and disconnect to trigger resync.
@@ -303,6 +367,11 @@ func TestCache_Relist_RecoversFromMissedCreate(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
+	// Build the snapshot so the relist has to clear it.
+	if _, err := c.Workers(); err != nil {
+		t.Fatalf("Workers: %v", err)
+	}
+
 	// Add a worker directly to the store without sending a watch event,
 	// simulating a silent PUBLISH failure.
 	w2 := makeWorker("ns", "pod2", 1)
@@ -327,6 +396,11 @@ func TestCache_Relist_RecoversFromMissedDelete(t *testing.T) {
 
 	if err := c.Start(t.Context()); err != nil {
 		t.Fatalf("Start: %v", err)
+	}
+
+	// Build the snapshot so the relist has to clear it.
+	if _, err := c.Workers(); err != nil {
+		t.Fatalf("Workers: %v", err)
 	}
 
 	// Remove a worker from the store without a watch event,
