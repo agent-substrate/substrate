@@ -172,8 +172,10 @@ func (p failingNodePlugin) UploadSnapshot(context.Context, *objectstore.UploadSn
 
 // An object-store plugin that cannot be reached reaches ate-api-server as
 // Unavailable, which it retries, rather than Internal, which crashes the
-// actor. The upload after CheckpointWorkload is the exception: a retried
-// Checkpoint cannot redo it, so it stays Internal. Other plugin errors reach
+// actor. The upload after CheckpointWorkload is the exception: a refused upload
+// stays Internal, and for one that hits an unavailable plugin Checkpoint returns
+// Unavailable once the snapshot is kept on the node. This test runs the upload
+// alone, so it expects Internal for both. Other plugin errors reach
 // ate-api-server as Internal.
 func TestObjectStorePluginErrorCodeThroughAtelet(t *testing.T) {
 	uri, err := resources.ParseSnapshotURI(pausedSnapshotURI)
@@ -438,8 +440,7 @@ func (s *pluginSidecar) stop() {
 }
 
 // The upload after CheckpointWorkload waits out a plugin outage longer than
-// the ready wait, since a retried Checkpoint cannot redo it. The PromoteSnapshot
-// upload, which a retry can redo, still fails within the ready wait.
+// the ready wait. The PromoteSnapshot upload still fails within the ready wait.
 func TestCheckpointUploadWaitsOutPluginOutage(t *testing.T) {
 	const wait = 200 * time.Millisecond
 	store := &orderedObjectStorage{}

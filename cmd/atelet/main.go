@@ -1186,13 +1186,28 @@ func (s *Atelet) Checkpoint(ctx context.Context, req *ateletpb.CheckpointRequest
 		state = s.snapshots.CommitLocal(actorUID, snap)
 	case ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE:
 		// CheckpointWorkload has already deleted the workload, so a retried
-		// Checkpoint cannot redo this upload. It waits for the object-store plugin
-		// as long as opCtx allows, and a plugin error reaches the control plane as
-		// Internal, which crashes the actor.
-		// TODO(#362): Because we do not cache the external snapshot files when upload fails, we have to mark the Actor as CRASHED.
+		// Checkpoint cannot take the snapshot again. The upload waits for the
+		// object-store plugin as long as opCtx allows. If the plugin is
+		// unavailable or does not answer in time, the snapshot commits on this
+		// node and Checkpoint returns Unavailable: the caller can retry the
+		// suspend on the same assignment, which uploads the committed snapshot.
+		// Any other upload error, or a failed local copy, reaches the control
+		// plane as Internal without committing, which crashes the actor. A
+		// retry whose upload fails that way drops the committed snapshot.
 		if err := s.uploadExternalCheckpoint(opCtx, req, checkpointDir, sandboxRec); err != nil {
+			err = fmt.Errorf("while uploading external snapshot: %w", err)
+			if !retryableUpload(err) {
+				dPersist = time.Since(tPersist)
+				return nil, err
+			}
+			mErr := s.moveLocalCheckpoint(opCtx, req, sandboxRec)
 			dPersist = time.Since(tPersist)
-			return nil, fmt.Errorf("while uploading external snapshot: %w", err)
+			if mErr != nil {
+				slog.WarnContext(opCtx, "Failed to keep a local copy of the snapshot that failed to upload", slog.Any("actor", actorRef), slog.Any("err", mErr))
+				return nil, err
+			}
+			s.snapshots.CommitLocal(actorUID, snap)
+			return nil, apierror.Unavailable("%w", err)
 		}
 		durable := snap
 		durable.UploadTime = time.Now()
@@ -1223,8 +1238,10 @@ func (s *Atelet) Checkpoint(ctx context.Context, req *ateletpb.CheckpointRequest
 // Checkpoint that committed req's snapshot, canceling any pending background
 // upload report while a local snapshot is kept. Under UPLOAD_MODE_IMMEDIATE it
 // first makes the snapshot durable, as PromoteSnapshot does, since the
-// Checkpoint that committed it may have deferred its upload. It records in op
-// and dPersist what promoteLocalSnapshot records.
+// Checkpoint that committed it may have deferred its upload. If that upload
+// fails in a way a retry cannot fix, it drops the snapshot (see DropLocal), so
+// the Checkpoint ends as a first attempt refused that way does. It records in
+// op and dPersist what promoteLocalSnapshot records.
 func (s *Atelet) committedCheckpointState(ctx context.Context, req *ateletpb.CheckpointRequest, op *snapshotOp, dPersist *time.Duration) (*ateletpb.ActorSnapshotState, error) {
 	if req.GetUploadConfig().GetMode() == ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE {
 		uri, err := resources.ParseSnapshotURI(req.GetSnapshot().GetObject().GetSnapshotUri())
@@ -1239,10 +1256,26 @@ func (s *Atelet) committedCheckpointState(ctx context.Context, req *ateletpb.Che
 			ActorTemplateName:     req.GetActorTemplateName(),
 			Snapshot:              req.GetSnapshot(),
 		}, uri, op, dPersist); err != nil {
+			if retryableUpload(err) {
+				return nil, apierror.Unavailable("%w", err)
+			}
+			// The control plane crashes the actor, so no upload or detach could
+			// finish the snapshot.
+			if ctx.Err() == nil {
+				s.snapshots.DropLocal(req.GetActorUid(), req.GetSnapshot())
+			}
 			return nil, err
 		}
 	}
 	return s.snapshots.CommittedCheckpointState(req.GetActorUid()), nil
+}
+
+// retryableUpload reports whether an upload that failed with err may succeed
+// when retried from this node: the plugin was unavailable or did not answer in
+// time.
+func retryableUpload(err error) bool {
+	c := status.Code(err)
+	return c == codes.Unavailable || c == codes.DeadlineExceeded
 }
 
 // cleanUpAfterCheckpoint finishes a Checkpoint that has committed its
@@ -1422,7 +1455,7 @@ func shouldHaveSnapshots(req *ateletpb.CheckpointRequest) bool {
 // uploadExternalCheckpoint uploads the checkpoint CheckpointWorkload just
 // took. Its plugin calls pass grpc.WaitForReady, so they wait out a plugin
 // outage for as long as ctx allows rather than only pluginsocket's ready
-// wait, and their errors are not reported as retryable: see Checkpoint.
+// wait.
 func (s *Atelet) uploadExternalCheckpoint(ctx context.Context, req *ateletpb.CheckpointRequest, checkpointDir string, rec *sandboxAssetsRecord) error {
 	uri, err := resources.ParseSnapshotURI(req.GetSnapshot().GetObject().GetSnapshotUri())
 	if err != nil {

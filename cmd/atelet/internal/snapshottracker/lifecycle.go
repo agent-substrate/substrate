@@ -117,6 +117,32 @@ func (t *Tracker) CommittedCheckpointState(actorUID string) *ateletpb.ActorSnaps
 	return t.stateLocked(a)
 }
 
+// DropLocal clears LatestLocal when it is snap, not durable, and no Run or
+// Restore of the actor has begun since it was committed, so atelet no longer
+// uploads or detaches it. It leaves snap alone while an upload or detach of it
+// is in progress. A retried Checkpoint calls it when the control plane will
+// crash the actor. The next checkpoint or Terminate prunes snap's local copy.
+func (t *Tracker) DropLocal(actorUID string, snap *ateletpb.Snapshot) {
+	t.lock(actorUID)
+	defer t.unlock(actorUID)
+	a := t.findLocked(actorUID)
+	if a == nil || a.Started || a.LatestLocal == nil || a.LatestLocal.uuid() != snap.GetSnapshotUuid() ||
+		!a.uploadNeeded(*a.LatestLocal) || sameUUID(a.opTarget(), a.LatestLocal) {
+		return
+	}
+	if sameUUID(a.Uploading, a.LatestLocal) {
+		a.Uploading = nil
+		a.uploadingFailed = false
+	}
+	a.clearLatestLocal()
+	a.UndurableSince = time.Time{}
+	if _, ok := t.uploadDueLocked(a); !ok {
+		t.resetBackoffLocked(a)
+	}
+	t.saveLocked(a)
+	t.requeueLocked(a)
+}
+
 // LocalSnapshotsToKeep returns the actor's local snapshots atelet still needs:
 // LatestLocal, and Uploading while a background upload is reading it or will
 // retry it. A Checkpoint prunes every other local snapshot once it has
