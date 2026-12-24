@@ -53,8 +53,30 @@ const (
 	routerClientServiceAccount = "atenet-client"
 )
 
+// RouterNamespaceEnv and RouterServiceEnv name the namespace and the Service
+// of the router that RouterDialer reaches, for an install that runs its own
+// router in place of atenet-router.
+const (
+	RouterNamespaceEnv = "ATE_ROUTER_NAMESPACE"
+	RouterServiceEnv   = "ATE_ROUTER_SERVICE_NAME"
+)
+
+func routerNamespace() string {
+	if ns := os.Getenv(RouterNamespaceEnv); ns != "" {
+		return ns
+	}
+	return systemNamespace()
+}
+
+func routerServiceName() string {
+	if n := os.Getenv(RouterServiceEnv); n != "" {
+		return n
+	}
+	return installdefaults.RouterServiceName
+}
+
 func routerServerName() string {
-	return fmt.Sprintf("%s.%s.svc", installdefaults.RouterServiceName, systemNamespace())
+	return fmt.Sprintf("%s.%s.svc", routerServiceName(), routerNamespace())
 }
 
 // RouterDialer opens CONNECT tunnels to actors through atenet-router.
@@ -114,7 +136,7 @@ func (d *RouterDialer) DialActor(ctx context.Context, actorRef resources.ActorRe
 	// client-go tears down a whole port-forward when any one of its
 	// streams errors, so each tunnel gets its own. That also picks
 	// a ready router pod again after one goes away.
-	localPort, stop, err := portforward.ServicePortForward(ctx, d.config, d.clientset, systemNamespace(), installdefaults.RouterServiceName, routerConnectTLSPort)
+	localPort, stop, err := portforward.ServicePortForward(ctx, d.config, d.clientset, routerNamespace(), routerServiceName(), routerConnectTLSPort)
 	if err != nil {
 		return nil, err
 	}

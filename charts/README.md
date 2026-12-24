@@ -47,3 +47,4 @@ Other changes to `manifests/ate-install` or `ate-setup`, such as new flags, RBAC
 - `hack/verify/helm.sh` runs `helm lint` and the helm-unittest suites of the chart and of `examples/substrate-dev`, with the versions in `hack/tools`. `hack/verify-all.sh` runs it, locally and on every PR.
 - `hack/install-charts-kind.sh envoy|agentgateway` installs `examples/substrate-dev` on a kind cluster from `hack/create-kind-cluster.sh`. It uses the values in `hack/kind-chart-values`. With `VALUES_OVERLAY=hack/e2e-chart-values`, it also uses the values that the e2e suites need.
 - `helm-e2e` installs the chart on kind and runs the e2e suites after merge, on the weekly schedule, and on PRs to release branches.
+- `byo-ingress-e2e-chart` installs the chart on kind without the router and runs ingress tests through a router in another namespace, on PRs that change its paths.

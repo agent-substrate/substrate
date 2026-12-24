@@ -989,6 +989,45 @@ func TestRenderRouterAllowedSPIFFEIDs(t *testing.T) {
 	}
 }
 
+// deploy ate-system passes ate-controller the one client that workers admit
+// on actor ingress.
+func TestRenderAteControllerAtunnelClientID(t *testing.T) {
+	const flag = "--atunnel-client-identity="
+	const a = "spiffe://cluster.local/ns/a/sa/a"
+	src := images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}
+	resolver := images.NewPrebuilt(src, func(context.Context, string) (string, error) {
+		return "sha256:2222222222222222222222222222222222222222222222222222222222222222", nil
+	})
+	for _, tc := range []struct {
+		name     string
+		id       string
+		noRouter bool
+		want     []string
+	}{
+		{name: "no ID adds no argument"},
+		{name: "the ID becomes one argument", id: a, noRouter: true, want: []string{flag + a}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{Root: repoRoot(t), Router: config.RouterEnvoy, Images: src}
+			cfg.AtunnelClientIdentity, cfg.NoAtenetRouter = tc.id, tc.noRouter
+			rendered, err := (&Env{Cfg: &cfg, resolver: resolver}).renderSystemManifests(t.Context())
+			if err != nil {
+				t.Fatalf("renderSystemManifests: %v", err)
+			}
+			_, deployments := dataPlaneWorkloads(t, rendered)
+			var got []string
+			for _, arg := range deployments["ate-controller"].Spec.Template.Spec.Containers[0].Args {
+				if strings.HasPrefix(arg, flag) {
+					got = append(got, arg)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("ate-controller client identity args = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRenderAgentgatewayStaticMTLS(t *testing.T) {
 	const (
 		idA = "spiffe://cluster.local/ns/a/sa/a"

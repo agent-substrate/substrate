@@ -228,6 +228,11 @@ func TestValidationErrorsNameTheSupplyingChannel(t *testing.T) {
 			wantIn: []string{"ingressAllowedSPIFFEIDs", "ATE_INGRESS_ALLOWED_SPIFFE_IDS", "atenet.router.skip", "ATE_INSTALL_NO_ATENET_ROUTER", "nothing reads the allowlist"},
 		},
 		{
+			name:   "client ID with atenet-router installed",
+			env:    map[string]string{"ATE_ATUNNEL_CLIENT_IDENTITY": "spiffe://cluster.local/ns/a/sa/a"},
+			wantIn: []string{"atecontroller.atunnelClientIdentity", "ATE_ATUNNEL_CLIENT_IDENTITY", "atenet.router.skip", "the workers would refuse atenet-router"},
+		},
+		{
 			name: "extproc service without atenet-egress",
 			env: map[string]string{
 				"ATE_INSTALL_NO_ATENET_EGRESS":          "true",

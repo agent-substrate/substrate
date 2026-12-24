@@ -58,6 +58,8 @@ var (
 	k8sClient client.Client
 )
 
+const reconcilerClientID = "spiffe://cluster.local/ns/test/sa/router"
+
 func TestMain(m *testing.M) {
 	// m.Run redirects os.Stderr in JSON mode while background controllers log.
 	klog.SetLogger(logr.FromSlogHandler(slog.NewTextHandler(os.Stdout, nil)))
@@ -91,6 +93,8 @@ func TestMain(m *testing.M) {
 		Scheme:    mgr.GetScheme(),
 		Recorder:  mgr.GetEventRecorder("workerpool-controller"),
 		APIReader: mgr.GetAPIReader(),
+		// Not the ID of a default install.
+		AtunnelClientID: reconcilerClientID,
 	}).SetupWithManager(mgr); err != nil {
 		fmt.Fprintf(os.Stderr, "controller setup failed: %v\n", err)
 		os.Exit(1)
@@ -171,6 +175,14 @@ func TestWorkerPoolCreatesDeployment(t *testing.T) {
 			dep.Spec.Template.Spec.Volumes[2].Name == atunnelIdentityVolume &&
 			dep.Spec.Template.Spec.Volumes[3].Name == atunnelEgressTrustVolume, nil
 	})
+	dep, err := getDeployment(ctx, wp)
+	if err != nil {
+		t.Fatalf("get Deployment: %v", err)
+	}
+	want := "--atunnel-client-identity=" + reconcilerClientID
+	if args := dep.Spec.Template.Spec.Containers[0].Args; !slices.Contains(args, want) {
+		t.Errorf("worker args = %q, want %s among them", args, want)
+	}
 }
 
 // TestWorkerPoolReplicasUpdate verifies that changing spec.replicas on a

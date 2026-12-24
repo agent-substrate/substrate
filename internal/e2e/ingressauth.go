@@ -95,7 +95,7 @@ func ensureRouterClientNamespace(ctx context.Context, clientset kubernetes.Inter
 // RouterServerName is the DNS name on the router's servicedns serving
 // certificate.
 func RouterServerName() string {
-	return fmt.Sprintf("%s.%s.svc", ResourceName("atenet-router"), SystemNamespace())
+	return fmt.Sprintf("%s.%s.svc", ingressRouterService(), ingressRouterNamespace())
 }
 
 // RouterTLSConfig returns a TLS config for the router's TLS listeners that
