@@ -77,8 +77,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--actor-memory",
-        default=glutton.DEFAULT_ACTOR_MEMORY,
-        help=f"Memory limit for benchmark ActorTemplates (default: {glutton.DEFAULT_ACTOR_MEMORY}).",
+        default=None,
+        help=(
+            f"Memory limit for benchmark ActorTemplates (default: {glutton.DEFAULT_ACTOR_MEMORY} "
+            "for glutton/ate-env, template default 4Gi for sweperf)."
+        ),
     )
     parser.add_argument(
         "--actor-cpu",
@@ -256,12 +259,13 @@ def _workload_entries(
             raise ValueError(f"unknown template {name!r} (want one of {known})")
 
     entries: list[tuple[str, dict[str, Any]]] = []
+    actor_memory = args.actor_memory if args.actor_memory is not None else glutton.DEFAULT_ACTOR_MEMORY
     if glutton_templates:
         if deploy and "glutton-storage" in glutton_templates and not external_volume_class:
             raise ValueError("the glutton-storage template needs --external-volume-class or EXTERNAL_VOLUME_CLASS")
         cfg: dict[str, Any] = {
             "templates": glutton_templates,
-            "actorMemory": args.actor_memory,
+            "actorMemory": actor_memory,
             "actorCPU": args.actor_cpu,
             "workerWaitTimeout": args.wait_timeout,
         }
@@ -274,7 +278,7 @@ def _workload_entries(
         if deploy and not ate_env_image:
             raise ValueError("the ate-env template needs --ate-env-image or ATE_ENV_IMAGE")
         cfg = {
-            "actorMemory": args.actor_memory,
+            "actorMemory": actor_memory,
             "actorCPU": args.actor_cpu,
             "workerWaitTimeout": args.wait_timeout,
         }
@@ -282,13 +286,13 @@ def _workload_entries(
             cfg["image"] = ate_env_image
         entries.append(("ate_env", cfg))
     if sweperf_tasks:
-        entries.append((
-            "sweperf",
-            {
-                "tasks": sweperf_tasks,
-                "workerWaitTimeout": args.wait_timeout,
-            },
-        ))
+        cfg = {
+            "tasks": sweperf_tasks,
+            "workerWaitTimeout": args.wait_timeout,
+        }
+        if args.actor_memory is not None:
+            cfg["actorMemory"] = args.actor_memory
+        entries.append(("sweperf", cfg))
     return entries
 
 
