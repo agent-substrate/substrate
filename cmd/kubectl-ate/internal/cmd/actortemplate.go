@@ -100,10 +100,13 @@ The manifest is a JSON file holding one ateapi.ActorTemplate, or a YAML file
 holding one or more documents separated by "---". Each document holds one
 ateapi.ActorTemplate in its protojson form, exactly as printed by
 "kubectl ate get actor-template <name> -a <atespace> -o yaml".
-Every document is created; a failure on one does not stop the rest, and all
-errors are reported at the end.
 Each template's atespace and name come from its own metadata.
 The atespace must already exist.
+
+The command parses all documents before creating any templates. If any document
+fails to parse, no templates are created. Once creation starts, the command
+attempts every template and reports any creation errors at the end. Templates
+already created are kept.
 
 Actor templates are immutable: there is no update; delete and recreate to change one.`,
 	Args: noArgs("the template name comes from the manifest passed to -f/--filename", "filename"),
