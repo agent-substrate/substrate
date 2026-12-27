@@ -41,6 +41,11 @@ type CreateVolumeResponse struct {
 	// VolumeContext is driver-defined metadata that the node plugin needs to
 	// mount the volume.
 	VolumeContext map[string]string
+	// CapacityBytes is the size the driver provisioned, in bytes. It may
+	// differ from the requested size when the driver rounds up. Zero means the
+	// driver reported none, which the CSI spec allows and some drivers always
+	// do, even for volumes of a known size.
+	CapacityBytes int64
 	// ContentSourceSnapshotID is the snapshot the driver reports it restored
 	// from, empty for an empty volume. It is in the driver's own format and
 	// need not equal SourceSnapshotID. A driver that ignores a requested source

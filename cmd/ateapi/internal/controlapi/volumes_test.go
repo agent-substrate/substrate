@@ -267,6 +267,18 @@ func TestProvisionActorVolumes(t *testing.T) {
 	const dataVolumeID = "mock-vol-substrate-actor-uid-123-data-vol"
 	parameters := map[string]string{"type": "pd-ssd", "csi.storage.k8s.io/fstype": "ext4"}
 
+	// existingCSI and existingVolumeRecord describe a volume another resume
+	// already provisioned. The capacity must survive a later resume unchanged.
+	existingCSI := func() *ateapi.CsiVolumeStatus {
+		return &ateapi.CsiVolumeStatus{VolumeId: "existing-vol-id", DriverName: "mock-standard", CapacityBytes: 5 << 30}
+	}
+	existingVolumeRecord := func() *ateapi.ExternalVolume {
+		return &ateapi.ExternalVolume{
+			Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: dataRecord},
+			Status:   &ateapi.ExternalVolumeStatus{Csi: existingCSI()},
+		}
+	}
+
 	tests := []struct {
 		name string
 		// volumes are the template volumes the actor has, each referencing
@@ -296,11 +308,19 @@ func TestProvisionActorVolumes(t *testing.T) {
 			wantRecords: []*ateapi.ExternalVolume{managedRecord(base, dataRecord, &ateapi.CsiVolumeStatus{VolumeId: dataVolumeID, DriverName: "mock-standard", VolumeContext: parameters})},
 		},
 		{
-			name:        "recorded volume is not created again",
+			name:        "volume records the capacity the driver provisioned",
 			volumes:     []string{"data-vol"},
-			records:     []*ateapi.ExternalVolume{externalVolumeRecord(dataRecord, "mock-standard", "existing-vol-id", nil)},
-			wantRes:     []actorVolume{provisionedVolume("data-vol", "mock-standard", "existing-vol-id")},
-			wantRecords: []*ateapi.ExternalVolume{externalVolumeRecord(dataRecord, "mock-standard", "existing-vol-id", nil)},
+			records:     []*ateapi.ExternalVolume{managedRecord(base, dataRecord, nil)},
+			plugin:      capacityVolumePlugin{capacityBytes: 2 << 30},
+			wantRes:     []actorVolume{{name: "data-vol", csi: &ateapi.CsiVolumeStatus{VolumeId: dataVolumeID, DriverName: "mock-standard", CapacityBytes: 2 << 30}}},
+			wantRecords: []*ateapi.ExternalVolume{managedRecord(base, dataRecord, &ateapi.CsiVolumeStatus{VolumeId: dataVolumeID, DriverName: "mock-standard", CapacityBytes: 2 << 30})},
+		},
+		{
+			name:        "recorded volume is not created again and keeps its capacity",
+			volumes:     []string{"data-vol"},
+			records:     []*ateapi.ExternalVolume{existingVolumeRecord()},
+			wantRes:     []actorVolume{{name: "data-vol", csi: existingCSI()}},
+			wantRecords: []*ateapi.ExternalVolume{existingVolumeRecord()},
 		},
 		{
 			name:        "volume not found in template returns error",
@@ -440,6 +460,17 @@ type emptyIDVolumePlugin struct {
 
 func (emptyIDVolumePlugin) CreateVolume(context.Context, volume.CreateVolumeRequest) (volume.CreateVolumeResponse, error) {
 	return volume.CreateVolumeResponse{}, nil
+}
+
+// capacityVolumePlugin reports a provisioned size different from the one it
+// was asked for, as a driver that rounds the request up may.
+type capacityVolumePlugin struct {
+	volume.VolumePluginControlPlane
+	capacityBytes int64
+}
+
+func (p capacityVolumePlugin) CreateVolume(_ context.Context, req volume.CreateVolumeRequest) (volume.CreateVolumeResponse, error) {
+	return volume.CreateVolumeResponse{VolumeID: "mock-vol-" + req.Name, CapacityBytes: p.capacityBytes}, nil
 }
 
 // failingExternalVolumeStore wraps a store, failing the calls whose error is
@@ -1160,6 +1191,7 @@ func TestActorVolumesFromExternalVolumeClass(t *testing.T) {
 				DriverName:    "mock-standard",
 				VolumeContext: map[string]string{"tier": "gold"},
 				MountOptions:  []string{"nfsvers=4.1"},
+				CapacityBytes: 1024 * 1024 * 1024,
 			},
 		}}
 		if diff := cmp.Diff(want, got, cmpActorVolumes, protocmp.Transform()); diff != "" {

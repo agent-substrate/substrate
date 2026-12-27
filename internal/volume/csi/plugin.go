@@ -242,6 +242,7 @@ func (p *Plugin) CreateVolume(ctx context.Context, req volume.CreateVolumeReques
 	return volume.CreateVolumeResponse{
 		VolumeID:                resp.GetVolume().GetVolumeId(),
 		VolumeContext:           resp.GetVolume().GetVolumeContext(),
+		CapacityBytes:           resp.GetVolume().GetCapacityBytes(),
 		ContentSourceSnapshotID: restoredFrom,
 	}, nil
 }

@@ -30,6 +30,7 @@ import (
 func TestValidateCSIVolume(t *testing.T) {
 	path := field.NewPath("csi")
 	idPath, driverPath, contextPath, mountPath := path.Child("volume_id"), path.Child("driver_name"), path.Child("volume_context"), path.Child("mount_options")
+	capacityPath := path.Child("capacity_bytes")
 	valid := func(mutate func(*ateapi.CsiVolumeStatus)) *ateapi.CsiVolumeStatus {
 		csi := &ateapi.CsiVolumeStatus{
 			VolumeId:      "nfs-server#exports#ctx",
@@ -161,6 +162,16 @@ func TestValidateCSIVolume(t *testing.T) {
 		name: "mount option with surrounding whitespace",
 		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = []string{"ro "} }),
 		want: field.ErrorList{field.Invalid(mountPath.Index(0), nil, "")},
+	}, {
+		name: "zero capacity means the provisioned size is unknown",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.CapacityBytes = 0 }),
+	}, {
+		name: "positive provisioned capacity",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.CapacityBytes = 1 << 30 }),
+	}, {
+		name: "negative provisioned capacity",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.CapacityBytes = -1 }),
+		want: field.ErrorList{field.Invalid(capacityPath, nil, "").WithOrigin("minimum")},
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

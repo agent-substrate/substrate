@@ -64,8 +64,9 @@ func TestGetExternalVolume(t *testing.T) {
 		Metadata: &ateapi.ResourceMetadata{Atespace: atespace, Name: ref.GetName()},
 		Status: &ateapi.ExternalVolumeStatus{
 			Csi: &ateapi.CsiVolumeStatus{
-				VolumeId:   "vol-substrate-" + actor.GetMetadata().GetUid() + "-data",
-				DriverName: h.Volumes.Driver(),
+				VolumeId:      "vol-substrate-" + actor.GetMetadata().GetUid() + "-data",
+				DriverName:    h.Volumes.Driver(),
+				CapacityBytes: 1 << 30,
 			},
 			ManagementMode: ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED,
 			OwnerActor:     harness.ActorRef(actor),

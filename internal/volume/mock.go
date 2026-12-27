@@ -68,6 +68,7 @@ func (p *MockVolumePlugin) CreateVolume(ctx context.Context, req CreateVolumeReq
 	return CreateVolumeResponse{
 		VolumeID:                volumeID,
 		VolumeContext:           req.Parameters,
+		CapacityBytes:           req.CapacityBytes,
 		ContentSourceSnapshotID: req.SourceSnapshotID,
 	}, nil
 }

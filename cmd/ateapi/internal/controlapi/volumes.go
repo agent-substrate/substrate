@@ -289,6 +289,7 @@ func provisionActorVolumes(ctx context.Context, registry VolumePluginRegistry, c
 			DriverName:    class.driver,
 			VolumeContext: resp.VolumeContext,
 			MountOptions:  class.mountOptions,
+			CapacityBytes: resp.CapacityBytes,
 		}
 		// The volume class and the CSI driver fill the CSI volume in, so one
 		// that fails validation is a server-side fault.

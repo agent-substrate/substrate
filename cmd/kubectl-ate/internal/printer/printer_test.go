@@ -719,7 +719,7 @@ func TestPrintExternalVolumesTo_Table(t *testing.T) {
 				Name:       "adopted",
 				CreateTime: timestamppb.New(now.Add(-5 * time.Hour)),
 			},
-			Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolumeStatus{VolumeId: "projects/p/zones/z/disks/preexisting", DriverName: "pd.csi.storage.gke.io"}},
+			Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolumeStatus{VolumeId: "projects/p/zones/z/disks/preexisting", DriverName: "pd.csi.storage.gke.io", CapacityBytes: 5 << 30}},
 		},
 		{
 			Metadata: &ateapi.ResourceMetadata{
@@ -734,10 +734,10 @@ func TestPrintExternalVolumesTo_Table(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	expected := `ATESPACE   NAME            DRIVER                  VOLUME ID                              AGE
-team-a     adopted         pd.csi.storage.gke.io   projects/p/zones/z/disks/preexisting   5h
-team-a     shared          nfs.csi.k8s.io          nfs-server#exports#shared              5m
-team-a     unprovisioned   <none>                  <none>                                 5s
+	expected := `ATESPACE   NAME            DRIVER                  VOLUME ID                              CAPACITY   AGE
+team-a     adopted         pd.csi.storage.gke.io   projects/p/zones/z/disks/preexisting   5Gi        5h
+team-a     shared          nfs.csi.k8s.io          nfs-server#exports#shared              <none>     5m
+team-a     unprovisioned   <none>                  <none>                                 <none>     5s
 `
 	if diff := cmp.Diff(expected, buf.String()); diff != "" {
 		t.Errorf("output mismatch (-want +got):\n%s", diff)
