@@ -159,7 +159,7 @@ func testTunnel(t *testing.T) *atunnel.Tunnel {
 	in, err := ingress.NewServer(ingress.Config{
 		CredentialBundlePath: bundle,
 		TrustBundlePath:      trust,
-		AllowedClientID:      "spiffe://cluster.local/ns/ate-system/sa/atenet-router",
+		AllowedClientIDs:     []string{"spiffe://cluster.local/ns/ate-system/sa/atenet-router"},
 		Upstream:             &url.URL{Scheme: "http", Host: "127.0.0.1"},
 	})
 	if err != nil {
