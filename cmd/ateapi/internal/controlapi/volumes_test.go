@@ -338,6 +338,14 @@ func TestProvisionActorVolumes(t *testing.T) {
 			wantRecords: []*ateapi.ExternalVolume{bareRecord(dataRecord)},
 		},
 		{
+			name:        "plugin rejects the volume as invalid",
+			volumes:     []string{"data-vol"},
+			records:     []*ateapi.ExternalVolume{bareRecord(dataRecord)},
+			plugin:      failingVolumePlugin{err: status.Error(codes.InvalidArgument, "capacity is below the driver minimum")},
+			wantCode:    codes.InvalidArgument,
+			wantRecords: []*ateapi.ExternalVolume{bareRecord(dataRecord)},
+		},
+		{
 			name:        "read of the record fails",
 			volumes:     []string{"data-vol"},
 			records:     []*ateapi.ExternalVolume{bareRecord(dataRecord)},
@@ -440,6 +448,16 @@ type emptyIDVolumePlugin struct {
 
 func (emptyIDVolumePlugin) CreateVolume(context.Context, volume.CreateVolumeRequest) (volume.CreateVolumeResponse, error) {
 	return volume.CreateVolumeResponse{}, nil
+}
+
+// failingVolumePlugin fails CreateVolume with err.
+type failingVolumePlugin struct {
+	volume.VolumePluginControlPlane
+	err error
+}
+
+func (p failingVolumePlugin) CreateVolume(context.Context, volume.CreateVolumeRequest) (volume.CreateVolumeResponse, error) {
+	return volume.CreateVolumeResponse{}, p.err
 }
 
 // failingExternalVolumeStore wraps a store, failing the calls whose error is

@@ -281,6 +281,9 @@ func provisionActorVolumes(ctx context.Context, registry VolumePluginRegistry, c
 			MountOptions:  class.mountOptions,
 		})
 		if err != nil {
+			if status.Code(err) == codes.InvalidArgument {
+				return nil, apierror.InvalidArgument("failed to create volume %q: %w", volName, err)
+			}
 			return nil, apierror.Internal("failed to create volume %q: %v", volName, err)
 		}
 

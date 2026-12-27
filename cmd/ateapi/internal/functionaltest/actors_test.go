@@ -1877,6 +1877,38 @@ func TestResumeActor_VolumeCreateFails(t *testing.T) {
 }
 
 // Resumes an actor whose template has an external volume while the volume
+// plugin rejects CreateVolume with INVALID_ARGUMENT. The request fails with
+// INVALID_ARGUMENT and the actor stays SUSPENDED. A second resume fails the
+// same way, and the volume plugin has no volume.
+func TestResumeActor_VolumeCreateInvalidArgument(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient())
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	h.AddWorker(pool, h.Node("a"))
+	actor := h.NewActor(as, h.NewTemplate(as, pool, h.WithExternalVolume("data", "/data")))
+	ref := harness.ActorRef(actor)
+	before := h.GetActor(ref)
+	h.Volumes.On(harness.VolumeCreate).FailNext(harness.ErrInvalidArgument)
+
+	_, err := h.Control.ResumeActor(t.Context(), &ateapi.ResumeActorRequest{Actor: ref})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("ResumeActor with a rejected CreateVolume = %v, want InvalidArgument", err)
+	}
+	if diff := cmp.Diff(before, h.GetActor(ref), protocmp.Transform(), ignoreVersion, ignoreUpdateTime, ignoreExternalVolumeRecord); diff != "" {
+		t.Errorf("actor after a rejected CreateVolume (-want +got):\n%s", diff)
+	}
+
+	h.Volumes.On(harness.VolumeCreate).FailNext(harness.ErrInvalidArgument)
+	if _, err := h.Control.ResumeActor(t.Context(), &ateapi.ResumeActorRequest{Actor: ref}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("ResumeActor retry with a rejected CreateVolume = %v, want InvalidArgument", err)
+	}
+	if diff := cmp.Diff([]harness.Volume{}, h.Volumes.List(), cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("volumes after a rejected CreateVolume (-want +got):\n%s", diff)
+	}
+}
+
+// Resumes an actor whose template has an external volume while the volume
 // plugin fails ControllerPublishVolume once. The request fails with INTERNAL
 // and the actor stays RESUMING with its worker. A later resume attaches the
 // volume and succeeds (OK). Both resumes retry while ate-api catches up.

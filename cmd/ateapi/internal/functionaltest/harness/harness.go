@@ -340,6 +340,10 @@ func (h *Harness) ensureVolumeClass() {
 // or the volume plugin is restarting or unreachable.
 var ErrUnavailable = status.New(codes.Unavailable, "harness: unavailable")
 
+// ErrInvalidArgument is a service rejecting a request it can never accept, such
+// as a volume whose capacity is below the driver's minimum.
+var ErrInvalidArgument = status.New(codes.InvalidArgument, "harness: invalid argument")
+
 // errNoAtelet is ate-api dialing an atelet the test stopped, before ate-api
 // has seen its pod deleted.
 var errNoAtelet = errors.New("harness: no atelet listening")
