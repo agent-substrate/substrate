@@ -54,6 +54,7 @@ import (
 	"math"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -89,10 +90,28 @@ func looksLikeLiveNode(dir string) bool {
 	return err == nil || !errors.Is(err, os.ErrNotExist)
 }
 
+// requireExistingCache fails unless dir holds a cache's version file.
+// imagecache.New would create a cache in a missing dir, so without this
+// a mistyped --cache-dir flushes a new, empty cache.
+func requireExistingCache(dir string) error {
+	fi, err := os.Stat(filepath.Join(dir, "version"))
+	if err != nil {
+		return fmt.Errorf("%s is not an existing image cache: %w", dir, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not an existing image cache: version is not a regular file", dir)
+	}
+	return nil
+}
+
 // liveNodeIdleFloor: min-age is the only protection that works across
 // processes (the engine's locks are per-process), so on a live node it
 // must not be tuned away. Validation hosts keep full freedom.
 const liveNodeIdleFloor = time.Minute
+
+// maxMinFreeGB is the most GB whose byte count fits in an int64, the type
+// of imagecache.Store.EvictUnused's targetBytes.
+const maxMinFreeGB = math.MaxInt64 / 1_000_000_000
 
 // errUsage marks validation failures that should print flag usage.
 var errUsage = errors.New("usage")
@@ -117,8 +136,8 @@ func (c runConfig) validate() error {
 		// future), making even in-flight pulls' layers evictable.
 		return fmt.Errorf("--evict-idle %v must be >= 0", c.evictIdle)
 	}
-	if c.minFreeGB > math.MaxUint64/uint64(1e9) {
-		return fmt.Errorf("--min-free-gb %d overflows a byte count", c.minFreeGB)
+	if c.minFreeGB > maxMinFreeGB {
+		return fmt.Errorf("--min-free-gb %d overflows an int64 byte count (max %d)", c.minFreeGB, maxMinFreeGB)
 	}
 	if c.evictAll {
 		var stray []string
@@ -186,8 +205,12 @@ func main() {
 	ctx := context.Background()
 
 	if *evictAll {
-		// Flush mode: no refs, no registry auth. New also reclaims any
-		// crash-debris orphans before the pass.
+		// --evict-all only evicts, so it needs no refs file and no registry
+		// credentials.
+		if err := requireExistingCache(*cacheDir); err != nil {
+			log.Fatal(err)
+		}
+		// newStore also deletes what a crash left behind, and layers no image uses.
 		store, err := newStore()
 		if err != nil {
 			log.Fatalf("opening cache: %v", err)
