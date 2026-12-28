@@ -18,6 +18,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/net/dns/dnsmessage"
 
@@ -33,32 +34,39 @@ type PolicySource interface {
 	EgressPolicy(ctx context.Context) (*ateletpb.EgressPolicy, error)
 }
 
-// egressPolicyCheck returns the queryPolicy that checks each DNS question against
-// the actor's egress policy.
-func egressPolicyCheck(ctx context.Context, source PolicySource) queryPolicy {
+// egressPolicyCheck returns the policy hooks for one actor's DNS relay: allow
+// checks each query against the current policy, and useFake checks whether the
+// name matched a tcp rule in the policy the relay checked most recently.
+func egressPolicyCheck(ctx context.Context, source PolicySource) (queryPolicy, fakeAddressPolicy) {
 	if source == nil {
-		return func(dnsmessage.Question) bool { return false }
+		return func(dnsmessage.Question) bool { return false }, func(string) bool { return false }
 	}
 	var (
 		mu     sync.Mutex
 		cached *ateletpb.EgressPolicy
-		eval   *evaluator
+		eval   atomic.Pointer[evaluator]
 	)
-	return func(q dnsmessage.Question) bool {
+	allow := func(q dnsmessage.Question) bool {
 		policy, err := source.EgressPolicy(ctx)
 		if err != nil {
 			slog.DebugContext(ctx, "dns relay denied a query; the actor's egress policy is unavailable", slog.Any("err", err))
 			return false
 		}
 		mu.Lock()
-		if policy != cached || eval == nil {
+		e := eval.Load()
+		if policy != cached || e == nil {
 			cached = policy
-			eval = newEvaluator(policy)
+			e = newEvaluator(policy)
+			eval.Store(e)
 		}
-		e := eval
 		mu.Unlock()
 		return e.allowsHostname(q.Name.String())
 	}
+	// Reads the latest compiled evaluator without re-fetching on the response path.
+	useFake := func(hostname string) bool {
+		return eval.Load().fakesHostname(hostname)
+	}
+	return allow, useFake
 }
 
 // allowQuery reports whether policy lets the actor ask q. An actor without a

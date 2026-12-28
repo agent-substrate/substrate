@@ -20,9 +20,10 @@ import (
 )
 
 // evaluator decides whether a DNS hostname is allowed by an EgressPolicy's
-// rules.
+// rules, and whether a tcp rule matches it for fake-address correlation.
 type evaluator struct {
-	patterns []egresspolicy.HostnamePattern
+	patterns    []egresspolicy.HostnamePattern
+	tcpPatterns []egresspolicy.HostnamePattern
 }
 
 // newEvaluator compiles the hostname patterns allowed by policy's rules. A nil
@@ -30,48 +31,66 @@ type evaluator struct {
 // ignored so they fail closed without breaking valid patterns alongside them.
 func newEvaluator(policy *ateletpb.EgressPolicy) *evaluator {
 	e := &evaluator{}
-	var seen map[string]struct{}
+	seen := make(map[string]struct{})
+	seenTCP := make(map[string]struct{})
 	for _, rule := range policy.GetRules() {
-		var dest *ateletpb.EgressDestinations
 		switch {
 		case rule.GetHttp() != nil:
-			dest = rule.GetHttp()
+			addHostnamePatterns(&e.patterns, seen, rule.GetHttp().GetHostnames())
 		case rule.GetHttps() != nil:
-			dest = rule.GetHttps()
+			addHostnamePatterns(&e.patterns, seen, rule.GetHttps().GetHostnames())
 		case rule.GetTlsPassthrough() != nil:
-			dest = rule.GetTlsPassthrough()
-		default:
-			continue
-		}
-		for _, raw := range dest.GetHostnames() {
-			if _, ok := seen[raw]; ok {
-				continue
-			}
-			pattern, err := egresspolicy.ParseHostnamePattern(raw)
-			if err != nil {
-				continue
-			}
-			if seen == nil {
-				seen = make(map[string]struct{})
-			}
-			seen[raw] = struct{}{}
-			e.patterns = append(e.patterns, pattern)
+			addHostnamePatterns(&e.patterns, seen, rule.GetTlsPassthrough().GetHostnames())
+		case rule.GetTcp() != nil:
+			hostnames := rule.GetTcp().GetHostnames()
+			addHostnamePatterns(&e.patterns, seen, hostnames, egresspolicy.WithoutWildcards())
+			addHostnamePatterns(&e.tcpPatterns, seenTCP, hostnames, egresspolicy.WithoutWildcards())
 		}
 	}
 	return e
 }
 
+func addHostnamePatterns(dst *[]egresspolicy.HostnamePattern, seen map[string]struct{}, hostnames []string, opts ...egresspolicy.HostnamePatternOption) {
+	for _, raw := range hostnames {
+		if _, ok := seen[raw]; ok {
+			continue
+		}
+		pattern, err := egresspolicy.ParseHostnamePattern(raw, opts...)
+		if err != nil {
+			continue
+		}
+		seen[raw] = struct{}{}
+		*dst = append(*dst, pattern)
+	}
+}
+
 // allowsHostname reports whether qname is a valid DNS hostname matched by at
 // least one rule in the policy.
 func (e *evaluator) allowsHostname(qname string) bool {
-	if e == nil || len(e.patterns) == 0 {
+	if e == nil {
+		return false
+	}
+	return matchesHostnamePattern(e.patterns, qname)
+}
+
+// fakesHostname reports whether qname is a valid DNS hostname matched by a tcp
+// rule in the policy.
+func (e *evaluator) fakesHostname(qname string) bool {
+	if e == nil {
+		return false
+	}
+	return matchesHostnamePattern(e.tcpPatterns, qname)
+}
+
+func matchesHostnamePattern(patterns []egresspolicy.HostnamePattern, qname string) bool {
+	if len(patterns) == 0 {
 		return false
 	}
 	host, ok := egresspolicy.NormalizeHostname(qname)
 	if !ok {
 		return false
 	}
-	for _, p := range e.patterns {
+	for _, p := range patterns {
 		if p.Matches(host) {
 			return true
 		}

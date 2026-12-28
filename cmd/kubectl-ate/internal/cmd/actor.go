@@ -25,6 +25,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -42,7 +43,11 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-const maxWorkerSelectorLabels = 10
+const (
+	maxWorkerSelectorLabels = 10
+	deleteActorConcurrency  = 32
+	maxReportedDeleteErrors = 10
+)
 
 var (
 	getActorAtespaceFlag          string
@@ -54,6 +59,7 @@ var (
 	updateActorTemplateFlag       string
 	updateActorWorkerSelectorFlag string
 	deleteActorAtespaceFlag       string
+	deleteActorIgnoreNotFoundFlag bool
 	resumeActorAtespaceFlag       string
 	suspendActorAtespaceFlag      string
 	suspendActorModeFlag          string
@@ -198,9 +204,9 @@ var updateActorCmd = &cobra.Command{
 }
 
 var deleteActorCmd = &cobra.Command{
-	Use:   "actor <actor-name>",
-	Short: "Delete an actor",
-	Args:  exactlyOneArg("<actor-name>", "atespace"),
+	Use:   "actor <actor-name> [actor-name ...]",
+	Short: "Delete one or more actors",
+	Args:  atLeastOneArg("<actor-name>", "atespace"),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
 		c, err := newAPIClient(cmd)
@@ -209,16 +215,7 @@ var deleteActorCmd = &cobra.Command{
 		}
 		defer c.Close()
 
-		actorRef := resources.ActorRef{Atespace: deleteActorAtespaceFlag, Name: args[0]}
-		_, err = c.ControlClient.DeleteActor(ctx, &ateapi.DeleteActorRequest{
-			Actor: actorRef.ToObjectRef(),
-		})
-		if err != nil {
-			return err
-		}
-
-		fmt.Printf("actor %q deleted\n", actorRef.Name)
-		return nil
+		return deleteActors(ctx, c.ControlClient, deleteActorAtespaceFlag, args, deleteActorIgnoreNotFoundFlag, cmd.OutOrStdout())
 	},
 }
 
@@ -326,6 +323,68 @@ func buildCreateActorRequest(actorName, atespace, template, tag string) (*ateapi
 		actor.SourceTag = ref
 	}
 	return &ateapi.CreateActorRequest{Actor: actor}, nil
+}
+
+type actorDeleter interface {
+	DeleteActor(ctx context.Context, in *ateapi.DeleteActorRequest, opts ...grpc.CallOption) (*ateapi.Actor, error)
+}
+
+// deleteActors deletes every named actor in atespace over client, running up
+// to deleteActorConcurrency RPCs in parallel. When ignoreNotFound is true,
+// codes.NotFound responses are treated as success.
+func deleteActors(ctx context.Context, client actorDeleter, atespace string, names []string, ignoreNotFound bool, out io.Writer) error {
+	workers := min(len(names), deleteActorConcurrency)
+	var (
+		nextIdx atomic.Int64
+		mu      sync.Mutex
+		errs    []error
+		extra   int
+		wg      sync.WaitGroup
+	)
+
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+				i := int(nextIdx.Add(1) - 1)
+				if i >= len(names) {
+					return
+				}
+				actorRef := resources.ActorRef{Atespace: atespace, Name: names[i]}
+				_, err := client.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: actorRef.ToObjectRef()})
+				if err != nil {
+					if ignoreNotFound && status.Code(err) == codes.NotFound {
+						continue
+					}
+					mu.Lock()
+					if len(errs) < maxReportedDeleteErrors {
+						errs = append(errs, fmt.Errorf("actor %q: %w", actorRef.Name, err))
+					} else {
+						extra++
+					}
+					mu.Unlock()
+					continue
+				}
+				mu.Lock()
+				fmt.Fprintf(out, "actor %q deleted\n", actorRef.Name)
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	failed := len(errs) + extra
+	if extra > 0 {
+		errs = append(errs, fmt.Errorf("... and %d more errors", extra))
+	}
+	if failed > 0 {
+		return fmt.Errorf("failed to delete %d of %d actors:\n%w", failed, len(names), errors.Join(errs...))
+	}
+	return ctx.Err()
 }
 
 type actorUpdater interface {
@@ -884,6 +943,7 @@ func init() {
 	updateCmd.AddCommand(updateActorCmd)
 
 	deleteActorCmd.Flags().StringVarP(&deleteActorAtespaceFlag, "atespace", "a", "", "the actor's atespace")
+	deleteActorCmd.Flags().BoolVar(&deleteActorIgnoreNotFoundFlag, "ignore-not-found", false, "treat NotFound errors as success")
 	deleteCmd.AddCommand(deleteActorCmd)
 
 	resumeActorCmd.Flags().StringVarP(&resumeActorAtespaceFlag, "atespace", "a", "", "the actor's atespace")

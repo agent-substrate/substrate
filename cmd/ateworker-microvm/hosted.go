@@ -95,7 +95,7 @@ func (s *AteWorkerService) hostActor(ctx context.Context, attribution resources.
 		EgressPort: s.tunnel.EgressPort,
 		DNSPolicy:  s.tunnel.ActorEgressPolicy(attribution),
 		Families:   s.families,
-	}, s.tunnel.Egress, s.tunnel.DNSRelay)
+	}, s.tunnel.BindSandbox(attribution))
 	if err != nil {
 		s.actorsMu.Lock()
 		delete(s.actors, uid)

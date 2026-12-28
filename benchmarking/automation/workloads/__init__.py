@@ -17,7 +17,9 @@
 Each module implements:
 
   validate(config)   raises ValueError on a config it can't install.
-  install(config)    installs the workload and waits until it is ready.
+  install(config)    installs the workload, waits until it is ready, and
+                     returns any workload config dict (or empty dict) to pass
+                     to the test runner.
   uninstall(config)  removes what install created. Safe when nothing is
                      installed.
   sweep()            removes anything the workload could have created,
@@ -39,12 +41,12 @@ Adding a workload = one new module here + one entry in WORKLOADS.
 
 from typing import Any, Iterable, Protocol
 
-from workloads import ate_env, glutton, sweperf
+from workloads import ate_env, glutton, storage, sweperf
 
 
 class Workload(Protocol):
     def validate(self, config: dict[str, Any]) -> None: ...
-    def install(self, config: dict[str, Any]) -> None: ...
+    def install(self, config: dict[str, Any]) -> dict[str, Any] | None: ...
     def uninstall(self, config: dict[str, Any]) -> None: ...
     def sweep(self) -> None: ...
 
@@ -52,6 +54,7 @@ class Workload(Protocol):
 WORKLOADS: dict[str, Workload] = {
     "ate_env": ate_env,
     "glutton": glutton,
+    "storage": storage,
     "sweperf": sweperf,
 }
 
@@ -67,6 +70,15 @@ def resolve(entries: Iterable[tuple[str, dict[str, Any]]]) -> list[tuple[Workloa
         resolved.append((WORKLOADS[name], config))
     return resolved
 
+
+def merge_workload_config(target: dict[str, Any], cfg: dict[str, Any] | None) -> None:
+    """Merge cfg into target, raising ValueError on conflicting keys."""
+    if not cfg:
+        return
+    overlap = set(target) & set(cfg)
+    if overlap:
+        raise ValueError(f"conflicting workload config keys {sorted(overlap)}")
+    target.update(cfg)
 
 
 def sweep_all() -> list[str]:

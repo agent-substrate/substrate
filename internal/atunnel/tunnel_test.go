@@ -36,6 +36,7 @@ import (
 
 	"github.com/spf13/pflag"
 	"go.ate.dev/substrate/internal/egresspolicy"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/substratex509"
@@ -274,7 +275,7 @@ func startTunnel(t testing.TB, cfg Config) *Tunnel {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	tunnel, err := Start(ctx, cfg, "http://169.254.17.2:80", noop.Meter{})
+	tunnel, err := Start(ctx, cfg, "http://169.254.17.2:80", noop.Meter{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,6 +298,30 @@ func TestStart(t *testing.T) {
 			t.Fatalf("nothing is serving %s: %v", address, err)
 		}
 		conn.Close()
+	}
+}
+
+func TestStartDNSCorrelationGate(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	off, err := Start(ctx, testConfig(t), "http://169.254.17.2:80", noop.Meter{}, preview.NewForTest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sb := off.BindSandbox(testActor); sb.served != nil {
+		t.Errorf("BindSandbox served a map with %s disabled", preview.GateEgressTCPHostnameRules)
+		sb.Close()
+	}
+
+	on, err := Start(ctx, testConfig(t), "http://169.254.17.2:80", noop.Meter{}, preview.NewForTest(t, string(preview.GateEgressTCPHostnameRules)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb := on.BindSandbox(testActor)
+	defer sb.Close()
+	if sb.served == nil {
+		t.Errorf("BindSandbox returned nil map with %s enabled", preview.GateEgressTCPHostnameRules)
 	}
 }
 
@@ -355,7 +380,7 @@ func TestStartErrors(t *testing.T) {
 			tc.edit(t, &cfg)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			_, err := Start(ctx, cfg, "http://169.254.17.2:80", noop.Meter{})
+			_, err := Start(ctx, cfg, "http://169.254.17.2:80", noop.Meter{}, nil)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("Start error = %v, wantErr = %v", err, tc.wantErr)
 			}
@@ -363,7 +388,7 @@ func TestStartErrors(t *testing.T) {
 	}
 
 	t.Run("bad upstream", func(t *testing.T) {
-		_, err := Start(context.Background(), testConfig(t), "http://[::1", noop.Meter{})
+		_, err := Start(context.Background(), testConfig(t), "http://[::1", noop.Meter{}, nil)
 		if err == nil {
 			t.Fatalf("Start error = %v, want an error", err)
 		}

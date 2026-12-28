@@ -128,6 +128,7 @@ func TestApply(t *testing.T) {
 			{Https: &ateapi.HttpsRule{Hostnames: []string{"b.example.com"}}},
 			{Http: &ateapi.HttpRule{Hostnames: []string{"c.example.com"}, Ports: &ateapi.Ports{All: &ateapi.AllPorts{}}}},
 			{TlsPassthrough: &ateapi.TlsPassthroughRule{Hostnames: []string{"d.example.com"}}},
+			{Tcp: &ateapi.TcpRule{Hostnames: []string{"e.example.com"}}},
 			{},
 		}},
 		want: &ateapi.EgressPolicy{Rules: []*ateapi.EgressRule{
@@ -135,6 +136,7 @@ func TestApply(t *testing.T) {
 			{Https: &ateapi.HttpsRule{Hostnames: []string{"b.example.com"}, Ports: &ateapi.Ports{Numbers: []int32{443}}}},
 			{Http: &ateapi.HttpRule{Hostnames: []string{"c.example.com"}, Ports: &ateapi.Ports{All: &ateapi.AllPorts{}}}},
 			{TlsPassthrough: &ateapi.TlsPassthroughRule{Hostnames: []string{"d.example.com"}}},
+			{Tcp: &ateapi.TcpRule{Hostnames: []string{"e.example.com"}}},
 			{},
 		}},
 	}, {

@@ -27,6 +27,7 @@ fails, and its output is already in the log.
 """
 
 import atexit
+import concurrent.futures
 import functools
 import json
 import shutil
@@ -42,6 +43,9 @@ from util import run
 ATESPACE = "benchmark-workloads"
 POLL_INTERVAL_SECS = 5
 DELETE_TIMEOUT_SECS = 600
+DELETE_BATCH_SIZE = 2000
+DELETE_CONCURRENCY = 4
+MAX_CONSECUTIVE_DELETE_FAILURES = 3
 
 
 def otlp_endpoint() -> str:
@@ -85,7 +89,7 @@ def apply(manifests: list[str], timeout_secs: int = 300, *, preview: bool = Fals
             raise ValueError(f"actor template {metadata['name']!r} must be in atespace {ATESPACE!r}")
         template_names.append(metadata["name"])
     resolved = [_resolve_images(m) if "ko://" in m else m for m in manifests]
-    kubectl_ate = _kubectl_ate()
+    kubectl_ate = build_kubectl_ate()
     # The store enforces that a template's atespace exists at create time.
     _run_unless(kubectl_ate, ["create", "atespace", ATESPACE], "AlreadyExists")
     if template_names:
@@ -112,10 +116,10 @@ def _resolve_images(manifest: str) -> str:
 def names() -> list[str]:
     """The templates in the atespace. Empty when ate-system has no
     ate-api-server or the atespace doesn't exist."""
-    if not _api_server_installed():
+    if not api_server_installed():
         return []
     got = subprocess.run(
-        [_kubectl_ate(), "get", "actor-templates", "-a", ATESPACE, "-o", "json"], capture_output=True, text=True
+        [build_kubectl_ate(), "get", "actor-templates", "-a", ATESPACE, "-o", "json"], capture_output=True, text=True
     )
     if got.returncode:
         if "code = NotFound" in got.stderr:
@@ -132,9 +136,9 @@ def delete(template_names: list[str]) -> None:
     that doesn't exist is fine, and so is a cluster without ate-api-server,
     which has no templates. Raises RuntimeError when a command fails or
     actors remain after DELETE_TIMEOUT_SECS."""
-    if not template_names or not _api_server_installed():
+    if not template_names or not api_server_installed():
         return
-    kubectl_ate = _kubectl_ate()
+    kubectl_ate = build_kubectl_ate()
     _delete_actors(kubectl_ate, template_names)
     for name in template_names:
         _run_unless(kubectl_ate, ["delete", "actor-template", name, "-a", ATESPACE], "NotFound")
@@ -143,10 +147,10 @@ def delete(template_names: list[str]) -> None:
 def delete_atespace() -> None:
     """Delete the benchmark-workloads atespace if it exists and is empty.
     Safe when ate-api-server is absent or other templates remain."""
-    if not _api_server_installed():
+    if not api_server_installed():
         return
     got = subprocess.run(
-        [_kubectl_ate(), "delete", "atespace", ATESPACE],
+        [build_kubectl_ate(), "delete", "atespace", ATESPACE],
         capture_output=True,
         text=True,
     )
@@ -154,7 +158,7 @@ def delete_atespace() -> None:
         print(f"atespace {ATESPACE} not deleted: {got.stderr.strip()}", flush=True)
 
 
-def _api_server_installed() -> bool:
+def api_server_installed() -> bool:
     got = run(
         ["kubectl", "get", "deployment", "ate-api-server", "-n", "ate-system", "-o", "name", "--ignore-not-found"],
         stdout=subprocess.PIPE,
@@ -170,6 +174,9 @@ def _delete_actors(kubectl_ate: str, templates: list[str]) -> None:
     # By UID, so an actor recreated under a deleted one's name while a runner
     # is still shutting down is deleted too.
     deleted: set[str] = set()
+    prev_left_count: int | None = None
+    consecutive_failures = 0
+    last_error = ""
     deadline = time.monotonic() + DELETE_TIMEOUT_SECS
     while True:
         left = [
@@ -181,18 +188,122 @@ def _delete_actors(kubectl_ate: str, templates: list[str]) -> None:
         ]
         if not left:
             return
+        if prev_left_count is not None and len(left) < prev_left_count:
+            consecutive_failures = 0
         # Delete each actor once, including any created concurrently after the
-        # first listing.
-        for meta in left:
-            if time.monotonic() >= deadline:
-                raise RuntimeError(f"{len(left)} actors still listed after {DELETE_TIMEOUT_SECS}s")
-            if meta["uid"] not in deleted:
-                actor_atespace = meta.get("atespace", ATESPACE)
-                _run_unless(kubectl_ate, ["delete", "actor", meta["name"], "-a", actor_atespace], "NotFound")
-                deleted.add(meta["uid"])
+        # first listing. Group by atespace and chunk so kubectl-ate reuses one
+        # gRPC connection per batch instead of spawning a subprocess per actor.
+        deleted_before_pass = len(deleted)
+        pending = [meta for meta in left if meta["uid"] not in deleted]
+        if pending:
+            try:
+                batch_errors = _delete_actor_batches(kubectl_ate, pending, deleted, deadline)
+                if batch_errors:
+                    last_error = batch_errors[-1]
+                    consecutive_failures += 1
+                    print(
+                        f"Warning: {len(batch_errors)} actor delete batch(es) failed "
+                        f"({consecutive_failures}/{MAX_CONSECUTIVE_DELETE_FAILURES} "
+                        f"consecutive passes with delete errors): {last_error}",
+                        flush=True,
+                    )
+                    if consecutive_failures >= MAX_CONSECUTIVE_DELETE_FAILURES:
+                        raise RuntimeError(last_error)
+            except _DeleteTimeout as exc:
+                err_detail = exc.last_error or last_error
+                raise _timeout_error(len(left), len(deleted) - deleted_before_pass, err_detail) from None
+        prev_left_count = len(left)
         if time.monotonic() >= deadline:
-            raise RuntimeError(f"{len(left)} actors still listed after {DELETE_TIMEOUT_SECS}s")
+            raise _timeout_error(len(left), len(deleted) - deleted_before_pass, last_error)
         time.sleep(POLL_INTERVAL_SECS)
+
+
+class _DeleteTimeout(Exception):
+    """Raised internally when actor deletion hits the overall deadline."""
+
+    def __init__(self, last_error: str = "") -> None:
+        super().__init__(last_error)
+        self.last_error = last_error
+
+
+def _timeout_error(total_left: int, deleted_in_pass: int, last_error: str = "") -> RuntimeError:
+    detail = f"; last delete error: {last_error}" if last_error else ""
+    if deleted_in_pass > 0:
+        remaining = max(0, total_left - deleted_in_pass)
+        return RuntimeError(
+            f"{remaining} actors still pending after {DELETE_TIMEOUT_SECS}s "
+            f"(started pass with {total_left}, {deleted_in_pass} confirmed deleted){detail}"
+        )
+    return RuntimeError(f"{total_left} actors still listed after {DELETE_TIMEOUT_SECS}s{detail}")
+
+
+def _delete_actor_batches(
+    kubectl_ate: str,
+    pending: list[dict],
+    deleted: set[str],
+    deadline: float,
+) -> list[str]:
+    by_atespace: dict[str, list[dict]] = {}
+    for meta in pending:
+        by_atespace.setdefault(meta.get("atespace", ATESPACE), []).append(meta)
+    batches = [
+        (atespace, metas[i : i + DELETE_BATCH_SIZE])
+        for atespace, metas in by_atespace.items()
+        for i in range(0, len(metas), DELETE_BATCH_SIZE)
+    ]
+
+    errors: list[str] = []
+    timed_out = False
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=min(DELETE_CONCURRENCY, len(batches)))
+    futures = [pool.submit(_delete_actor_batch, kubectl_ate, atespace, metas, deadline) for atespace, metas in batches]
+    try:
+        for fut in concurrent.futures.as_completed(futures):
+            try:
+                uids, err = fut.result()
+            except _DeleteTimeout:
+                timed_out = True
+                break
+            deleted.update(uids)
+            if err:
+                errors.append(err)
+    except BaseException:
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    if timed_out:
+        pool.shutdown(wait=True, cancel_futures=True)
+        for fut in futures:
+            if fut.done() and not fut.cancelled() and fut.exception() is None:
+                uids, err = fut.result()
+                deleted.update(uids)
+                if err and err not in errors:
+                    errors.append(err)
+        raise _DeleteTimeout(errors[-1] if errors else "")
+    pool.shutdown(wait=True)
+    return errors
+
+
+def _delete_actor_batch(
+    kubectl_ate: str,
+    atespace: str,
+    metas: list[dict],
+    deadline: float,
+) -> tuple[list[str], str | None]:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise _DeleteTimeout()
+    names = [meta["name"] for meta in metas]
+    args = ["delete", "actor", *names, "-a", atespace, "--ignore-not-found"]
+    try:
+        got = subprocess.run([kubectl_ate, *args], capture_output=True, text=True, timeout=remaining)
+    except subprocess.TimeoutExpired:
+        raise _DeleteTimeout() from None
+    if got.returncode:
+        if len(names) == 1:
+            detail = " ".join(args)
+        else:
+            detail = f"delete actor ({len(names)} actors in {atespace})"
+        return [], f"kubectl-ate {detail} failed: {got.stderr.strip()}"
+    return [meta["uid"] for meta in metas], None
 
 
 def _template_uid(kubectl_ate: str, name: str) -> str:
@@ -216,7 +327,7 @@ def _list_actors(kubectl_ate: str) -> list[dict]:
 
 
 @functools.cache
-def _kubectl_ate() -> str:
+def build_kubectl_ate() -> str:
     """Build kubectl-ate from the checkout on first use and return its path.
     The orchestrator uses one checkout for the whole run, so later calls
     reuse the binary."""

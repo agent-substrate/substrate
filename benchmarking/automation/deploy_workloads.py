@@ -286,8 +286,6 @@ def _workload_entries(
             "sweperf",
             {
                 "tasks": sweperf_tasks,
-                # Stand-in for sweperf.tasks() validation; the dev CLI does not run the boomer client.
-                "template": f"sweperf-{sweperf_tasks[0]}",
                 "workerWaitTimeout": args.wait_timeout,
             },
         ))

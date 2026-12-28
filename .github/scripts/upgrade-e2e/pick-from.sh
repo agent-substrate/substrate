@@ -53,7 +53,7 @@ pick_newest() {
   local picked
   picked="$(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"${tags}" | head -n 1 || true)"
   if [[ -z "${picked}" ]]; then
-    picked="$(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-.+$' <<<"${tags}" | head -n 1 || true)"
+    picked="$(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$' <<<"${tags}" | head -n 1 || true)"
   fi
   printf '%s' "${picked}"
 }
@@ -129,7 +129,7 @@ else
 
   all_tags="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --no-contains HEAD)"
   while IFS= read -r tag; do
-    if [[ "${tag}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-.+)?$ ]]; then
+    if [[ "${tag}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]; then
       consider_minor "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
     fi
   done <<<"${all_tags}"

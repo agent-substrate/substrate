@@ -10,7 +10,7 @@ At present, `envoy_substrate_egress_pep` enforces effect-free `https` rules loca
 
 ### Outer CONNECT filter chain
 
-1. `set_filter_state` records `dev.ate.actor.identity` and `dev.ate.connect.authority` (`IP:port`).
+1. `set_filter_state` records `dev.ate.actor.identity` and `dev.ate.connect.authority` (`IP:port`, or `name:port` for a name atunnel correlated).
 2. `ext_proc` authenticates the actor and emits full policy JSON in `dev.ate.policy.egress:policy_json` and dialed port in `dev.ate.egress:dialed_port`.
 3. `envoy_substrate_egress_policy_store` parses the policy JSON, computes its Rapidhash, interns the `Rc<EgressPolicy>` in `policies`, upserts `by_actor[actor_id]` with `Instant::now()`, holds a stream `Rc<EgressPolicy>` for the CONNECT lifetime, and writes the hash to `dev.ate.policy.egress.hash.not_shared`.
 4. `set_filter_state` shares `envoy.upstream.dynamic_port` and `dev.ate.policy.egress.hash` with `mitm_listener`.

@@ -102,7 +102,7 @@ func valueFor(key string) string {
 		return ClusterSizeSize0
 	case "pprof":
 		return PprofOn
-	case "ingressAllowedSPIFFEIDs", "ateapi.authz.egressGatewayExtraSPIFFEIDs":
+	case "ingressAllowedSPIFFEIDs", "ateapi.authz.egressGatewayExtraSPIFFEIDs", "ateapi.authz.ingressRouterExtraSPIFFEIDs":
 		return "spiffe://cluster.local/ns/a/sa/b"
 	case "ateapi.postgres.cloudsql.ipType":
 		return CloudSQLIPTypePSC

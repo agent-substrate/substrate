@@ -59,7 +59,7 @@ from cluster_facts import (
     read_evicted_pods,
     snapshot_worker_pods,
 )
-from common.boomer_config import build_config_json
+from common.boomer_config import build_config_json, parse_workload_config
 from common.observers import (
     append_observer_stats_rows,
     finish_observers,
@@ -464,6 +464,9 @@ def run_test(args: argparse.Namespace, csv_prefix: Path, logs: TextIO, traces: T
     `[boomer]` prefix so they're distinguishable; trace_id matches are
     siphoned into traces.txt as a deduped one-per-line list.
     """
+    workload_config = parse_workload_config(os.environ.get("WORKLOAD_CONFIG"))
+    cfg_json = build_config_json(args.locust_extra, workload_config=workload_config)
+
     locust_cmd = [
         sys.executable, "-m", "locust",
         "--headless",
@@ -502,7 +505,6 @@ def run_test(args: argparse.Namespace, csv_prefix: Path, logs: TextIO, traces: T
     ))
 
     boomer_cmd = [BOOMER_BINARY, "--user-class", Path(test_file(args.file)).stem]
-    cfg_json = build_config_json(args.locust_extra)
     if cfg_json:
         boomer_cmd += ["--config-json", cfg_json]
     if args.actors_per_user is not None:

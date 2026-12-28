@@ -74,19 +74,27 @@ pub fn normalize_hostname(raw: &str) -> Option<String> {
   is_hostname(&lower).then_some(lower)
 }
 
-/// Parses the dialed port from an `IP:port` (or `[IPv6]:port`) CONNECT authority,
-/// rejecting IPv6 zone IDs and port 0. Matches `NormalizeAuthority` IP:port checks
-/// in `internal/egresspolicy` and `cmd/atenet/internal/router/egress`.
+/// Parses the dialed port from an `IP:port`, `[IPv6]:port` or `name:port` CONNECT
+/// authority (atunnel sends the name for a name it correlated), rejecting IPv6
+/// zone IDs and port 0. Matches `NormalizeAuthority` in `internal/egresspolicy`.
 pub fn parse_authority_port(authority: &[u8]) -> Option<u16> {
   let s = std::str::from_utf8(authority).ok()?;
   if s.contains('%') {
     return None;
   }
-  let addr: SocketAddr = s.parse().ok()?;
-  if matches!(addr, SocketAddr::V6(v6) if v6.scope_id() != 0) {
-    return None;
-  }
-  (addr.port() != 0).then_some(addr.port())
+  let port = match s.parse::<SocketAddr>() {
+    Ok(SocketAddr::V6(v6)) if v6.scope_id() != 0 => return None,
+    Ok(addr) => addr.port(),
+    Err(_) => {
+      let (host, port) = s.rsplit_once(':')?;
+      normalize_hostname(host)?;
+      if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+      }
+      port.parse::<u16>().ok()?
+    }
+  };
+  (port != 0).then_some(port)
 }
 
 /// Extracts and normalizes a DNS hostname from an HTTP `:authority` header,
@@ -300,6 +308,8 @@ mod tests {
     assert_eq!(parse_authority_port(b"93.184.216.34:443"), Some(443));
     assert_eq!(parse_authority_port(b"[2001:db8::1]:8443"), Some(8443));
     assert_eq!(parse_authority_port(b"[::ffff:192.0.2.1]:80"), Some(80));
+    assert_eq!(parse_authority_port(b"db.example.com:5432"), Some(5432));
+    assert_eq!(parse_authority_port(b"DB.Example.COM.:5432"), Some(5432));
 
     for bad in [
       &b""[..],
@@ -307,7 +317,13 @@ mod tests {
       b"93.184.216.34:0",
       b"93.184.216.34:+443",
       b"93.184.216.34:99999",
-      b"example.com:443",
+      b"example.com",
+      b"example.com:",
+      b"example.com:0",
+      b"example.com:+443",
+      b"example.com:99999",
+      b"exa mple.com:443",
+      b"1.2.3:443",
       b"[fe80::1%eth0]:443",
       b"[fe80::1%25eth0]:443",
       b"[fe80::1%1]:443",

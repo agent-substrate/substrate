@@ -282,7 +282,7 @@ func do(ctx context.Context) error {
 		return err
 	}
 	actorLogger := actorlog.NewActorLogger(syncedWriter, metadata.OnGCE())
-	tunnel, err := atunnel.Start(ctx, *tunnelConfig, actornet.ActorHTTPUpstream, mp.Meter(serviceName))
+	tunnel, err := atunnel.Start(ctx, *tunnelConfig, actornet.ActorHTTPUpstream, mp.Meter(serviceName), previewGates)
 	if err != nil {
 		return err
 	}
@@ -1012,9 +1012,19 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	if hosted != nil {
 		memoryLimit = hosted.memory.Pause()
 	}
+	var tunnelFiles []string
+	checkpointWithTunnel := func(ctx context.Context) error {
+		if err := checkpointFn(ctx); err != nil {
+			return err
+		}
+		// Saved after the sandbox has exited and before terminate tears down
+		// the actor's network state.
+		tunnelFiles = s.tunnel.Checkpoint(ctx, attribution, checkpointPath)
+		return nil
+	}
 	cache := s.checkpointCacheLimit(hosted, req.GetActorUid())
 	waitExit := func() bool { return waitSandboxExited(context.WithoutCancel(ctx), sandbox) }
-	err = checkpointIsolated(ctx, s.cgroupRoot, req.GetActorUid(), cache.high, cache.leafUsed, req.GetActorDirs(), hosted, waitExit, checkpointFn, terminate)
+	err = checkpointIsolated(ctx, s.cgroupRoot, req.GetActorUid(), cache.high, cache.leafUsed, req.GetActorDirs(), hosted, waitExit, checkpointWithTunnel, terminate)
 	if s.checkpointWrites != nil {
 		<-s.checkpointWrites
 	}
@@ -1044,6 +1054,7 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 		slog.WarnContext(ctx, "Failed to start checkpoint writeback", slog.String("actorUID", req.GetActorUid()), slog.Any("err", err))
 	}
 	durableFiles := durableSnapshotFiles(snapshotFiles)
+	durableFiles = append(durableFiles, tunnelFiles...)
 
 	s.actorLogger.EmitLifecycleLog(ctx, "Actor checkpointed", attribution)
 
@@ -1164,6 +1175,11 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	//   * The OCI bundles of the application containers are set up.
 	//   * Checkpoint downloaded and placed on disk
 
+	// Restored before the network serves, so kept state is in place from the
+	// actor's first connection.
+	if err := s.tunnel.Restore(attribution, req.GetActorDirs().GetRestoreDir()); err != nil {
+		return nil, err
+	}
 	egress, err := s.tunnel.PrepareEgress(ctx, attribution, req.GetEgressGateway())
 	timing.egressPrepare = lap(&tLast)
 	if err != nil {

@@ -243,11 +243,14 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
+	// The guest is paused, so atunnel state reflects every request it made.
+	durableFiles = append(durableFiles, s.tunnel.Checkpoint(ctx, attribution, checkpointDir)...)
 
 	// Report exactly the files we wrote so atelet ships precisely this snapshot:
 	// for MEMORY, the CH snapshot (config.json + state.json + memory-ranges +
 	// base-id) plus the upper and durable-dir tars; for ROOTFS, the upper and
-	// durable-dir tars; for VOLUMES, the durable-dir tars alone.
+	// durable-dir tars; for VOLUMES, the durable-dir tars alone. Every fidelity
+	// also gets the fake address table, if the actor has one.
 	snapshotFiles, err := listFiles(checkpointDir)
 	if err != nil {
 		return nil, fmt.Errorf("while listing snapshot files: %w", err)
