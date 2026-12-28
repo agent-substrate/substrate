@@ -21,7 +21,8 @@
 #   the CSI controller and the csi-nfs NFS server, if there is one, to them
 #   with a nodeSelector. The NFS server keeps its volumes in an emptyDir, so
 #   run this before you create any volumes.
-# - Gives the benchmark WorkerPool a node affinity that avoids them.
+# - If the benchmark WorkerPool already exists, gives it a node affinity that
+#   avoids them.
 #
 # ate-setup deploy keeps these pins, because it only changes the fields it
 # sets. --undo removes the pins, the node affinity and the node labels.
@@ -62,15 +63,15 @@ nfs_server="$(kubectl get deploy nfs-server -n default --ignore-not-found -o nam
 if [[ -n "${nfs_server}" ]]; then
   kubectl patch "${nfs_server}" -n default --type merge -p "${sel}"
 fi
-if [[ "${1}" == "--undo" ]]; then
-  # Cleanup may have deleted the WorkerPool already.
-  if [[ -n "$(kubectl get workerpool "${pool}" -n "${pool_ns}" --ignore-not-found -o name)" ]]; then
-    kubectl patch workerpool "${pool}" -n "${pool_ns}" --type merge -p '{"spec":{"template":{"nodeAffinity":null}}}'
+worker_pool="$(kubectl get workerpool "${pool}" -n "${pool_ns}" --ignore-not-found -o name)"
+if [[ -n "${worker_pool}" ]]; then
+  if [[ "${1}" == "--undo" ]]; then
+    kubectl patch "${worker_pool}" -n "${pool_ns}" --type merge -p '{"spec":{"template":{"nodeAffinity":null}}}'
+  else
+    kubectl patch "${worker_pool}" -n "${pool_ns}" --type merge -p '{"spec":{"template":{
+      "nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[
+        {"matchExpressions":[{"key":"bench-role","operator":"NotIn","values":["infra"]}]}]}}}}}'
   fi
-else
-  kubectl patch workerpool "${pool}" -n "${pool_ns}" --type merge -p '{"spec":{"template":{
-    "nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[
-      {"matchExpressions":[{"key":"bench-role","operator":"NotIn","values":["infra"]}]}]}}}}}'
 fi
 
 for d in "${deploys[@]}"; do

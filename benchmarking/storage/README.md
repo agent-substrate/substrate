@@ -31,8 +31,8 @@ actors through `atenet-router` (`--storage-mode script`).
 
 ## Prerequisites
 
-- Install `gcloud`, `kubectl`, `kubectl ate`, `go`, `jq`, `docker` with
-  `buildx`, and `python3` with `venv`. Scenarios 3 and 4 also need `envsubst`.
+- Install `gcloud`, `kubectl`, `kubectl ate`, `go`, `jq`, `envsubst`, `docker`
+  with `buildx`, and `python3` with `venv`.
 
 - Plan for one node pool of `c3-standard-4` nodes: two infra nodes plus one
   node per worker (see [Size the nodes](#3-size-the-nodes)). Scenarios 3 and 4
@@ -98,8 +98,10 @@ Install the NFS server and the CSI driver. This also creates the `csi-nfs`
 KO_DEFAULTPLATFORMS=linux/amd64 go run ./cmd/ate-setup setup csi nfs
 ```
 
-The nodes need the `nfsd` kernel module. On Linux, `ate-setup` also checks for
-it on your machine and tells you how to load it.
+The cluster nodes need the `nfsd` kernel module. On Linux, `ate-setup` also
+checks `/proc/filesystems` on your local machine, even for a remote cluster.
+If it reports `nfsd` is not active, run `sudo modprobe nfsd` locally and
+retry.
 
 The server keeps every volume on its node's boot disk and loses them when its
 pod restarts. Scenario 3 with 10 actors needs room there for 10 kernel builds.
@@ -107,7 +109,7 @@ pod restarts. Scenario 3 with 10 actors needs room there for 10 kernel builds.
 To use another backend, install its CSI driver, create its `CsiDriver` and
 ExternalVolumeClass as in [CSI volumes](../../docs/guides/csi-volumes.md), and
 set `EXTERNAL_VOLUME_CLASS`. Set `CSI_NAMESPACE` and `CSI_CONTROLLER` for
-[step 5](#5-keep-the-control-plane-off-the-worker-nodes).
+[step 4](#4-keep-the-control-plane-off-the-worker-nodes).
 
 ### 3. Size the nodes
 
@@ -123,20 +125,34 @@ gcloud container clusters resize "${CLUSTER}" --node-pool "${NODE_POOL}" --num-n
   --zone "${ZONE}" --project "${PROJECT_ID}" --quiet
 ```
 
-### 4. Deploy the actor template and workers
+### 4. Keep the control plane off the worker nodes
+
+Pick two nodes for infra. [`isolate_infra.sh`](scenarios/isolate_infra.sh)
+labels them and moves the control plane, the CSI controller, and the NFS server
+onto them before any templates or volumes exist:
+
+```bash
+kubectl get nodes
+benchmarking/storage/scenarios/isolate_infra.sh <infra-node-1> <infra-node-2>
+```
+
+### 5. Deploy the actor template and workers
 
 [`deploy_workloads.sh`](../deploy_workloads.sh) creates the `glutton-storage`
 actor template on your ExternalVolumeClass and the `benchmark-worker`
-WorkerPool:
+WorkerPool, pinned off the infra nodes:
 
 ```bash
 ./benchmarking/deploy_workloads.sh --deploy --template glutton-storage \
   --external-volume-class "${EXTERNAL_VOLUME_CLASS}" \
   --actor-cpu 95m --actor-memory 256Mi --worker-count "${NODES}" \
-  --worker-resources '{"requests":{"cpu":"2","memory":"1Gi"},"limits":{"cpu":"128","memory":"256Gi"}}'
+  --worker-resources '{"requests":{"cpu":"2","memory":"1Gi"},"limits":{"cpu":"128","memory":"256Gi"}}' \
+  --worker-node-affinity '{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"bench-role","operator":"NotIn","values":["infra"]}]}]}}'
+kubectl get pods -n benchmark-workloads -l ate.dev/worker-pool=benchmark-worker -o wide
 ```
 
-A 2 CPU request fits one worker per `c3-standard-4`.
+Each worker pod should run on its own node, and no worker should run on an
+infra node. A 2 CPU request fits one worker per `c3-standard-4`.
 A worker reports its limits as its capacity, and Substrate places actors by
 that capacity. Limits far above the node let actors fill the node itself.
 Without them, density stops early with `no worker has room`.
@@ -147,21 +163,6 @@ their actors:
 ```bash
 kubectl ate create atespace benchmark
 ```
-
-### 5. Keep the control plane off the worker nodes
-
-Pick two nodes for infra. [`isolate_infra.sh`](scenarios/isolate_infra.sh)
-labels them, moves the control plane, the CSI controller and the NFS server
-onto them, and keeps workers off them:
-
-```bash
-kubectl get nodes
-benchmarking/storage/scenarios/isolate_infra.sh <infra-node-1> <infra-node-2>
-kubectl get pods -n benchmark-workloads -l ate.dev/worker-pool=benchmark-worker -o wide
-```
-
-Each worker pod should run on its own node, and no worker should run on an
-infra node.
 
 ### 6. Deploy Locust with the `storage` user class
 
@@ -263,7 +264,7 @@ the target maximum is reached. Each step records `CreateActor`,
 
 | Input | Value |
 |---|---|
-| Worker nodes | `${NODES}` `c3-standard-4`, one worker each, sized as in [step 4](#4-deploy-the-actor-template-and-workers) |
+| Worker nodes | `${NODES}` `c3-standard-4`, one worker each, sized as in [step 5](#5-deploy-the-actor-template-and-workers) |
 | First step | 40 actors (`START`), created and resumed at once |
 | Later steps | 20 more actors (`STEP`) at once |
 | Settle between steps | 15 s (`--storage-settle`) |
@@ -319,7 +320,7 @@ export CODING_IMAGE="${CODING_REPO}@$(go run github.com/google/go-containerregis
 
 Actors clone from a mirror in the cluster, so GitHub's speed doesn't change the
 results. It runs on an infra node from
-[step 5](#5-keep-the-control-plane-off-the-worker-nodes) and fetches the
+[step 4](#4-keep-the-control-plane-off-the-worker-nodes) and fetches the
 repositories once, which takes about 20 minutes:
 
 ```bash
@@ -405,7 +406,7 @@ CHECK_STAT=minimal benchmarking/storage/scenarios/gitrepos.sh /tmp/git-linux-che
 
 - **Density stops early with `no worker has room`**:
   the worker's limits cap its capacity. Apply the limits from
-  [step 4](#4-deploy-the-actor-template-and-workers).
+  [step 5](#5-deploy-the-actor-template-and-workers).
 - **Creating `glutton-storage` fails with a preview error**: the template has
   an external volume, which needs the `ExternalVolumes` gate on the server and
   `--preview` on the client.
