@@ -31,16 +31,15 @@ import (
 )
 
 const (
-	// A durable snapshot is kept from an early detach for the upload delay
-	// after its checkpoint, so a quick suspend and resume stays local. The
-	// floor keeps that true with a very short upload delay. The cap keeps a
-	// long one from holding snapshots back.
-	earlyDetachMinAgeFloor = time.Minute
-	earlyDetachMinAgeCap   = 5 * time.Minute
+	// earlyDetachMinAge is how long after its checkpoint a durable snapshot
+	// is kept from an early detach, so a suspend followed at once by a resume
+	// stays local.
+	earlyDetachMinAge = time.Minute
 
 	// freeLocalMinBytes is the least an early detach must free. Detaching an
-	// actor whose files are nearly all links into the snapshot cache would
-	// cost its local resume and free almost nothing.
+	// actor whose files are nearly all hard links from atelet's caches, such
+	// as its sandbox assets, would cost its local resume and free almost
+	// nothing.
 	freeLocalMinBytes = 1 << 20
 )
 
@@ -55,13 +54,16 @@ const (
 //
 // A snapshot that isn't durable yet is left to its upload and the detach
 // delay. An early detach never waits on an upload, so neither does a resume
-// behind it. A snapshot younger than its minimum age (see
-// minAgeForEarlyDetach) is left alone too. The detach workers run each detach
+// behind it. A snapshot younger than earlyDetachMinAge is left alone too. The detach workers run each detach
 // as they do once the detach delay passes. A tracker without a store frees
 // nothing.
 func (t *Tracker) FreeDurableLocal(ctx context.Context, targetBytes int64) (int64, error) {
 	if t.store == nil || targetBytes <= 0 {
 		return 0, nil
+	}
+	snapshotsDevice, err := snapshotsDirDevice()
+	if err != nil {
+		return 0, err
 	}
 	detachingActorUIDs, candidateActorUIDs, err := t.durableLocalActors(ctx)
 	if err != nil {
@@ -72,14 +74,20 @@ func (t *Tracker) FreeDurableLocal(ctx context.Context, targetBytes int64) (int6
 		if detachingBytes >= targetBytes {
 			return detachingBytes, nil
 		}
-		detachingBytes += t.actorLocalBytes(ctx, actorUID)
+		if err := ctx.Err(); err != nil {
+			return detachingBytes, err
+		}
+		detachingBytes += t.actorLocalBytes(ctx, snapshotsDevice, actorUID)
 	}
 	for _, actorUID := range candidateActorUIDs {
 		if detachingBytes >= targetBytes {
 			break
 		}
+		if err := ctx.Err(); err != nil {
+			return detachingBytes, err
+		}
 		// Sized outside the actor's lock, since it walks the actor's files.
-		localBytes := t.actorLocalBytes(ctx, actorUID)
+		localBytes := t.actorLocalBytes(ctx, snapshotsDevice, actorUID)
 		if localBytes < freeLocalMinBytes {
 			continue
 		}
@@ -207,16 +215,9 @@ func (t *Tracker) detachEarly(ctx context.Context, actorUID string) (detaching, 
 	return true, true, nil
 }
 
-// minAgeForEarlyDetach is how old a snapshot must be before FreeDurableLocal
-// brings its detach forward. That's the upload delay, kept between
-// earlyDetachMinAgeFloor and earlyDetachMinAgeCap.
-func (t *Tracker) minAgeForEarlyDetach() time.Duration {
-	return min(max(t.uploadDelay, earlyDetachMinAgeFloor), earlyDetachMinAgeCap)
-}
-
 // earlyDetachableLocked reports whether FreeDurableLocal can bring the actor's
 // detach forward. The actor is suspended with a detach scheduled for later,
-// its snapshot is durable and past minAgeForEarlyDetach, and nothing runs on
+// its snapshot is durable and past earlyDetachMinAge, and nothing runs on
 // it or holds its background work back.
 func (t *Tracker) earlyDetachableLocked(actor *actorSnapshots) bool {
 	now := t.clock.Now()
@@ -226,7 +227,7 @@ func (t *Tracker) earlyDetachableLocked(actor *actorSnapshots) bool {
 	if actor.op != nil || actor.hold != holdNone || actor.retryAt.After(now) {
 		return false
 	}
-	if now.Sub(actor.LatestLocal.CommitTime) < t.minAgeForEarlyDetach() {
+	if now.Sub(actor.LatestLocal.CommitTime) < earlyDetachMinAge {
 		return false
 	}
 	return isDurable(actor)
@@ -257,8 +258,8 @@ func isDurable(actor *actorSnapshots) bool {
 // actorLocalBytes returns what deleting the actor's files on this node would
 // free on the snapshots filesystem, as localActorBytes counts it. It logs a
 // warning, and returns what it counted, if part of the files can't be read.
-func (t *Tracker) actorLocalBytes(ctx context.Context, actorUID string) int64 {
-	localBytes, err := localActorBytes(actorUID)
+func (t *Tracker) actorLocalBytes(ctx context.Context, snapshotsDevice uint64, actorUID string) int64 {
+	localBytes, err := localActorBytes(snapshotsDevice, actorUID)
 	if err != nil {
 		slog.WarnContext(ctx, "Failed to size some of an actor's local files",
 			slog.String("actorUID", actorUID), slog.Any("err", err))
@@ -266,24 +267,28 @@ func (t *Tracker) actorLocalBytes(ctx context.Context, actorUID string) int64 {
 	return localBytes
 }
 
-// localActorBytes returns the bytes deleting the actor's directory and its
-// local snapshots would free on the snapshots filesystem, the one
+// snapshotsDirDevice returns the device of the snapshots filesystem, the one
 // FreeDurableLocal's target is measured on.
-//
-// It counts allocated blocks of files on that filesystem only. It doesn't walk
-// into another filesystem mounted inside the actor's directories, nor into
-// the actor's volume mount points, whose contents a detach never deletes. A
-// file with several links counts once all of its links are inside those trees. A
-// file also linked from elsewhere, such as a restored file linked from the
-// snapshot cache, doesn't count, since deleting the actor's links frees
-// nothing. Files that vanish during the walk count as nothing. Other errors
-// are returned with what was counted.
-func localActorBytes(actorUID string) (int64, error) {
+func snapshotsDirDevice() (uint64, error) {
 	var snapshotsDirStat syscall.Stat_t
 	if err := syscall.Stat(nodepath.SnapshotsDir, &snapshotsDirStat); err != nil {
 		return 0, err
 	}
-	snapshotsDevice := uint64(snapshotsDirStat.Dev) //nolint:unconvert // Dev is int32 on darwin
+	return uint64(snapshotsDirStat.Dev), nil //nolint:unconvert // Dev is int32 on darwin
+}
+
+// localActorBytes returns the bytes deleting the actor's directory and its
+// local snapshots would free on snapshotsDevice.
+//
+// It counts allocated blocks of files on that device only. It doesn't walk
+// into another filesystem mounted inside the actor's directories, nor into
+// the actor's volume mount points, whose contents a detach never deletes. A
+// file with several links counts once all of its links are inside those
+// trees. A file also linked from elsewhere, such as a sandbox asset linked
+// from the sandbox asset cache, doesn't count, since deleting the actor's
+// links frees nothing. Files that vanish during the walk count as nothing. Other errors
+// are returned with what was counted.
+func localActorBytes(snapshotsDevice uint64, actorUID string) (int64, error) {
 	type inodeKey struct {
 		device, inode uint64
 	}

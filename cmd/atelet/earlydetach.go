@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"golang.org/x/time/rate"
 
 	"go.ate.dev/substrate/cmd/atelet/internal/snapshottracker"
 	"go.ate.dev/substrate/internal/nodepath"
@@ -40,13 +41,12 @@ const (
 	// pods on. atelet mounts it from the host.
 	kubeletPluginsDir = "/var/lib/kubelet/plugins"
 
-	// After earlyDetachShortfallLimit shortfalls in one count (see
-	// consecutiveShortfalls), a shortfall warns only once every
-	// earlyDetachShortfallWarnEvery, and logs at debug otherwise. Passes keep
-	// freeing every period, so snapshots that become durable meanwhile are
-	// still freed.
-	earlyDetachShortfallLimit     = 3
-	earlyDetachShortfallWarnEvery = time.Hour
+	// Shortfalls and errors each warn for the first earlyDetachWarnFirst in a
+	// row, then once every earlyDetachWarnEvery, and log at debug otherwise.
+	// Passes keep freeing every period, so snapshots that become durable
+	// meanwhile are still freed.
+	earlyDetachWarnFirst = 3
+	earlyDetachWarnEvery = time.Hour
 )
 
 // watermarks are the usage percents where a pass starts freeing (highPct) and
@@ -87,29 +87,60 @@ func atOrUnderPct(usage fsUsage, pct int) bool {
 	return usage.usedBytes*100 <= usage.totalBytes*int64(pct)
 }
 
+// durableLocalFreer frees durable local snapshots, as
+// snapshottracker.Tracker.FreeDurableLocal does.
+type durableLocalFreer interface {
+	FreeDurableLocal(ctx context.Context, targetBytes int64) (int64, error)
+}
+
+// snapshotDisk is the filesystem holding local snapshots.
+type snapshotDisk interface {
+	// usage measures the filesystem.
+	usage() (fsUsage, error)
+	// isSeparate reports whether it's a disk of its own, as isSeparateDisk
+	// tells.
+	isSeparate() (bool, error)
+}
+
 // earlyDetachLoop asks the snapshot tracker to detach durable local snapshots
 // early while the snapshots filesystem is over its high watermark.
 type earlyDetachLoop struct {
-	tracker *snapshottracker.Tracker
+	freer durableLocalFreer
+	disk  snapshotDisk
 	// watermarkLookupFailed reports whether the last lookup of the marks
 	// failed, so a lasting failure warns once.
 	watermarkLookupFailed bool
 	// consecutiveShortfalls counts the shortfalls since a pass last covered
-	// its target or found the disk drained. A failed pass counts as one.
-	// Usage hovering at the high mark doesn't start it again.
+	// its target or found the disk drained. Usage hovering at the high mark
+	// doesn't start it again.
 	consecutiveShortfalls int
-	// lastShortfallWarning is when a shortfall last logged a warning.
-	lastShortfallWarning time.Time
+	// shortfallWarnings and errorWarnings limit the warnings for each. A
+	// streak starts again with a new limiter.
+	shortfallWarnings *rate.Sometimes
+	errorWarnings     *rate.Sometimes
+}
+
+func newEarlyDetachLoop(freer durableLocalFreer, disk snapshotDisk) *earlyDetachLoop {
+	return &earlyDetachLoop{
+		freer:             freer,
+		disk:              disk,
+		shortfallWarnings: newWarnLimiter(),
+		errorWarnings:     newWarnLimiter(),
+	}
+}
+
+func newWarnLimiter() *rate.Sometimes {
+	return &rate.Sometimes{First: earlyDetachWarnFirst, Interval: earlyDetachWarnEvery}
 }
 
 // startEarlyDetachLoop runs a pass every earlyDetachPeriod until ctx ends.
 func startEarlyDetachLoop(ctx context.Context, tracker *snapshottracker.Tracker) {
-	loop := &earlyDetachLoop{tracker: tracker}
+	loop := newEarlyDetachLoop(tracker, nodeSnapshotDisk{})
 	go func() {
 		ticker := time.NewTicker(earlyDetachPeriod)
 		defer ticker.Stop()
 		for {
-			loop.pass(ctx, time.Now())
+			loop.pass(ctx)
 			select {
 			case <-ctx.Done():
 				return
@@ -121,16 +152,16 @@ func startEarlyDetachLoop(ctx context.Context, tracker *snapshottracker.Tracker)
 
 // pass measures the snapshots filesystem and, when it's over its high
 // watermark, asks the tracker to free enough to reach the low one.
-func (loop *earlyDetachLoop) pass(ctx context.Context, now time.Time) {
+func (loop *earlyDetachLoop) pass(ctx context.Context) {
 	defer recoverPass(ctx)
-	usage, err := snapshotFSUsage()
+	usage, err := loop.disk.usage()
 	if err != nil {
 		logUsageError(ctx, err)
 		return
 	}
 	marks := loop.watermarks(ctx)
 	if marks.drained(usage) {
-		loop.consecutiveShortfalls = 0
+		loop.endShortfallStreak()
 		return
 	}
 	bytesToFree := marks.bytesToFree(usage)
@@ -138,13 +169,13 @@ func (loop *earlyDetachLoop) pass(ctx context.Context, now time.Time) {
 		// Between the marks.
 		return
 	}
-	detachingBytes, err := loop.tracker.FreeDurableLocal(ctx, bytesToFree)
+	detachingBytes, err := loop.freer.FreeDurableLocal(ctx, bytesToFree)
 	if ctx.Err() != nil {
 		// atelet is shutting down.
 		return
 	}
 	result := passResult{usage: usage, marks: marks, bytesToFree: bytesToFree, detachingBytes: detachingBytes, err: err}
-	loop.logPass(ctx, result, loop.recordPass(result.shortfall(), now))
+	loop.logPass(ctx, result, loop.record(result))
 }
 
 // recoverPass recovers from a panic in a pass, so a bug can't take atelet
@@ -164,26 +195,12 @@ func logUsageError(ctx context.Context, err error) {
 	}
 }
 
-// snapshotFSUsage measures the snapshots filesystem, counting the blocks
-// reserved for root as used.
-func snapshotFSUsage() (fsUsage, error) {
-	var fsStat unix.Statfs_t
-	if err := unix.Statfs(nodepath.SnapshotsDir, &fsStat); err != nil {
-		return fsUsage{}, err
-	}
-	blockSize := int64(fsStat.Bsize) //nolint:unconvert // Bsize is uint32 on darwin
-	return fsUsage{
-		totalBytes: int64(fsStat.Blocks) * blockSize,
-		usedBytes:  int64(fsStat.Blocks-fsStat.Bavail) * blockSize,
-	}, nil
-}
-
 // watermarks returns the snapshots filesystem's marks. It checks the disk on
 // every pass, since a snapshots disk can be mounted after atelet starts. When
 // the check fails it uses kubeletDiskMarks, which free sooner, and warns only
 // when checks start failing.
 func (loop *earlyDetachLoop) watermarks(ctx context.Context) watermarks {
-	separate, err := isSeparateDisk(nodepath.SnapshotsDir, kubeletPluginsDir)
+	separate, err := loop.disk.isSeparate()
 	if err != nil {
 		level := slog.LevelDebug
 		if !loop.watermarkLookupFailed {
@@ -196,6 +213,92 @@ func (loop *earlyDetachLoop) watermarks(ctx context.Context) watermarks {
 		return separateDiskMarks
 	}
 	return kubeletDiskMarks
+}
+
+// record updates the shortfall and error streaks for a pass that asked the
+// tracker to free bytes, and returns the level to log it at. Errors and
+// shortfalls have separate streaks, so one can't hide the other.
+func (loop *earlyDetachLoop) record(result passResult) slog.Level {
+	if result.err != nil {
+		return warnLevel(loop.errorWarnings)
+	}
+	loop.errorWarnings = newWarnLimiter()
+	if result.detachingBytes < result.bytesToFree {
+		loop.consecutiveShortfalls++
+		return warnLevel(loop.shortfallWarnings)
+	}
+	loop.endShortfallStreak()
+	return slog.LevelDebug
+}
+
+func (loop *earlyDetachLoop) endShortfallStreak() {
+	loop.consecutiveShortfalls = 0
+	loop.shortfallWarnings = newWarnLimiter()
+}
+
+// warnLevel returns slog.LevelWarn when limiter lets this call through, and
+// slog.LevelDebug otherwise.
+func warnLevel(limiter *rate.Sometimes) slog.Level {
+	level := slog.LevelDebug
+	limiter.Do(func() { level = slog.LevelWarn })
+	return level
+}
+
+// passResult is what a pass asked the tracker for and what it got back.
+type passResult struct {
+	usage                       fsUsage
+	marks                       watermarks
+	bytesToFree, detachingBytes int64
+	err                         error
+}
+
+// logPass logs a pass that asked the tracker to free bytes. The tracker logs
+// each detach it starts, so a pass that covers its target logs at debug.
+func (loop *earlyDetachLoop) logPass(ctx context.Context, result passResult, level slog.Level) {
+	attrs := []any{
+		slog.Int64("total_bytes", result.usage.totalBytes), slog.Int64("used_bytes", result.usage.usedBytes),
+		slog.Int("high_pct", result.marks.highPct), slog.Int("low_pct", result.marks.lowPct),
+		slog.Int64("target_bytes", result.bytesToFree), slog.Int64("detaching_bytes", result.detachingBytes),
+	}
+	var message string
+	switch {
+	case result.err != nil:
+		message = "Freeing durable local snapshots failed"
+		attrs = append(attrs, slog.Any("err", result.err))
+	case result.detachingBytes < result.bytesToFree:
+		message = "Snapshots filesystem is over its high watermark, and durable local snapshots can't free enough"
+		attrs = append(attrs, slog.Int("consecutive_shortfalls", loop.consecutiveShortfalls))
+	default:
+		message = "Snapshots filesystem is over its high watermark, so freeing durable local snapshots"
+	}
+	slog.Log(ctx, level, message, attrs...)
+}
+
+// nodeSnapshotDisk is the node's snapshots filesystem.
+type nodeSnapshotDisk struct{}
+
+// usage measures the snapshots filesystem, counting the blocks reserved for
+// root as used.
+func (nodeSnapshotDisk) usage() (fsUsage, error) {
+	var fsStat unix.Statfs_t
+	if err := unix.Statfs(nodepath.SnapshotsDir, &fsStat); err != nil {
+		return fsUsage{}, err
+	}
+	blockSize := int64(fsStat.Bsize) //nolint:unconvert // Bsize is uint32 on darwin
+	var usedBlocks uint64
+	if fsStat.Bavail < fsStat.Blocks {
+		// Guarded, since an odd virtual filesystem could report more
+		// available blocks than it has.
+		usedBlocks = fsStat.Blocks - fsStat.Bavail
+	}
+	return fsUsage{
+		totalBytes: int64(fsStat.Blocks) * blockSize,
+		usedBytes:  int64(usedBlocks) * blockSize,
+	}, nil
+}
+
+func (nodeSnapshotDisk) isSeparate() (bool, error) {
+	return isSeparateDisk(nodepath.SnapshotsDir, kubeletPluginsDir)
 }
 
 // isSeparateDisk reports whether snapshotsDir is the root of its own mount,
@@ -214,58 +317,4 @@ func isSeparateDisk(snapshotsDir, kubeletDir string) (bool, error) {
 		return false, err
 	}
 	return snapshotsDirStat.Dev != kubeletDirStat.Dev, nil
-}
-
-// recordPass counts shortfalls and returns the level to log the pass at. A
-// pass that covers its target logs at debug and starts the count again. The
-// first earlyDetachShortfallLimit shortfalls of a count warn, and then one
-// every earlyDetachShortfallWarnEvery does.
-func (loop *earlyDetachLoop) recordPass(shortfall bool, now time.Time) slog.Level {
-	if !shortfall {
-		loop.consecutiveShortfalls = 0
-		return slog.LevelDebug
-	}
-	loop.consecutiveShortfalls++
-	if loop.consecutiveShortfalls > earlyDetachShortfallLimit &&
-		now.Sub(loop.lastShortfallWarning) < earlyDetachShortfallWarnEvery {
-		return slog.LevelDebug
-	}
-	loop.lastShortfallWarning = now
-	return slog.LevelWarn
-}
-
-// passResult is what a pass asked the tracker for and what it got back.
-type passResult struct {
-	usage                       fsUsage
-	marks                       watermarks
-	bytesToFree, detachingBytes int64
-	err                         error
-}
-
-// shortfall reports whether the pass failed or durable snapshots couldn't
-// cover what it asked for.
-func (result passResult) shortfall() bool {
-	return result.err != nil || result.detachingBytes < result.bytesToFree
-}
-
-// logPass logs a pass that asked the tracker to free bytes. The tracker logs
-// each detach it starts, so a pass that covers its target logs at debug.
-func (loop *earlyDetachLoop) logPass(ctx context.Context, result passResult, level slog.Level) {
-	attrs := []any{
-		slog.Int64("total_bytes", result.usage.totalBytes), slog.Int64("used_bytes", result.usage.usedBytes),
-		slog.Int("high_pct", result.marks.highPct), slog.Int("low_pct", result.marks.lowPct),
-		slog.Int64("target_bytes", result.bytesToFree), slog.Int64("detaching_bytes", result.detachingBytes),
-	}
-	var message string
-	switch {
-	case result.err != nil:
-		message = "Freeing durable local snapshots failed"
-		attrs = append(attrs, slog.Int("consecutive_shortfalls", loop.consecutiveShortfalls), slog.Any("err", result.err))
-	case result.shortfall():
-		message = "Snapshots filesystem is over its high watermark, and durable local snapshots can't free enough"
-		attrs = append(attrs, slog.Int("consecutive_shortfalls", loop.consecutiveShortfalls))
-	default:
-		message = "Snapshots filesystem is over its high watermark, so freeing durable local snapshots"
-	}
-	slog.Log(ctx, level, message, attrs...)
 }

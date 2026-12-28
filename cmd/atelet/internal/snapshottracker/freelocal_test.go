@@ -35,8 +35,8 @@ type localActor struct {
 	age     time.Duration // how long before now its checkpoint committed
 	durable bool          // its local snapshot is already in object storage
 	started bool          // a Run or Restore began after the checkpoint
-	// linkedFromCache links the snapshot file from outside the actor, as a
-	// snapshot cache hit does, so deleting the actor frees nothing.
+	// linkedFromCache links the snapshot file from outside the actor, as
+	// atelet's caches do, so deleting the actor frees nothing.
 	linkedFromCache bool
 }
 
@@ -118,32 +118,27 @@ func TestFreeDurableLocal(t *testing.T) {
 			wantDetach: []string{"b"},
 		},
 		{
-			name:   "a snapshot younger than the minimum age is left out",
-			actors: []localActor{{uid: "a", age: earlyDetachMinAgeCap - time.Second, durable: true}},
-			target: snapshotSize,
-		},
-		{
-			name:        "an upload delay under the cap is the minimum age",
-			uploadDelay: 2 * time.Minute,
+			// testUploadDelay is an hour, so the minimum age doesn't follow it.
+			name: "a snapshot younger than the minimum age is left out",
 			actors: []localActor{
-				{uid: "a", age: 3 * time.Minute, durable: true},
-				{uid: "b", age: time.Minute, durable: true},
+				{uid: "a", age: earlyDetachMinAge + time.Second, durable: true},
+				{uid: "b", age: earlyDetachMinAge - time.Second, durable: true},
 			},
 			target:     10 * snapshotSize,
 			wantDetach: []string{"a"},
 		},
 		{
-			name:        "a very short upload delay still keeps a snapshot for the floor",
+			name:        "a very short upload delay, as e2e sets, still keeps the minimum age",
 			uploadDelay: 2 * time.Second,
 			actors: []localActor{
-				{uid: "a", age: earlyDetachMinAgeFloor + time.Second, durable: true},
+				{uid: "a", age: earlyDetachMinAge + time.Second, durable: true},
 				{uid: "b", age: 30 * time.Second, durable: true},
 			},
 			target:     10 * snapshotSize,
 			wantDetach: []string{"a"},
 		},
 		{
-			name:   "an actor whose files are links the snapshot cache holds is left out",
+			name:   "an actor whose files are links a cache holds is left out",
 			actors: []localActor{{uid: "a", age: 30 * time.Minute, durable: true, linkedFromCache: true}},
 			target: snapshotSize,
 		},
@@ -312,12 +307,12 @@ func TestLocalActorBytes(t *testing.T) {
 			tr := newIdleTestTracker(t, newFakeSnapshotStore())
 			addLocalActor(t, tr, localActor{uid: "a", age: 30 * time.Minute, durable: true})
 			snapshotFile := filepath.Join(ateletpath.ActorSnapshotPath("a"), "a-s1", "data")
-			fileBytes, err := localActorBytes("a")
+			fileBytes, err := localActorBytes(mustSnapshotsDirDevice(t), "a")
 			if err != nil {
 				t.Fatal(err)
 			}
 			tc.link(t, snapshotFile)
-			gotBytes, err := localActorBytes("a")
+			gotBytes, err := localActorBytes(mustSnapshotsDirDevice(t), "a")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -334,7 +329,7 @@ func TestLocalActorBytes(t *testing.T) {
 func TestLocalActorBytesSkipsVolumes(t *testing.T) {
 	tr := newIdleTestTracker(t, newFakeSnapshotStore())
 	addLocalActor(t, tr, localActor{uid: "a", age: 30 * time.Minute, durable: true})
-	beforeBytes, err := localActorBytes("a")
+	beforeBytes, err := localActorBytes(mustSnapshotsDirDevice(t), "a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,13 +342,23 @@ func TestLocalActorBytesSkipsVolumes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(volumeDir, "data"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	afterBytes, err := localActorBytes("a")
+	afterBytes, err := localActorBytes(mustSnapshotsDirDevice(t), "a")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if afterBytes != beforeBytes {
 		t.Errorf("localActorBytes with a file in a volume = %d, want %d as without it", afterBytes, beforeBytes)
 	}
+}
+
+// mustSnapshotsDirDevice returns the snapshots filesystem's device.
+func mustSnapshotsDirDevice(t *testing.T) uint64 {
+	t.Helper()
+	device, err := snapshotsDirDevice()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return device
 }
 
 // linkInto hard-links target at path, creating path's parent.
@@ -411,6 +416,65 @@ func TestFreeDurableLocalSkipsBackedOffDetach(t *testing.T) {
 	}
 	if due := detachDueOf(tr, "b"); !due.Equal(tr.clock.Now()) {
 		t.Errorf("b's detach due = %v, want now", due)
+	}
+}
+
+// A detach that's running, such as one a DetachActor call started, counts
+// toward the target though its DetachAt is still in the future, so
+// FreeDurableLocal doesn't detach another actor in its place.
+func TestFreeDurableLocalCountsRunningDetach(t *testing.T) {
+	tr := newIdleTestTracker(t, newFakeSnapshotStore())
+	for _, actor := range []localActor{
+		{uid: "a", age: 30 * time.Minute, durable: true},
+		{uid: "b", age: 20 * time.Minute, durable: true},
+	} {
+		addLocalActor(t, tr, actor)
+	}
+	tr.lock("a")
+	actor := tr.findLocked("a")
+	target, _, err := actor.detachTarget()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, op := tr.beginOpLocked(t.Context(), actor, opDetach, target)
+	tr.unlock("a")
+	t.Cleanup(func() {
+		tr.lock("a")
+		tr.endOpLocked("a", op)
+		tr.unlock("a")
+		close(op.done)
+	})
+	detachingBytes, err := tr.FreeDurableLocal(t.Context(), snapshotSize)
+	if err != nil {
+		t.Fatalf("FreeDurableLocal: %v", err)
+	}
+	if detachingBytes < snapshotSize {
+		t.Errorf("FreeDurableLocal = %d bytes, want a's running detach counted", detachingBytes)
+	}
+	if due := detachDueOf(tr, "b"); due.Equal(tr.clock.Now()) {
+		t.Errorf("b's detach due now, want it left for its timer")
+	}
+}
+
+// An actor that a Checkpoint or PromoteSnapshot holds is left alone.
+func TestFreeDurableLocalSkipsHeldActor(t *testing.T) {
+	tr := newIdleTestTracker(t, newFakeSnapshotStore())
+	actors := []localActor{
+		{uid: "a", age: 30 * time.Minute, durable: true},
+		{uid: "b", age: 20 * time.Minute, durable: true},
+	}
+	for _, actor := range actors {
+		addLocalActor(t, tr, actor)
+	}
+	tr.lock("a")
+	endHold := tr.holdLocked("a", tr.findLocked("a"), holdCheckpoint)
+	tr.unlock("a")
+	t.Cleanup(endHold)
+	if _, err := tr.FreeDurableLocal(t.Context(), 10*snapshotSize); err != nil {
+		t.Fatalf("FreeDurableLocal: %v", err)
+	}
+	if dueNow, want := detachesDueNow(tr, actors), []string{"b"}; !slices.Equal(dueNow, want) {
+		t.Errorf("detaches due now = %v, want %v", dueNow, want)
 	}
 }
 
