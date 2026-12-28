@@ -131,10 +131,9 @@ func ValidateCustom_Container(_ context.Context, _ operation.Operation, fldPath 
 }
 
 // ValidateCustom_ActorDirs holds every directory to an absolute, clean path.
-// Presence and length are the tags' job. The rule is the one both worker
-// binaries applied by hand before, shared through internal/resources.
+// Presence and length are the tags' job.
 func ValidateCustom_ActorDirs(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ *ateworkerpb.ActorDirs) field.ErrorList {
-	return resources.ValidateActorDirs(value, fldPath)
+	return ValidateActorDirs(value, fldPath)
 }
 
 func createOp() operation.Operation {

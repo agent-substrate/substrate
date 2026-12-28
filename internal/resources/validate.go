@@ -32,8 +32,6 @@ import (
 
 	"github.com/distribution/reference"
 	"go.ate.dev/substrate/internal/apierror"
-	"go.ate.dev/substrate/internal/nodepath"
-	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/protoredact"
 	"go.ate.dev/substrate/internal/volumepath"
 	"go.ate.dev/substrate/pkg/sandboxclass"
@@ -168,47 +166,6 @@ func ValidateWorkerPodUID(workerPodUID string) error {
 	return nil
 }
 
-// ValidateActorDirs checks that every directory atelet passes to the worker
-// is absolute and clean. Presence is enforced by the tags on the message; it
-// backs the ateworkerpb.ActorDirs custom validation hook.
-func ValidateActorDirs(actorDirs *ateworkerpb.ActorDirs, fldPath *field.Path) field.ErrorList {
-	if actorDirs == nil {
-		return nil
-	}
-	var errs field.ErrorList
-	for _, actorDir := range []struct{ name, path string }{
-		{"root_dir", actorDirs.GetRootDir()},
-		{"oci_bundle_dir", actorDirs.GetOciBundleDir()},
-		{"checkpoint_dir", actorDirs.GetCheckpointDir()},
-		{"restore_dir", actorDirs.GetRestoreDir()},
-		{"durable_dir_volume_mounts_dir", actorDirs.GetDurableDirVolumeMountsDir()},
-		{"system_info_volume_roots_dir", actorDirs.GetSystemInfoVolumeRootsDir()},
-		{"external_volume_mounts_dir", actorDirs.GetExternalVolumeMountsDir()},
-		{"sandbox_assets_dir", actorDirs.GetSandboxAssetsDir()},
-	} {
-		errs = append(errs, validateAbsDir(actorDir.path, fldPath.Child(actorDir.name))...)
-	}
-	return errs
-}
-
-// ValidateSnapshotFidelity rejects a checkpoint or restore request whose
-// fidelity the calling sandbox runtime cannot serve. Each runtime passes the
-// levels it implements; anything else, including an unset fidelity, is
-// refused before the request touches the guest.
-func ValidateSnapshotFidelity(fidelity ateworkerpb.SnapshotFidelity, supported []ateworkerpb.SnapshotFidelity, fldPath *field.Path) field.ErrorList {
-	if fidelity == ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_UNSPECIFIED {
-		return field.ErrorList{field.Required(fldPath, "")}
-	}
-	names := make([]string, 0, len(supported))
-	for _, f := range supported {
-		if f == fidelity {
-			return nil
-		}
-		names = append(names, f.String())
-	}
-	return field.ErrorList{field.NotSupported(fldPath, fidelity, names)}
-}
-
 // ValidateSandboxClass requires one of the sandboxclass values. An empty value
 // is left to the required tag.
 func ValidateSandboxClass(fldPath *field.Path, value string) field.ErrorList {
@@ -216,16 +173,6 @@ func ValidateSandboxClass(fldPath *field.Path, value string) field.ErrorList {
 		return nil
 	}
 	return field.ErrorList{field.NotSupported(fldPath, value, sandboxclass.All())}
-}
-
-func validateAbsDir(dir string, fldPath *field.Path) field.ErrorList {
-	if dir == "" {
-		return nil // required is enforced by tags
-	}
-	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
-		return field.ErrorList{field.Invalid(fldPath, dir, "must be an absolute, clean path")}
-	}
-	return nil
 }
 
 // ValidateRuntimeAssetPath ensures p is a regular file under root, with no symlinks
@@ -249,21 +196,6 @@ func ValidateRuntimeAssetPath(root, p string, fldPath *field.Path) field.ErrorLi
 	}
 	if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() {
 		return field.ErrorList{field.Invalid(fldPath, p, "must be a regular file")}
-	}
-	return nil
-}
-
-// ValidateSandboxAssetsDir requires dir, the sandbox_assets_dir a request
-// names, to be the actor's own, nodepath.ActorSandboxAssetsDir(actorUID), so
-// a request cannot point a worker at binaries staged for another actor or
-// anywhere else on the node. The actor UID is checked first: it becomes a
-// path element, and must be a plain label rather than a traversal.
-func ValidateSandboxAssetsDir(actorUID, dir string, fldPath *field.Path) field.ErrorList {
-	if errs := content.IsDNS1123Label(actorUID); len(errs) > 0 {
-		return field.ErrorList{field.Invalid(fldPath, dir, fmt.Sprintf("actor_uid %q is not a valid label: %s", actorUID, strings.Join(errs, "; ")))}
-	}
-	if want := nodepath.ActorSandboxAssetsDir(actorUID); dir != want {
-		return field.ErrorList{field.Invalid(fldPath, dir, fmt.Sprintf("must be the actor's own sandbox assets dir %s", want))}
 	}
 	return nil
 }
