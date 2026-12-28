@@ -90,6 +90,20 @@ func looksLikeLiveNode(dir string) bool {
 	return err == nil || !errors.Is(err, os.ErrNotExist)
 }
 
+// requireExistingCache fails unless dir holds a cache's version file.
+// imagecache.New would create a cache in a missing dir, so without this
+// a mistyped --cache-dir flushes a new, empty cache.
+func requireExistingCache(dir string) error {
+	fi, err := os.Stat(filepath.Join(dir, "version"))
+	if err != nil {
+		return fmt.Errorf("%s is not an existing image cache: %w", dir, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not an existing image cache: version is not a regular file", dir)
+	}
+	return nil
+}
+
 // liveNodeIdleFloor: min-age is the only protection that works across
 // processes (the engine's locks are per-process), so on a live node it
 // must not be tuned away. Validation hosts keep full freedom.
@@ -123,7 +137,7 @@ func (c runConfig) validate() error {
 		return fmt.Errorf("--evict-idle %v must be >= 0", c.evictIdle)
 	}
 	if c.minFreeGB > maxMinFreeGB {
-		return fmt.Errorf("--min-free-gb %d overflows a byte count", c.minFreeGB)
+		return fmt.Errorf("--min-free-gb %d overflows an int64 byte count (max %d)", c.minFreeGB, maxMinFreeGB)
 	}
 	if c.evictAll {
 		var stray []string
@@ -192,11 +206,9 @@ func main() {
 
 	if *evictAll {
 		// --evict-all only evicts, so it needs no refs file and no registry
-		// credentials. newStore creates a cache in a missing dir, as atelet
-		// needs on a fresh node. Check for the version file so a mistyped
-		// --cache-dir fails instead of flushing an empty cache.
-		if _, err := os.Stat(filepath.Join(*cacheDir, "version")); err != nil {
-			log.Fatalf("%s is not an existing image cache: %v", *cacheDir, err)
+		// credentials.
+		if err := requireExistingCache(*cacheDir); err != nil {
+			log.Fatal(err)
 		}
 		// newStore also deletes what a crash left behind, and layers no image uses.
 		store, err := newStore()

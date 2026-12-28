@@ -17,10 +17,13 @@ package main
 import (
 	"errors"
 	"math"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"go.ate.dev/substrate/internal/imagecache"
 )
 
 func TestRunConfigValidate(t *testing.T) {
@@ -87,6 +90,39 @@ func TestLooksLikeLiveNode(t *testing.T) {
 	}
 	if looksLikeLiveNode(filepath.Join(dir, "missing")) {
 		t.Error("missing dir: want false")
+	}
+}
+
+func TestRequireExistingCache(t *testing.T) {
+	cases := []struct {
+		name    string
+		setup   func(t *testing.T) string // returns the cache dir
+		wantErr bool
+	}{
+		{"missing dir", func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing") }, true},
+		{"empty dir", func(t *testing.T) string { return t.TempDir() }, true},
+		{"version is a dir", func(t *testing.T) string {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "version"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		}, true},
+		{"cache made by imagecache.New", func(t *testing.T) string {
+			dir := t.TempDir()
+			if _, err := imagecache.New(dir); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := requireExistingCache(tc.setup(t))
+			if gotErr := err != nil; gotErr != tc.wantErr {
+				t.Errorf("requireExistingCache() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
 	}
 }
 
