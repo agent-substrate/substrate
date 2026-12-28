@@ -16,6 +16,7 @@
 
 import json
 import unittest
+from unittest import mock
 
 import summary
 
@@ -207,6 +208,200 @@ class RenderSummaryTest(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertEqual(summary.render_status_line(item), want_status)
                 self.assertEqual(summary.render_test_details(item, stats=stats), want_details)
+
+    def test_render_test_details_with_stats_query(self):
+        row_a = json.dumps({
+            "metric": "server_summary",
+            "measurements": {"request_count": 42, "p50": 12},
+        })
+        row_b = json.dumps({
+            "metric": "trial_summary",
+            "measurements": {"actors_per_node": 10},
+        })
+        row_str = json.dumps({
+            "metric": "bad_type",
+            "measurements": {"p50": "not-a-number"},
+        })
+
+        cases = [
+            (
+                "filters matching row and pretty-prints with 2-space indent",
+                summary.TestSummary(
+                    name="locust_smoke",
+                    status="complete",
+                    duration=12.5,
+                    tag="abc1234",
+                    stats_jsonl=f"{row_a}\n{row_b}\n",
+                    uri="gs://b/p/runs/locust_smoke/run_date=2026-10-11/run_ts=1/run_tag=abc1234",
+                ),
+                True,
+                'select(.metric == "server_summary") | {metric, p50: .measurements.p50}',
+                [
+                    "  locust_smoke:",
+                    "    uri: gs://b/p/runs/locust_smoke/run_date=2026-10-11/run_ts=1/run_tag=abc1234",
+                    "    {",
+                    '      "metric": "server_summary",',
+                    '      "p50": 12',
+                    "    }",
+                ],
+            ),
+            (
+                "matches multiple rows in order",
+                summary.TestSummary(
+                    name="multi",
+                    status="complete",
+                    duration=5.0,
+                    tag="abc1234",
+                    stats_jsonl=f"{row_a}\n{row_b}\n",
+                ),
+                True,
+                ".metric",
+                [
+                    "  multi:",
+                    '    "server_summary"',
+                    '    "trial_summary"',
+                ],
+            ),
+            (
+                "no matching rows prints clear message",
+                summary.TestSummary(
+                    name="no_match",
+                    status="complete",
+                    duration=5.0,
+                    tag="abc1234",
+                    stats_jsonl=f"{row_a}\n",
+                ),
+                True,
+                'select(.metric == "missing")',
+                [
+                    "  no_match:",
+                    "    stats.jsonl query matched no rows",
+                ],
+            ),
+            (
+                "missing stats.jsonl",
+                summary.TestSummary(
+                    name="no_stats",
+                    status="complete",
+                    duration=5.0,
+                    tag="abc1234",
+                    stats_jsonl=None,
+                ),
+                True,
+                ".",
+                [
+                    "  no_stats:",
+                    "    stats.jsonl not returned",
+                ],
+            ),
+            (
+                "empty stats.jsonl",
+                summary.TestSummary(
+                    name="empty_stats",
+                    status="complete",
+                    duration=5.0,
+                    tag="abc1234",
+                    stats_jsonl=" \n",
+                ),
+                True,
+                ".",
+                [
+                    "  empty_stats:",
+                    "    stats.jsonl is empty",
+                ],
+            ),
+            (
+                "malformed JSON line warns and still filters valid rows",
+                summary.TestSummary(
+                    name="mixed",
+                    status="complete",
+                    duration=5.0,
+                    tag="abc1234",
+                    stats_jsonl=f"{{bad\n{row_a}\n",
+                ),
+                True,
+                ".metric",
+                [
+                    "  mixed:",
+                    "    warning: stats.jsonl line 1 is not valid JSON",
+                    '    "server_summary"',
+                ],
+            ),
+            (
+                "stats disabled omits queried stats while keeping uri",
+                summary.TestSummary(
+                    name="disabled",
+                    status="complete",
+                    duration=5.0,
+                    tag="abc1234",
+                    stats_jsonl=f"{row_a}\n",
+                    uri="gs://b/p/runs/disabled/run_date=2026-10-11/run_ts=1/run_tag=abc1234",
+                ),
+                False,
+                ".metric",
+                [
+                    "  disabled:",
+                    "    uri: gs://b/p/runs/disabled/run_date=2026-10-11/run_ts=1/run_tag=abc1234",
+                ],
+            ),
+        ]
+
+        for label, item, stats, query, want in cases:
+            with self.subTest(label=label):
+                self.assertEqual(
+                    summary.render_test_details(item, stats=stats, stats_query=query),
+                    want,
+                )
+
+        # Runtime jq error on one line warns with the original line number and continues.
+        err_item = summary.TestSummary(
+            name="runtime_err",
+            status="complete",
+            duration=5.0,
+            tag="abc1234",
+            stats_jsonl=f"\n{row_str}\n{row_a}\n",
+        )
+        got = summary.render_test_details(err_item, stats=True, stats_query=".measurements.p50 + 1")
+        self.assertEqual(got[0], "  runtime_err:")
+        self.assertIn("warning: stats.jsonl line 2 query error:", got[1])
+        self.assertEqual(got[2:], ["    13"])
+
+    def test_validate_stats_query(self):
+        for valid in (
+            ".",
+            'select(.metric == "server_summary")',
+            '.metric | startswith("ladder_step_")',
+            "-1",
+        ):
+            with self.subTest(valid=valid):
+                summary.validate_stats_query(valid)
+
+        for bad, pattern in (
+            ("", "must not be empty"),
+            ("   ", "must not be empty"),
+            (".[bad", "invalid --stats-query"),
+            ("no_such_jq_fn", "invalid --stats-query"),
+        ):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, pattern):
+                summary.validate_stats_query(bad)
+
+        with mock.patch("summary.subprocess.run", side_effect=FileNotFoundError):
+            with self.assertRaisesRegex(ValueError, "requires jq on PATH"):
+                summary.validate_stats_query(".")
+            item = summary.TestSummary(
+                name="no_jq",
+                status="complete",
+                duration=1.0,
+                tag="abc1234",
+                stats_jsonl='{"metric": "m"}\n',
+            )
+            self.assertEqual(
+                summary.render_test_details(item, stats=True, stats_query="."),
+                [
+                    "  no_jq:",
+                    "    warning: stats.jsonl query failed: jq not found on PATH",
+                ],
+            )
 
 
 if __name__ == "__main__":

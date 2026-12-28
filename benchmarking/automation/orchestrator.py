@@ -41,8 +41,9 @@ contract). The flow, with the type hooks marked:
         matching alerts from status.json, and drop the copied env file so
         the next test can't inherit this one's cluster.
   4. Print a one-line status per test, then per-test details (out/uri
-     paths, plus stats.jsonl rows when --dest is unset), optional JUnit
-     XML, and exit non-zero if any test didn't complete.
+     paths, plus stats.jsonl rows when --dest is unset or --stats-query
+     is set), optional JUnit XML, and exit non-zero if any test didn't
+     complete.
 """
 
 import argparse
@@ -113,12 +114,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--dest",
         default=None,
-        help="Root destination for results (passed through to runner.py --dest); omit to skip uploads and print each test's stats.jsonl rows",
+        help="Root destination for results (passed through to runner.py --dest); omit to skip uploads and print each test's stats.jsonl rows (use --stats-query to also print filtered rows with --dest)",
     )
     p.add_argument(
         "--out",
         default=None,
         help="Directory to write each test's status.json and stats.jsonl",
+    )
+    p.add_argument(
+        "--stats-query",
+        default=None,
+        help="jq filter applied per line to each test's stats.jsonl in the summary details (pretty-printed; also prints filtered rows when --dest is set)",
     )
     p.add_argument(
         "--tests",
@@ -183,6 +189,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             p.error("--env-file cannot be combined with --target-cluster-dir")
     else:
         args.target_cluster_dir = args.target_cluster_dir or TARGET_CLUSTER_DIR
+    if args.stats_query is not None and not args.stats_query.strip():
+        p.error("--stats-query must not be empty")
     # main chdirs into the substrate checkout, so keep paths relative to the
     # caller's cwd meaning what the caller meant.
     for name in (
@@ -1022,6 +1030,8 @@ def main() -> None:
         # Checks BENCHMARK_METADATA only; cluster vars may not be set yet.
         run_metadata()
         check_env_files(tests, args, substrate_dir)
+        if args.stats_query is not None:
+            summary.validate_stats_query(args.stats_query)
     except (ValueError, ImportError) as e:
         sys.exit(str(e))
     if args.out:
@@ -1079,7 +1089,13 @@ def main() -> None:
     detail_blocks = [
         lines
         for item in results
-        if (lines := summary.render_test_details(item, stats=not args.dest))
+        if (
+            lines := summary.render_test_details(
+                item,
+                stats=not args.dest or args.stats_query is not None,
+                stats_query=args.stats_query,
+            )
+        )
     ]
     if detail_blocks:
         print("\n=== details ===", flush=True)
