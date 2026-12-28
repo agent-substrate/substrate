@@ -656,7 +656,7 @@ func containerNames(containers []*ateworkerpb.Container) []string {
 // the generated validator.
 func validateRunscPath(actorUID string, actorDirs *ateworkerpb.ActorDirs, p string) error {
 	root := actorDirs.GetSandboxAssetsDir()
-	errs := resources.ValidateSandboxAssetsDir(actorUID, root, field.NewPath("actor_dirs", "sandbox_assets_dir"))
+	errs := ateworkervalidation.ValidateSandboxAssetsDir(actorUID, root, field.NewPath("actor_dirs", "sandbox_assets_dir"))
 	if len(errs) == 0 {
 		errs = resources.ValidateRuntimeAssetPath(root, p, field.NewPath("runsc_path"))
 	}
@@ -673,7 +673,7 @@ var supportedFidelities = []ateworkerpb.SnapshotFidelity{
 // validateFidelity rejects a checkpoint or restore request whose fidelity
 // this runtime cannot serve.
 func validateFidelity(fidelity ateworkerpb.SnapshotFidelity) error {
-	errs := resources.ValidateSnapshotFidelity(fidelity, supportedFidelities, field.NewPath("fidelity"))
+	errs := ateworkervalidation.ValidateSnapshotFidelity(fidelity, supportedFidelities, field.NewPath("fidelity"))
 	return resources.ToAPIError(errs)
 }
 

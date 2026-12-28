@@ -48,6 +48,7 @@ import (
 	"go.ate.dev/substrate/internal/ateworker/memborrow"
 	"go.ate.dev/substrate/internal/ateworker/pid1"
 	"go.ate.dev/substrate/internal/ateworker/register"
+	"go.ate.dev/substrate/internal/ateworkervalidation"
 	"go.ate.dev/substrate/internal/atunnel"
 	"go.ate.dev/substrate/internal/bootid"
 	"go.ate.dev/substrate/internal/hardware"
@@ -484,7 +485,7 @@ var supportedFidelities = []ateworkerpb.SnapshotFidelity{
 // validateFidelity rejects a checkpoint or restore request whose fidelity
 // this runtime cannot serve.
 func validateFidelity(fidelity ateworkerpb.SnapshotFidelity) error {
-	errs := resources.ValidateSnapshotFidelity(fidelity, supportedFidelities, field.NewPath("fidelity"))
+	errs := ateworkervalidation.ValidateSnapshotFidelity(fidelity, supportedFidelities, field.NewPath("fidelity"))
 	return resources.ToAPIError(errs)
 }
 
@@ -495,7 +496,7 @@ func validateFidelity(fidelity ateworkerpb.SnapshotFidelity) error {
 // the generated validator.
 func validateRuntimeAssetPaths(actorUID string, actorDirs *ateworkerpb.ActorDirs, paths map[string]string) error {
 	root := actorDirs.GetSandboxAssetsDir()
-	if errs := resources.ValidateSandboxAssetsDir(actorUID, root, field.NewPath("actor_dirs", "sandbox_assets_dir")); len(errs) > 0 {
+	if errs := ateworkervalidation.ValidateSandboxAssetsDir(actorUID, root, field.NewPath("actor_dirs", "sandbox_assets_dir")); len(errs) > 0 {
 		return resources.ToAPIError(errs)
 	}
 	var errs field.ErrorList
