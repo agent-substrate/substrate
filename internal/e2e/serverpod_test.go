@@ -413,3 +413,23 @@ func TestServerEndpointReady(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderServerPod_TCPProbe(t *testing.T) {
+	pod, service := renderServerPodDocs(t, ServerPod{
+		Name:       "egresstcp",
+		ImportPath: "go.ate.dev/substrate/internal/e2e/fixtures/testserver",
+		Args:       []string{"tcp"},
+		Port:       9000,
+		TCPProbe:   true,
+	})
+	probe := pod.Spec.Containers[0].ReadinessProbe
+	if probe == nil || probe.TCPSocket == nil {
+		t.Fatalf("readinessProbe = %+v, want a tcpSocket probe", probe)
+	}
+	if probe.TCPSocket.Port.IntVal != 9000 {
+		t.Errorf("tcpSocket probe port = %v, want 9000", probe.TCPSocket.Port)
+	}
+	if got := service.Spec.Ports[0].Port; got != 9000 {
+		t.Errorf("service port = %d, want 9000", got)
+	}
+}

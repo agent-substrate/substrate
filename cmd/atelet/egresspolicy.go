@@ -38,6 +38,9 @@ func toAteletEgressPolicy(in *ateapi.EgressPolicy) *ateletpb.EgressPolicy {
 		if t := r.GetTlsPassthrough(); t != nil {
 			rule.TlsPassthrough = toEgressDestinations(t.GetHostnames(), t.GetPorts())
 		}
+		if t := r.GetTcp(); t != nil {
+			rule.Tcp = toEgressDestinations(t.GetHostnames(), t.GetPorts())
+		}
 		out.Rules = append(out.Rules, rule)
 	}
 	return out

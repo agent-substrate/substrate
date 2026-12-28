@@ -244,6 +244,7 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 
 		APIAuthzBootstrapOwners:     bootstrapOwners,
 		EgressGatewayExtraSPIFFEIDs: splitList(r.String("ateapi.authz.egressGatewayExtraSPIFFEIDs")),
+		IngressRouterExtraSPIFFEIDs: splitList(r.String("ateapi.authz.ingressRouterExtraSPIFFEIDs")),
 		DefaultEgressGatewayAddress: r.String("ateapi.defaultEgressGatewayAddress"),
 
 		BucketName:         r.String("storage.bucketName"),
@@ -448,17 +449,14 @@ func validateResolved(cfg *Config, r *Resolved) error {
 
 	// The router and ate-api-server reject a malformed ID at startup; catch it
 	// before the rollout does.
-	for _, id := range cfg.IngressAllowedSPIFFEIDs {
-		if _, err := spiffeid.FromString(id); err != nil {
-			ids, _ := r.Value("ingressAllowedSPIFFEIDs")
-			return &InvalidError{Value: ids, Want: fmt.Sprintf("a comma-separated list of SPIFFE IDs (%q: %v)", id, err)}
-		}
+	if err := validateSPIFFEIDs(r, "ingressAllowedSPIFFEIDs", cfg.IngressAllowedSPIFFEIDs); err != nil {
+		return err
 	}
-	for _, id := range cfg.EgressGatewayExtraSPIFFEIDs {
-		if _, err := spiffeid.FromString(id); err != nil {
-			ids, _ := r.Value("ateapi.authz.egressGatewayExtraSPIFFEIDs")
-			return &InvalidError{Value: ids, Want: fmt.Sprintf("a comma-separated list of SPIFFE IDs (%q: %v)", id, err)}
-		}
+	if err := validateSPIFFEIDs(r, "ateapi.authz.egressGatewayExtraSPIFFEIDs", cfg.EgressGatewayExtraSPIFFEIDs); err != nil {
+		return err
+	}
+	if err := validateSPIFFEIDs(r, "ateapi.authz.ingressRouterExtraSPIFFEIDs", cfg.IngressRouterExtraSPIFFEIDs); err != nil {
+		return err
 	}
 	// ate-api-server applies the same rule at startup.
 	if errs := resources.ValidateHostPort(field.NewPath("ateapi.defaultEgressGatewayAddress"), cfg.DefaultEgressGatewayAddress); len(errs) > 0 {
@@ -525,6 +523,17 @@ func validateResolved(cfg *Config, r *Resolved) error {
 	if strings.Trim(cfg.APIAuthzBootstrapOwners, " ,") == "" {
 		owners, _ := r.Value("ateapi.authz.bootstrapOwners")
 		return &InvalidError{Value: owners, Want: "a list of at least one bootstrap owner"}
+	}
+	return nil
+}
+
+// validateSPIFFEIDs rejects a list setting that holds a malformed SPIFFE ID.
+func validateSPIFFEIDs(r *Resolved, key string, ids []string) error {
+	for _, id := range ids {
+		if _, err := spiffeid.FromString(id); err != nil {
+			value, _ := r.Value(key)
+			return &InvalidError{Value: value, Want: fmt.Sprintf("a comma-separated list of SPIFFE IDs (%q: %v)", id, err)}
+		}
 	}
 	return nil
 }

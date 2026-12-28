@@ -79,6 +79,9 @@ type ServerPod struct {
 	// an HTTP GET. A gRPC server answers an HTTP request with a protocol error,
 	// so a server speaking grpc must set this and register the health service.
 	GRPCProbe bool
+	// TCPProbe asks kubelet to probe with a TCP connect instead of HTTP GET,
+	// for plain TCP origins that speak neither HTTP nor gRPC.
+	TCPProbe bool
 	// HealthPath is the HTTP readiness path, defaulting to /healthz. Ignored
 	// when GRPCProbe is set.
 	HealthPath string
@@ -254,6 +257,9 @@ func serverArgs(spec ServerPod, targetPort string) string {
 func serverReadinessProbe(spec ServerPod, targetPort string) string {
 	if spec.GRPCProbe {
 		return "      grpc:\n        port: " + targetPort
+	}
+	if spec.TCPProbe {
+		return "      tcpSocket:\n        port: " + targetPort
 	}
 	healthPath := spec.HealthPath
 	if healthPath == "" {

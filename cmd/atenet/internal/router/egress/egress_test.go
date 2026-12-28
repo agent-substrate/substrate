@@ -474,6 +474,7 @@ func TestConnectLegOpensForAnyRules(t *testing.T) {
 		},
 		{name: "https rule on another port still included", policy: httpsPolicy("api.example.com"), dialed: "93.184.216.34:8443", want: mitm([]uint16{443}, "api.example.com")},
 		{name: "https rule on the dialed port", policy: httpsPolicyOnPorts(ports(8443), "api.example.com"), dialed: "93.184.216.34:8443", want: mitm([]uint16{8443}, "api.example.com")},
+		{name: "named CONNECT", policy: httpsPolicyOnPorts(ports(8443), "api.example.com"), dialed: "api.example.com:8443", want: mitm([]uint16{8443}, "api.example.com")},
 		{
 			name:   "https rule with effects",
 			policy: combined(credentialInjectionPolicySample("api.example.com"), httpsPolicy("plain.example.com")),
@@ -547,6 +548,100 @@ func policyRulesOf(t *testing.T, res extproc.Result) []egresspolicy.Rule {
 		t.Fatalf("rules in %q is null or missing, want JSON array: %s", extproc.EgressPolicyJSONKey, policyJSON)
 	}
 	return payload.Rules
+}
+
+// Verifies that handleConnect returns relay metadata and clears the route
+// cache only when a tcp rule wins, while always including the policy rules.
+func TestConnectLegRelaysForTCPRule(t *testing.T) {
+	ca := newTestCA(t, "actor-identity-ca")
+	leaf := ca.issueActorCert(t, "spiffe://substrate-actor.local/worker-for-actor/foo/bar", actorCertOptions{})
+	policy := combined(
+		&ateapi.EgressPolicy{Rules: []*ateapi.EgressRule{{
+			Tcp: &ateapi.TcpRule{Hostnames: []string{"db.example.com"}, Ports: allPorts()},
+		}}},
+		httpsPolicy("*.example.com"),
+	)
+	tests := []struct {
+		name   string
+		dialed string
+		// wantHost is the name the tunnel is relayed to, "" when it is sniffed.
+		wantHost string
+	}{
+		{name: "the tcp name beats the https wildcard", dialed: "db.example.com:443", wantHost: "db.example.com"},
+		{name: "the tcp name on another port", dialed: "db.example.com:5432", wantHost: "db.example.com"},
+		{name: "uppercase hostname", dialed: "DB.Example.COM:5432", wantHost: "db.example.com"},
+		{name: "trailing dot", dialed: "db.example.com.:5432", wantHost: "db.example.com"},
+		{name: "only the https wildcard matches", dialed: "api.example.com:443"},
+		{name: "nothing matches", dialed: "api.example.com:22"},
+		{name: "an IPv4 address", dialed: "192.0.2.1:5432"},
+		{name: "an IPv6 address", dialed: "[2001:db8::1]:5432"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := New(&egressMockClient{actor: runningActor(), policy: policy}, ca.loadRoots, 0, nil, nil, nil, nil)
+			md := egressMetadata(xfccHeader(leaf))
+			md.Host = tc.dialed
+			md.Headers[":authority"] = md.Host
+			res, err := h.HandleRequestHeaders(context.Background(), md)
+			if err != nil {
+				t.Fatalf("HandleRequestHeaders() error = %v, want the tunnel to open", err)
+			}
+			_, wantPort, _ := net.SplitHostPort(tc.dialed)
+			if got := dialedPortOf(res); got != wantPort {
+				t.Errorf("dialed port = %q, want %q", got, wantPort)
+			}
+			policyRulesOf(t, res)
+			answer := res.DynamicMetadata.GetFields()[extproc.EgressMetadataNamespace].GetStructValue().GetFields()
+			common := res.Response.GetResponse()
+			if tc.wantHost == "" {
+				if _, set := answer[extproc.EgressDialKey]; set {
+					t.Errorf("%s is set; no tcp rule wins %s", extproc.EgressDialKey, tc.dialed)
+				}
+				if _, set := answer[extproc.EgressDialHostKey]; set {
+					t.Errorf("%s is set; no tcp rule wins %s", extproc.EgressDialHostKey, tc.dialed)
+				}
+				if common.GetClearRouteCache() || common.GetHeaderMutation() != nil {
+					t.Error("the answer touches the route, which a sniffed tunnel keeps")
+				}
+				return
+			}
+			if got := answer[extproc.EgressDialKey].GetStringValue(); got != extproc.EgressDialName {
+				t.Errorf("%s = %q, want %q", extproc.EgressDialKey, got, extproc.EgressDialName)
+			}
+			if got := answer[extproc.EgressDialHostKey].GetStringValue(); got != tc.wantHost {
+				t.Errorf("%s = %q, want %q", extproc.EgressDialHostKey, got, tc.wantHost)
+			}
+			if !common.GetClearRouteCache() || common.GetHeaderMutation() == nil {
+				t.Error("the answer does not clear the route cache with a header mutation, so Envoy keeps the sniffing route")
+			}
+		})
+	}
+}
+
+// Non-Envoy ext_proc callers select egress via dev.ate.extproc.direction
+// without an xds.filter_chain_name and have no Envoy relay route.
+func TestConnectLegWithoutFilterChainDoesNotRelay(t *testing.T) {
+	ca := newTestCA(t, "actor-identity-ca")
+	leaf := ca.issueActorCert(t, "spiffe://substrate-actor.local/worker-for-actor/foo/bar", actorCertOptions{})
+	certificate := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw}))
+	policy := &ateapi.EgressPolicy{Rules: []*ateapi.EgressRule{{
+		Tcp: &ateapi.TcpRule{Hostnames: []string{"db.example.com"}, Ports: ports(5432)},
+	}}}
+
+	h := New(&egressMockClient{actor: runningActor(), policy: policy}, ca.loadRoots, 0, nil, nil, nil, nil)
+	md := agentgatewayEgressMetadata(certificate)
+	md.Host = "db.example.com:5432"
+	md.Headers[":authority"] = md.Host
+	res, err := h.HandleRequestHeaders(context.Background(), md)
+	if err != nil {
+		t.Fatalf("HandleRequestHeaders() error = %v, want the tunnel to open", err)
+	}
+	if _, set := res.DynamicMetadata.GetFields()[extproc.EgressMetadataNamespace].GetStructValue().GetFields()[extproc.EgressDialKey]; set {
+		t.Errorf("%s is set for a dataplane that cannot relay", extproc.EgressDialKey)
+	}
+	if res.Response.GetResponse().GetClearRouteCache() {
+		t.Error("the answer clears the route cache for a dataplane that cannot relay")
+	}
 }
 
 // A callout with no filter chain name gets the same answer: the tunnel opens,
@@ -928,14 +1023,14 @@ func TestHandleRequestHeadersPicksUpRotatedCA(t *testing.T) {
 	}
 }
 
-// atunnel always sends the address the actor's kernel dialed; a name here is
-// not a tunnel this gateway can carry, and is refused where it can still say so.
-func TestHandleRequestHeadersRejectsNonAddressAuthority(t *testing.T) {
+// A CONNECT authority that is not a valid host:port is refused here, where
+// there is still a response to do it with.
+func TestHandleRequestHeadersRejectsMalformedAuthority(t *testing.T) {
 	ca := newTestCA(t, "actor-identity-ca")
 	leaf := ca.issueActorCert(t, "spiffe://substrate-actor.local/worker-for-actor/foo/bar", actorCertOptions{})
 	h := egressHandler(ca.loadRoots, runningActor(), nil)
 
-	for _, authority := range []string{"example.com:443", "93.184.216.34", ""} {
+	for _, authority := range []string{"93.184.216.34", "example.com", "exa mple.com:443", ""} {
 		md := egressMetadata(xfccHeader(leaf))
 		md.Host = authority
 		md.Headers[":authority"] = authority

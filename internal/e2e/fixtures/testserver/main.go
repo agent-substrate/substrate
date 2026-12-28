@@ -21,6 +21,7 @@
 //	testserver http  --listen=:8080    an HTTP(S) origin serving /healthz, /echoheaders, POST /fetch and /dial
 //	testserver egressprobe --listen=:8080  a client that drives the egress gateway
 //	testserver websocket --listen=:8080  a websocket server that responds to PINGs
+//	testserver tcp --listen=:9000  a server-first plain TCP banner and echo origin
 //	testserver kill --cmdline-contains=X  SIGKILL matching processes, from a worker's PID namespace
 //	testserver procstatus [--name=X]  report PID 1's and named processes' /proc status
 //
@@ -47,7 +48,7 @@ func main() {
 		Use:   "testserver",
 		Short: "Multi-mode helper server for the egress e2e suites.",
 	}
-	root.AddCommand(newGRPCCmd(), newHTTPCmd(), newEgressProbeCmd(), newKillCmd(), newProcStatusCmd(), newWebsocketCmd())
+	root.AddCommand(newGRPCCmd(), newHTTPCmd(), newEgressProbeCmd(), newKillCmd(), newProcStatusCmd(), newWebsocketCmd(), newTCPCmd())
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

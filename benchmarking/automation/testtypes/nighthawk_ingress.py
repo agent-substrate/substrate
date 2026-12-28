@@ -218,7 +218,9 @@ def uninstall_workloads(test: dict[str, Any]) -> None:
     glutton.uninstall(_workload_config(test))
 
 
-def job_subs(test: dict[str, Any]) -> dict[str, Any]:
+def job_subs(
+    test: dict[str, Any], workload_config: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Template substitutions specific to the nighthawk runner Job."""
     nh = config(test)
     return {

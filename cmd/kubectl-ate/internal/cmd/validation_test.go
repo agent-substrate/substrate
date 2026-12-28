@@ -218,13 +218,13 @@ func TestCLIUsageErrorsGoToStderrWithUsage(t *testing.T) {
 			name:          "delete actor with nothing",
 			args:          []string{"delete", "actor"},
 			wantErrorLine: "Error: missing required argument <actor-name> and required flag -a/--atespace",
-			wantUsageLine: "kubectl-ate delete actor <actor-name> [flags]",
+			wantUsageLine: "kubectl-ate delete actor <actor-name> [actor-name ...] [flags]",
 		},
 		{
 			name:          "delete actor missing -a",
 			args:          []string{"delete", "actor", "my-actor"},
 			wantErrorLine: "Error: missing required flag -a/--atespace",
-			wantUsageLine: "kubectl-ate delete actor <actor-name> [flags]",
+			wantUsageLine: "kubectl-ate delete actor <actor-name> [actor-name ...] [flags]",
 		},
 		{
 			name:          "revert actor with nothing",

@@ -309,8 +309,10 @@ kubectl ate suspend actor my-actor -a <atespace> --mode=sync
 # A suspended actor without a node-local snapshot is already at its external snapshot, so it cannot be reverted
 kubectl ate revert actor my-actor -a <atespace>
 
-# Delete an actor, terminating workloads and detaching volumes.
+# Delete one or more actors, terminating workloads and detaching volumes.
+# Pass --ignore-not-found to treat NotFound errors as success.
 kubectl ate delete actor my-actor -a <atespace>
+kubectl ate delete actor actor-1 actor-2 -a <atespace> --ignore-not-found
 ```
 
 ### Sending Requests to an Actor

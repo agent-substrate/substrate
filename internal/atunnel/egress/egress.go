@@ -27,6 +27,11 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"go.opentelemetry.io/otel/metric"
+
+	"go.ate.dev/substrate/internal/ateattr"
+	"go.ate.dev/substrate/internal/atunnel/fakeip"
 )
 
 // tunnelDialer opens an authenticated tunnel to an original destination.
@@ -54,6 +59,8 @@ type Proxy struct {
 	configureAcceptedSock func(net.Conn) error
 	// tunnelOpenTimeout bounds the wait for the gateway's CONNECT answer.
 	tunnelOpenTimeout time.Duration
+	meter             metric.Meter
+	metrics           *metrics
 
 	mu sync.Mutex
 	// Keyed by actor UID, supplied by the namespace-specific listener.
@@ -65,6 +72,9 @@ type activation struct {
 	dialer            tunnelDialer
 	certificateSource actorCertificateSource
 	expiresAt         time.Time
+	// names holds the fake addresses the actor's DNS answered with. Nil when
+	// the actor's DNS answers with real addresses.
+	names *fakeip.Map
 
 	// ctx scopes certificate renewal and every tunnel opened by this activation. wg
 	// lets Deactivate wait until both renewal and tunnel forwarding have exited.
@@ -80,6 +90,11 @@ type Option func(*Proxy)
 // egress accepts, before it is proxied. A socket the hook fails on is closed.
 func WithConfigureAcceptedSock(configure func(net.Conn) error) Option {
 	return func(e *Proxy) { e.configureAcceptedSock = configure }
+}
+
+// WithMeter sets the meter the egress reports its metrics on.
+func WithMeter(meter metric.Meter) Option {
+	return func(e *Proxy) { e.meter = meter }
 }
 
 // New creates an activation-aware egress proxy.
@@ -100,16 +115,26 @@ func New(originalDestination originalDestinationFunc, opts ...Option) (*Proxy, e
 	for _, opt := range opts {
 		opt(e)
 	}
+	if e.meter != nil {
+		m, err := newMetrics(e.meter)
+		if err != nil {
+			return nil, fmt.Errorf("egress: %w", err)
+		}
+		e.metrics = m
+	}
 	return e, nil
 }
 
 // Bind captures the actor's activation before its listeners start serving.
-func (e *Proxy) Bind(actorUID string) (func(context.Context, net.Listener) error, error) {
+// With names, a connection to one of its fake addresses is tunneled to the
+// name the address was given to.
+func (e *Proxy) Bind(actorUID string, names *fakeip.Map) (func(context.Context, net.Listener) error, error) {
 	if actorUID == "" {
 		return nil, fmt.Errorf("egress: actor UID is required")
 	}
 	e.mu.Lock()
 	active := e.activationLocked(actorUID)
+	active.names = names
 	e.mu.Unlock()
 	return func(ctx context.Context, listener net.Listener) error {
 		defer func() {
@@ -325,6 +350,7 @@ func (e *Proxy) handle(downstream net.Conn, active *activation) {
 		_ = downstream.Close()
 		return
 	}
+	names := active.names
 	active.wg.Add(1)
 	e.mu.Unlock()
 
@@ -341,9 +367,7 @@ func (e *Proxy) handle(downstream net.Conn, active *activation) {
 			slog.WarnContext(active.ctx, "atunnel failed to resolve original egress destination", slog.Any("err", err))
 			return
 		}
-		dialCtx, cancelDial := context.WithTimeout(active.ctx, e.tunnelOpenTimeout)
-		upstream, err := active.dialer.DialContext(dialCtx, destination)
-		cancelDial()
+		upstream, err := e.openTunnel(active, names, destination)
 		if err != nil {
 			slog.WarnContext(active.ctx, "atunnel failed to open egress tunnel", slog.String("destination", destination), slog.Any("err", err))
 			return
@@ -358,6 +382,35 @@ func (e *Proxy) handle(downstream net.Conn, active *activation) {
 
 		copyBothWays(downstream, upstream)
 	}()
+}
+
+// openTunnel opens the tunnel for a connection the actor made to address. With
+// names, a fake address is tunneled to the name it was given to.
+func (e *Proxy) openTunnel(active *activation, names *fakeip.Map, address string) (net.Conn, error) {
+	destination := address
+	if names != nil {
+		var fake bool
+		destination, fake = namedDestination(names, address)
+		if fake {
+			if destination != address {
+				e.metrics.recordCorrelation(ateattr.DNSCorrelationHit)
+			} else {
+				e.metrics.recordCorrelation(ateattr.DNSCorrelationMiss)
+				// Without the name no tcp rule can match, and a server-first
+				// protocol only times out at the gateway.
+				slog.InfoContext(active.ctx, "atunnel has no name for a fake address the actor connected to; tunneling it by address",
+					slog.String(string(ateattr.ActorUIDKey), active.actorUID), slog.String("destination", address))
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(active.ctx, e.tunnelOpenTimeout)
+	defer cancel()
+	upstream, err := active.dialer.DialContext(ctx, destination)
+	if err != nil && destination != address {
+		// The caller only knows the address, so say which name it stood for.
+		return nil, fmt.Errorf("egress: tunneling to %s: %w", destination, err)
+	}
+	return upstream, err
 }
 
 func copyBothWays(a, b net.Conn) {
