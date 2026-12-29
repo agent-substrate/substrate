@@ -79,6 +79,12 @@ func TestParseFileReadsSubstrateVersion(t *testing.T) {
 	if got := f.SubstrateVersion; got != "v1.2.3" {
 		t.Errorf("SubstrateVersion = %q, want %q", got, "v1.2.3")
 	}
+	if got := f.Context; got != "prod" {
+		t.Errorf("Context = %q, want %q", got, "prod")
+	}
+	if got := f.Outcome; got != "" {
+		t.Errorf("Outcome = %q, want empty", got)
+	}
 	if got := f.Keys(); len(got) != 0 {
 		t.Errorf("Keys() = %v, want cluster metadata excluded", got)
 	}

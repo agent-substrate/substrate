@@ -39,6 +39,11 @@ const (
 type File struct {
 	// Path is where the document was read from, for error messages.
 	Path string
+	// Context is the cluster recorded in cluster metadata. It is empty in a
+	// configuration that is not an install record.
+	Context string
+	// Outcome is how the run that wrote the record ended.
+	Outcome Outcome
 	// SubstrateVersion is the release recorded in cluster metadata. It is
 	// empty in a configuration that is not an install record.
 	SubstrateVersion string
@@ -122,6 +127,8 @@ func ParseFile(path string) (*File, error) {
 
 	return &File{
 		Path:             path,
+		Context:          metadata[documentMetadataKey+".context"],
+		Outcome:          Outcome(metadata[documentMetadataKey+".outcome"]),
 		SubstrateVersion: metadata[documentMetadataKey+".substrateVersion"],
 		failedInstall:    metadata[documentMetadataKey+".outcome"] == string(Failed),
 		hasMetadata:      metadataNode != nil,
