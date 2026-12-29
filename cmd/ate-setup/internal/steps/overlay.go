@@ -182,6 +182,9 @@ func (e *Env) renderSystemManifests(ctx context.Context) ([]byte, error) {
 	if manifest, err = e.setAgentgatewayIngressAllowedSPIFFEIDs(manifest); err != nil {
 		return nil, err
 	}
+	if manifest, err = e.patchAteControllerAtunnelClientID(manifest); err != nil {
+		return nil, err
+	}
 	// Drop a skipped gateway before the image steps below, so that the
 	// deploy builds no image for it.
 	if manifest, err = e.withoutSkippedGateways(manifest); err != nil {
@@ -420,6 +423,24 @@ func (e *Env) patchAtenetRouterAllowedSPIFFEIDs(raw []byte) ([]byte, error) {
 	}
 	return appendContainerArgs(raw, "atenet-router", "atenet-router",
 		"--ingress-allowed-spiffe-ids="+strings.Join(e.Cfg.IngressAllowedSPIFFEIDs, ","))
+}
+
+// patchAteControllerAtunnelClientID appends --worker-ingress-allowed-spiffe-ids to the
+// ate-controller container, with the IDs of the setting. Without the
+// setting it appends nothing, with or without atenet-router. Workers then
+// keep ate-controller's default, the ID of atenet-router, and the worker pod
+// template does not change. A supplied empty list gives an empty value, so
+// workers admit no router.
+func (e *Env) patchAteControllerAtunnelClientID(raw []byte) ([]byte, error) {
+	ids := e.Cfg.WorkerIngressRouterSPIFFEIDs
+	if len(ids) == 0 && !e.Cfg.WorkerIngressRouterSPIFFEIDsSet {
+		return raw, nil
+	}
+	patched, err := appendContainerArgs(raw, "ate-controller", "ate-controller", "--worker-ingress-allowed-spiffe-ids="+strings.Join(ids, ","))
+	if err != nil {
+		return nil, fmt.Errorf("while setting ate-controller's --worker-ingress-allowed-spiffe-ids: %w", err)
+	}
+	return patched, nil
 }
 
 // appendContainerArgs uses a kustomize JSON6902 patch to append args to the

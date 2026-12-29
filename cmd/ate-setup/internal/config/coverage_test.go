@@ -18,6 +18,8 @@ import (
 	"reflect"
 	"strconv"
 	"testing"
+
+	"go.ate.dev/substrate/internal/installdefaults"
 )
 
 // notFromASetting are Config fields no setting feeds: derived values, the
@@ -104,6 +106,10 @@ func valueFor(key string) string {
 		return PprofOn
 	case "ingressAllowedSPIFFEIDs", "ateapi.authz.egressGatewayExtraSPIFFEIDs", "ateapi.authz.ingressRouterExtraSPIFFEIDs":
 		return "spiffe://cluster.local/ns/a/sa/b"
+	case "atecontroller.ingressRouterSPIFFEIDs":
+		// The list must hold the ID of atenet-router, in the namespace that
+		// this function gives the namespace setting.
+		return installdefaults.RouterSPIFFEID("set")
 	case "ateapi.postgres.cloudsql.ipType":
 		return CloudSQLIPTypePSC
 	case "atenet.egress.additionalExtprocService":

@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -242,10 +243,12 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 		ClusterLocation:   r.String("gcp.clusterLocation"),
 		ExpectedJWTIssuer: r.String("ateapi.expectedJWTIssuer"),
 
-		APIAuthzBootstrapOwners:     bootstrapOwners,
-		EgressGatewayExtraSPIFFEIDs: splitList(r.String("ateapi.authz.egressGatewayExtraSPIFFEIDs")),
-		IngressRouterExtraSPIFFEIDs: splitList(r.String("ateapi.authz.ingressRouterExtraSPIFFEIDs")),
-		DefaultEgressGatewayAddress: r.String("ateapi.defaultEgressGatewayAddress"),
+		APIAuthzBootstrapOwners:         bootstrapOwners,
+		EgressGatewayExtraSPIFFEIDs:     splitList(r.String("ateapi.authz.egressGatewayExtraSPIFFEIDs")),
+		IngressRouterExtraSPIFFEIDs:     splitList(r.String("ateapi.authz.ingressRouterExtraSPIFFEIDs")),
+		WorkerIngressRouterSPIFFEIDs:    splitList(r.String("atecontroller.ingressRouterSPIFFEIDs")),
+		WorkerIngressRouterSPIFFEIDsSet: r.Supplied("atecontroller.ingressRouterSPIFFEIDs"),
+		DefaultEgressGatewayAddress:     r.String("ateapi.defaultEgressGatewayAddress"),
 
 		BucketName:         r.String("storage.bucketName"),
 		SnapshotLocation:   r.String("storage.snapshotLocation"),
@@ -457,6 +460,13 @@ func validateResolved(cfg *Config, r *Resolved) error {
 	}
 	if err := validateSPIFFEIDs(r, "ateapi.authz.ingressRouterExtraSPIFFEIDs", cfg.IngressRouterExtraSPIFFEIDs); err != nil {
 		return err
+	}
+	// ate-controller checks the form of each worker ingress ID at its start.
+	// While atenet-router is installed, a supplied list must hold its ID: each
+	// worker admits only the listed routers.
+	if router := installdefaults.RouterSPIFFEID(cfg.Namespace); cfg.WorkerIngressRouterSPIFFEIDsSet && !cfg.NoAtenetRouter && !slices.Contains(cfg.WorkerIngressRouterSPIFFEIDs, router) {
+		value, _ := r.Value("atecontroller.ingressRouterSPIFFEIDs")
+		return &InvalidError{Value: value, Want: fmt.Sprintf("a list with %s, the ID of atenet-router, unless --no-atenet-router is set", router)}
 	}
 	// ate-api-server applies the same rule at startup.
 	if errs := resources.ValidateHostPort(field.NewPath("ateapi.defaultEgressGatewayAddress"), cfg.DefaultEgressGatewayAddress); len(errs) > 0 {

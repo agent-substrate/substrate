@@ -3,12 +3,12 @@ title: "Bring Your Own Ingress Router"
 linkTitle: "BYO Ingress Router"
 weight: 8
 description: >
-  What an ingress router must do in place of atenet-router, and how a Helm chart install admits it.
+  What an ingress router must do in place of atenet-router, and how an install admits it.
 ---
 
 # Bring Your Own Ingress Router
 
-An install by the [Helm chart](../../charts/substrate/README.md) can admit an ingress router of your own in place of `atenet-router`. `ate-setup` has no setting for it yet.
+An install by the [Helm chart](../../charts/substrate/README.md) or by `ate-setup` can admit an ingress router of your own beside `atenet-router` or in place of it.
 
 ## Ingress router contract
 
@@ -33,6 +33,14 @@ For a router with the SPIFFE ID `spiffe://cluster.local/ns/my-ns/sa/my-router`:
    ateController: {workerIngressAllowedSPIFFEIDs: ["spiffe://cluster.local/ns/my-ns/sa/my-router"]}
    ```
 
+   With `ate-setup`, pass the same settings as flags:
+
+   ```sh
+   go run ./cmd/ate-setup deploy ate-system --no-atenet-router \
+     --ingress-router-extra-spiffe-ids=spiffe://cluster.local/ns/my-ns/sa/my-router \
+     --worker-ingress-router-spiffe-ids=spiffe://cluster.local/ns/my-ns/sa/my-router
+   ```
+
 2. Label the namespace of the router `ate.dev/api-access=true`. The `NetworkPolicy` of `ate-api-server` admits pods of other namespaces only with that label.
 3. In each namespace that holds a `WorkerPool`, add a `NetworkPolicy` that lets the router reach the worker pods. The per-`WorkerPool` `NetworkPolicy` admits only `atenet-router`. Name the pods of the router in the peer: without the `podSelector`, the policy admits every pod of that namespace.
 
@@ -52,12 +60,14 @@ For a router with the SPIFFE ID `spiffe://cluster.local/ns/my-ns/sa/my-router`:
 
 ## Move a running install to your router
 
-A change of `ateController.workerIngressAllowedSPIFFEIDs` rolls every `WorkerPool`. A worker pod keeps its list of client IDs for its whole life. Move in two steps, so that each worker admits the router that your clients use.
+A change of `ateController.workerIngressAllowedSPIFFEIDs` or of `--worker-ingress-router-spiffe-ids` rolls every `WorkerPool`. A worker pod keeps its list of client IDs for its whole life. Move in two steps, so that each worker admits the router that your clients use.
 
 Before you start, check that each `WorkerPool` runs the worker image of this release or a later one. An older worker admits no client on two IDs, and it exits at start on an empty list.
 
 1. Keep `atenet-router` enabled, and list both routers in `ateApi.ingressRouterSPIFFEIDs` and in `ateController.workerIngressAllowedSPIFFEIDs`. The ID of `atenet-router` is `spiffe://cluster.local/ns/<release namespace>/sa/<its ServiceAccount>`. Wait until each `WorkerPool` has rolled: until then, some pods admit only `atenet-router`. Then send your clients to your router.
 2. Set `atenetRouter.enabled` to `false`, and list only your router in both values. Each `WorkerPool` rolls again. Each pod admits your router before and after the roll.
+
+With `ate-setup`, `--worker-ingress-router-spiffe-ids` holds both IDs in step 1 and only your ID in step 2, and `--no-atenet-router` removes `atenet-router`. `--ingress-router-extra-spiffe-ids` holds only your ID in both steps.
 
 ## Reach an actor with `kubectl ate`
 
