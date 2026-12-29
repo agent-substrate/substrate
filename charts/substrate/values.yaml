@@ -441,6 +441,17 @@ ateController:
   replicas: 1
   # -- Labels added to the pods. They win over the top-level `podLabels`.
   podLabels: {}
+  # -- (list) SPIFFE IDs of the ingress routers or proxies that connect to the
+  # workers and that each worker's atunnel
+  # admits on actor ingress. Unset admits the router of this release, or no
+  # client when the router is disabled. `[]` admits no client. A list admits
+  # those IDs only. While the router of this release is enabled, the chart
+  # refuses a list without its ID, also `[]`.
+  # ate-controller requires the form
+  # `spiffe://cluster.local/ns/<namespace>/sa/<service account>`. A change rolls
+  # each WorkerPool.
+  # @default -- unset
+  workerIngressAllowedSPIFFEIDs: null
   # -- Runs the pods only on nodes that have these labels.
   nodeSelector: {}
   # -- Requests and limits of the container.
