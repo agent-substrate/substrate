@@ -21,6 +21,7 @@ package atunnel
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -277,17 +278,27 @@ func (t *Tunnel) PrepareEgress(ctx context.Context, actor resources.ActorAttribu
 	if err != nil {
 		return nil, fmt.Errorf("while obtaining actor certificate: %w", err)
 	}
-	gatewayClient, err := egress.NewClient(egress.ClientConfig{
-		GatewayAddress:       gateway.GetAddress(),
-		ServerName:           serverName,
-		GetClientCertificate: certificateSource.GetClientCertificate,
-		TrustBundlePath:      t.cfg.EgressTrustBundle,
-		DialControl:          linuxsys.TCPNotSentLowatControl(tcpNotSentLowat),
-	})
+	gatewayClient, err := egress.NewClient(t.egressClientConfig(actor, gateway.GetAddress(), serverName, certificateSource.GetClientCertificate))
 	if err != nil {
 		return nil, fmt.Errorf("while configuring actor egress client: %w", err)
 	}
 	return &ActorEgress{client: gatewayClient, certificateSource: certificateSource, expiresAt: expiresAt}, nil
+}
+
+// egressClientConfig configures actor's client for the gateway at address,
+// whose host is serverName.
+func (t *Tunnel) egressClientConfig(actor resources.ActorAttribution, address, serverName string, getClientCertificate func(*tls.CertificateRequestInfo) (*tls.Certificate, error)) egress.ClientConfig {
+	return egress.ClientConfig{
+		GatewayAddress:       address,
+		ServerName:           serverName,
+		GetClientCertificate: getClientCertificate,
+		TrustBundlePath:      t.cfg.EgressTrustBundle,
+		DialControl:          linuxsys.TCPNotSentLowatControl(tcpNotSentLowat),
+		// Workers rank the gateway addresses by the same key, so the actor
+		// prefers the same gateway pod when it resumes on another worker.
+		ShardKey: actor.Ref.String(),
+		Log:      actorLogger(actor),
+	}
 }
 
 // ActivateEgress starts tunneling the actor's outbound traffic. Call it before

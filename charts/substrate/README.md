@@ -99,7 +99,7 @@ The router and the egress gateway read the same values for both data planes. A v
 
 - Both: `atenetRouter.ingressAllowedSPIFFEIDs`, `atenetRouter.requestParking.budget`, `atenetEgress.extraCredentialProviders`, and `atenetRouter.resources` and `atenetEgress.resources`, which size the proxy container.
 - agentgateway only: `atenetRouter.requestTimeout`, `atenetEgress.logLevel` and the `cacheTtl` of `atenetEgress.extraCredentialProviders`. With envoy, a `cacheTtl` fails the render.
-- envoy only: `atenetRouter.atenet`, `atenetEgress.atenet` and `atenetEgress.sdsmint`, which size the atenet and sdsmint sidecars.
+- envoy only: `atenetRouter.atenet`, `atenetEgress.atenet` and `atenetEgress.sdsmint`, which size the atenet and sdsmint sidecars, and `atenetEgress.headlessService`. With agentgateway, `atenetEgress.headlessService=true` fails the render.
 
 ## Optional components
 
@@ -327,6 +327,7 @@ helm template substrate ./charts/substrate --namespace ate-system \
 | atenetEgress.tokenExchangeCABundle.key | string | `"ca.crt"` | Key of the PEM certificates in `tokenExchangeCABundle.configMap`. |
 | atenetEgress.logLevel | string | `"info"` | agentgateway only. The `RUST_LOG` filter of the proxy, such as `debug` or `info,agentgateway=debug`. |
 | atenetEgress.replicas | int | `1` | Replicas of the Deployment. |
+| atenetEgress.headlessService | bool | `false` | envoy only. Makes the Service headless, so that each actor's `atunnel` picks a gateway pod by rendezvous hash. It only matters with more than one replica (`atenetEgress.replicas`). With agentgateway, `true` fails the render. Delete the Service before you change this value on an existing release: Kubernetes rejects an upgrade to `true`, and an upgrade to `false` leaves the Service headless. |
 | atenetEgress.podLabels | object | `{}` | Labels added to the pods. They win over the top-level `podLabels`. |
 | atenetEgress.nodeSelector | object | `{}` | Runs the pods only on nodes that have these labels. |
 | atenetEgress.resources | object | `{"limits":{"cpu":"2","memory":"1Gi"},"requests":{"cpu":"50m","memory":"128Mi"}}` | Requests and limits of the proxy container: agentgateway or Envoy. |

@@ -7,3 +7,4 @@ The user-visible changes to the `substrate` chart: values, defaults, rendered ob
 ### Added
 
 - The first version of the chart, as a preview for new installs only.
+- `atenetEgress.headlessService`, which makes the envoy egress gateway's Service headless, so that each actor's `atunnel` picks a gateway pod by rendezvous hash. Delete the Service before you change the value on an existing release.

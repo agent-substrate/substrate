@@ -114,7 +114,7 @@ The router and the egress gateway read the same values for both data planes. A v
 
 - Both: `atenetRouter.ingressAllowedSPIFFEIDs`, `atenetRouter.requestParking.budget`, `atenetEgress.extraCredentialProviders`, and `atenetRouter.resources` and `atenetEgress.resources`, which size the proxy container.
 - agentgateway only: `atenetRouter.requestTimeout`, `atenetEgress.logLevel` and the `cacheTtl` of `atenetEgress.extraCredentialProviders`. With envoy, a `cacheTtl` fails the render.
-- envoy only: `atenetRouter.atenet`, `atenetEgress.atenet` and `atenetEgress.sdsmint`, which size the atenet and sdsmint sidecars.
+- envoy only: `atenetRouter.atenet`, `atenetEgress.atenet` and `atenetEgress.sdsmint`, which size the atenet and sdsmint sidecars, and `atenetEgress.headlessService`. With agentgateway, `atenetEgress.headlessService=true` fails the render.
 
 ## Optional components
 

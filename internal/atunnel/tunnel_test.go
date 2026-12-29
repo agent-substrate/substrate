@@ -26,6 +26,7 @@ import (
 	"encoding/pem"
 	"flag"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"os"
@@ -414,6 +415,34 @@ func TestPrepareEgress(t *testing.T) {
 				t.Errorf("PrepareEgress(%q) = %v, %v; want an error", address, got, err)
 			}
 		})
+	}
+}
+
+func TestEgressClientConfig(t *testing.T) {
+	// The client's logger derives from the default logger.
+	var logged strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	tunnel := &Tunnel{cfg: Config{EgressTrustBundle: "/run/egress-trust.pem"}}
+	actor := resources.ActorAttribution{Ref: resources.ActorRef{Atespace: "space", Name: "actor"}, UID: "uid"}
+
+	got := tunnel.egressClientConfig(actor, "gateway.example:443", "gateway.example", nil)
+
+	// The key is a contract between worker versions: an actor that resumes on
+	// a worker with another key format moves to another gateway pod.
+	if got.ShardKey != "space/actor" {
+		t.Errorf("ShardKey = %q, want %q", got.ShardKey, "space/actor")
+	}
+	got.Log.Info("probe")
+	for _, want := range []string{"space", "actor", "uid"} {
+		if !strings.Contains(logged.String(), `"`+want+`"`) {
+			t.Errorf("the client's logger wrote %s, want the actor's %q among its attributes", logged.String(), want)
+		}
+	}
+	if got.GatewayAddress != "gateway.example:443" || got.ServerName != "gateway.example" || got.TrustBundlePath != "/run/egress-trust.pem" {
+		t.Errorf("egressClientConfig() = %+v, want the gateway address, server name and trust bundle passed through", got)
 	}
 }
 

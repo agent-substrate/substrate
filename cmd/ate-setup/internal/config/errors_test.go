@@ -252,6 +252,22 @@ func TestValidationErrorsNameTheSupplyingChannel(t *testing.T) {
 			wantIn: []string{"e2e.envoyConcurrency", "E2E_ATE_ENVOY_CONCURRENCY", "atenet.egress.skip", "ATE_INSTALL_NO_ATENET_EGRESS", "nothing reads the Envoy concurrency"},
 		},
 		{
+			name: "headless Service without atenet-egress",
+			env: map[string]string{
+				"ATE_INSTALL_NO_ATENET_EGRESS": "true",
+				"ATE_EGRESS_HEADLESS_SERVICE":  "true",
+			},
+			wantIn: []string{"atenet.egress.headlessService", "ATE_EGRESS_HEADLESS_SERVICE", "atenet.egress.skip", "ATE_INSTALL_NO_ATENET_EGRESS", "no Service to make headless"},
+		},
+		{
+			name: "headless Service on agentgateway",
+			env: map[string]string{
+				"ATE_ATENET_DATAPLANE":        "agentgateway",
+				"ATE_EGRESS_HEADLESS_SERVICE": "true",
+			},
+			wantIn: []string{"atenet.egress.headlessService", "ATE_EGRESS_HEADLESS_SERVICE", "atenet.dataplane", "ATE_ATENET_DATAPLANE", "requires dataplane envoy"},
+		},
+		{
 			name: "credential provider without atenet-egress",
 			env: map[string]string{
 				"ATE_INSTALL_NO_ATENET_EGRESS": "true",

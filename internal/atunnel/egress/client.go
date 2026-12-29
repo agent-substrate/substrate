@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -47,6 +48,11 @@ type ClientConfig struct {
 	// DialControl, when set, runs on each gateway socket before it connects,
 	// as net.Dialer.Control does.
 	DialControl func(network, address string, c syscall.RawConn) error
+	// ShardKey picks the gateway address when the gateway host resolves to
+	// several. Clients with the same key prefer the same address.
+	ShardKey string
+	// Log is the client's logger. Nil means the default logger.
+	Log *slog.Logger
 }
 
 // dialFunc dials a network address. It matches net.Dialer.DialContext.
@@ -91,8 +97,14 @@ func withDialer(dial dialFunc) clientOption {
 // Client opens actor egress streams through an mTLS-authenticated gateway.
 type Client struct {
 	gatewayAddress string
-	tlsConfig      *tls.Config
-	dialContext    dialFunc
+	// gatewayHost and gatewayPort are the two halves of gatewayAddress.
+	gatewayHost string
+	gatewayPort string
+	shardKey    string
+	log         *slog.Logger
+	tlsConfig   *tls.Config
+	lookup      lookupFunc
+	dialContext dialFunc
 
 	mu      sync.Mutex
 	closed  bool
@@ -105,7 +117,8 @@ var _ tunnelDialer = (*Client)(nil)
 
 // NewClient creates an egress CONNECT client and validates its TLS material.
 func NewClient(cfg ClientConfig, opts ...clientOption) (*Client, error) {
-	if _, _, err := net.SplitHostPort(cfg.GatewayAddress); err != nil {
+	gatewayHost, gatewayPort, err := net.SplitHostPort(cfg.GatewayAddress)
+	if err != nil {
 		return nil, fmt.Errorf("egress: invalid egress gateway address %q: %w", cfg.GatewayAddress, err)
 	}
 	if cfg.ServerName == "" {
@@ -126,8 +139,18 @@ func NewClient(cfg ClientConfig, opts ...clientOption) (*Client, error) {
 		return nil, fmt.Errorf("egress: trust bundle %q contains no certificates", cfg.TrustBundlePath)
 	}
 
+	log := cfg.Log
+	if log == nil {
+		log = slog.Default()
+	}
+
 	client := &Client{
 		gatewayAddress: cfg.GatewayAddress,
+		gatewayHost:    gatewayHost,
+		gatewayPort:    gatewayPort,
+		shardKey:       cfg.ShardKey,
+		log:            log,
+		lookup:         lookupGateway,
 		dialContext:    (&net.Dialer{Control: cfg.DialControl}).DialContext,
 		tlsConfig: &tls.Config{
 			MinVersion:           tls.VersionTLS12,
@@ -355,7 +378,7 @@ func (c *Client) runDial(dialCtx context.Context, call *dialCall) {
 		h1Conn *tls.Conn
 		err    error
 	)
-	rawConn, dialErr := c.dialContext(dialCtx, "tcp", c.gatewayAddress)
+	rawConn, dialErr := c.dialGateway(dialCtx)
 	if dialErr != nil {
 		err = fmt.Errorf("egress: connecting to egress gateway: %w", dialErr)
 	} else {
