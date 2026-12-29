@@ -411,7 +411,11 @@ type gatedSecretClient struct {
 
 func (s gatedSecretClient) Get(ctx context.Context, name string, opts metav1.GetOptions) (*corev1.Secret, error) {
 	s.g.gets.Add(1)
-	<-s.g.gate
+	select {
+	case <-s.g.gate:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	return s.SecretInterface.Get(ctx, name, opts)
 }
 
@@ -452,6 +456,54 @@ func TestFetchSecretCollapsesConcurrentReads(t *testing.T) {
 		}
 		if gets := client.gets.Load(); gets != 1 {
 			t.Errorf("Secret Gets = %d, want 1 for %d concurrent callers", gets, callers)
+		}
+	})
+}
+
+// A hung Secret read ends at secretFetchTimeout with its own deadline, not the
+// caller's context, and the failure is not cached: the next fetch reads again.
+func TestFetchSecretTimesOutTheRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &gatedSecrets{
+			Interface: fake.NewSimpleClientset(&corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "example-api", Namespace: "ns1"},
+				Data:       map[string][]byte{"token": []byte("s3cr3t")},
+			}),
+			gate: make(chan struct{}),
+		}
+		srv := NewServer(client, nil, time.Hour)
+
+		// The caller runs outside the bubble, so the bubble's virtual clock
+		// drives only the read's own deadline timer.
+		errs := make(chan error, 1)
+		go func() {
+			_, err := srv.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
+				Uri: "ate-secret://k8s.io/default/ns1/example-api/token",
+			})
+			errs <- err
+		}()
+		synctest.Wait()
+		time.Sleep(secretFetchTimeout)
+		// The deadline fires on the virtual clock, but the caller goroutine
+		// lives outside the bubble, so its wake-up is a real scheduling
+		// event the bubble clock cannot fast-forward.
+		if err := <-errs; status.Code(err) != codes.Unavailable {
+			t.Fatalf("FetchSecret() code = %v, want %v (err=%v)", status.Code(err), codes.Unavailable, err)
+		}
+
+		// The timed-out read is not cached, so the next fetch reads again.
+		close(client.gate)
+		resp, err := srv.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
+			Uri: "ate-secret://k8s.io/default/ns1/example-api/token",
+		})
+		if err != nil {
+			t.Fatalf("FetchSecret() after the timed-out read: %v", err)
+		}
+		if string(resp.GetOpaqueBytes()) != "s3cr3t" {
+			t.Errorf("FetchSecret() = %q, want %q", resp.GetOpaqueBytes(), "s3cr3t")
+		}
+		if gets := client.gets.Load(); gets != 2 {
+			t.Errorf("Secret Gets = %d, want 2", gets)
 		}
 	})
 }
