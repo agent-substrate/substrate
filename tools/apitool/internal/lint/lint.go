@@ -50,6 +50,8 @@ var All = []Rule{
 	UpdateRequestShape,
 	ListResponseNameMatchesMethod,
 	CustomResponseNameMatchesMethod,
+	CustomRequestOptions,
+	CustomOptionsShape,
 	SingletonNoList,
 	SubresourceNaming,
 	EnumZeroValueUnspecified,
