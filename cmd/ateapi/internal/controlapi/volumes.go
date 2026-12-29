@@ -243,6 +243,8 @@ func deleteUnprovisionedRecords(ctx context.Context, volumeStore externalVolumeS
 func provisionActorVolumes(ctx context.Context, registry VolumePluginRegistry, classes externalVolumeClassGetter, volumeStore externalVolumeStore, actor *ateapi.Actor, template *ateapi.ActorTemplate) ([]actorVolume, error) {
 	vols := actor.GetStatus().GetExternalVolumes()
 	resolved := make([]actorVolume, 0, len(vols))
+	plugins := make(volumePlugins)
+	defer plugins.release()
 	for _, vol := range vols {
 		volName := vol.GetName()
 		var specVol *ateapi.Volume
@@ -270,11 +272,11 @@ func provisionActorVolumes(ctx context.Context, registry VolumePluginRegistry, c
 		if err != nil {
 			return nil, err
 		}
-		plugin, release, err := registry.GetPlugin(ctx, class.driver)
+		plugin, err := plugins.get(ctx, registry, class.driver)
 		if err != nil {
 			return nil, apierror.FailedPrecondition("failed to get volume plugin for driver %q (ExternalVolumeClass %q): %v", class.driver, class.name, err)
 		}
-		resp, err := callCreateVolume(ctx, plugin, release, volume.CreateVolumeRequest{
+		resp, err := plugin.CreateVolume(ctx, volume.CreateVolumeRequest{
 			Name:          actorVolumeID(actor.GetMetadata().GetUid(), volName),
 			CapacityBytes: specVol.GetExternal().GetTemplate().GetCapacityBytes(),
 			Parameters:    class.params,
@@ -346,6 +348,8 @@ func deleteActorVolumes(ctx context.Context, registry VolumePluginRegistry, clas
 		return errors.New("actorUID is required")
 	}
 	var errs []error
+	plugins := make(volumePlugins)
+	defer plugins.release()
 	for _, vol := range actor.GetStatus().GetExternalVolumes() {
 		// The record outlives a failed actor write, so it is looked up by its
 		// derived name when the actor does not reference it.
@@ -378,12 +382,12 @@ func deleteActorVolumes(ctx context.Context, registry VolumePluginRegistry, clas
 		if driver != "" {
 			// TODO: Standardize volume plugin lookup and error handling across control plane
 			// and worker plane (e.g. via a shared helper).
-			plugin, release, err := registry.GetPlugin(ctx, driver)
+			plugin, err := plugins.get(ctx, registry, driver)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("failed to get volume plugin for %q: %w", driver, err))
 				continue
 			}
-			if err := callDeleteVolume(ctx, plugin, release, volID); err != nil {
+			if err := plugin.DeleteVolume(ctx, volID); err != nil {
 				if status.Code(err) != codes.NotFound {
 					errs = append(errs, fmt.Errorf("failed to delete volume %q: %w", volID, err))
 					continue
@@ -470,6 +474,8 @@ func detachActorVolumes(ctx context.Context, registry VolumePluginRegistry, acto
 	}
 	// Collect errors for all volumes to detach, but continue processing so we attempt to detach all volumes.
 	var errs []error
+	plugins := make(volumePlugins)
+	defer plugins.release()
 	for _, vol := range volumesToDetach {
 		// A volume has a CSI volume only once it is provisioned. Skip volumes
 		// that were never created (e.g. creation failed).
@@ -479,12 +485,12 @@ func detachActorVolumes(ctx context.Context, registry VolumePluginRegistry, acto
 		}
 		volID := vol.csi.GetVolumeId()
 		slog.InfoContext(ctx, "Detaching volume from node", slog.String("volume_id", volID), slog.String("node", node))
-		plugin, release, err := registry.GetPlugin(ctx, vol.csi.GetDriverName())
+		plugin, err := plugins.get(ctx, registry, vol.csi.GetDriverName())
 		if err != nil {
 			errs = append(errs, fmt.Errorf("failed to get volume plugin for %q: %w", vol.csi.GetDriverName(), err))
 			continue
 		}
-		if err := callDetachVolume(ctx, plugin, release, volID, node); err != nil {
+		if err := plugin.DetachVolume(ctx, volID, node); err != nil {
 			if status.Code(err) == codes.NotFound {
 				slog.WarnContext(ctx, "Volume not found during detach, assuming already detached", slog.String("volume_id", volID), slog.String("node", node))
 				continue
@@ -495,22 +501,29 @@ func detachActorVolumes(ctx context.Context, registry VolumePluginRegistry, acto
 	return errors.Join(errs...)
 }
 
-func callCreateVolume(ctx context.Context, plugin volume.VolumePluginControlPlane, release func(), req volume.CreateVolumeRequest) (volume.CreateVolumeResponse, error) {
-	defer release()
-	return plugin.CreateVolume(ctx, req)
+// Each volume operation acquires a plugin once per driver. The next
+// operation resolves the driver again to pick up configuration changes.
+type volumePlugins map[string]volumePluginLease
+
+type volumePluginLease struct {
+	plugin  volume.VolumePluginControlPlane
+	release func()
 }
 
-func callDeleteVolume(ctx context.Context, plugin volume.VolumePluginControlPlane, release func(), volID string) error {
-	defer release()
-	return plugin.DeleteVolume(ctx, volID)
+func (plugins volumePlugins) get(ctx context.Context, registry VolumePluginRegistry, driver string) (volume.VolumePluginControlPlane, error) {
+	if entry, ok := plugins[driver]; ok {
+		return entry.plugin, nil
+	}
+	plugin, release, err := registry.GetPlugin(ctx, driver)
+	if err != nil {
+		return nil, err
+	}
+	plugins[driver] = volumePluginLease{plugin, release}
+	return plugin, nil
 }
 
-func callDetachVolume(ctx context.Context, plugin volume.VolumePluginControlPlane, release func(), volID, node string) error {
-	defer release()
-	return plugin.DetachVolume(ctx, volID, node)
-}
-
-func callAttachVolume(ctx context.Context, plugin volume.VolumePluginControlPlane, release func(), req volume.AttachVolumeRequest) (volume.AttachVolumeResponse, error) {
-	defer release()
-	return plugin.AttachVolume(ctx, req)
+func (plugins volumePlugins) release() {
+	for _, entry := range plugins {
+		entry.release()
+	}
 }

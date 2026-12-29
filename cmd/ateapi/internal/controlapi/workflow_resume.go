@@ -762,14 +762,16 @@ func (w *ActorWorkflow) ensureVolumesAttached(ctx context.Context, actor *ateapi
 	if err := checkVolumesAttachable(volumes); err != nil {
 		return nil, err
 	}
+	plugins := make(volumePlugins)
+	defer plugins.release()
 	volumePublishContexts := make(map[string]map[string]string)
 	for _, vol := range volumes {
 		slog.InfoContext(ctx, "Attaching volume to node", slog.String("volume_id", vol.csi.GetVolumeId()), slog.String("node", node))
-		plugin, release, err := w.pluginRegistry.GetPlugin(ctx, vol.csi.GetDriverName())
+		plugin, err := plugins.get(ctx, w.pluginRegistry, vol.csi.GetDriverName())
 		if err != nil {
 			return nil, fmt.Errorf("failed to get volume plugin for %q: %w", vol.csi.GetDriverName(), err)
 		}
-		resp, err := callAttachVolume(ctx, plugin, release, volume.AttachVolumeRequest{
+		resp, err := plugin.AttachVolume(ctx, volume.AttachVolumeRequest{
 			VolumeID:     vol.csi.GetVolumeId(),
 			Node:         node,
 			MountOptions: vol.csi.GetMountOptions(),
