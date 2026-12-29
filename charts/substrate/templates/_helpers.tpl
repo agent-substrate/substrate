@@ -358,10 +358,39 @@ Usage:
 {{- if and (kindIs "invalid" $ids) $enabled -}}
 {{- $ids = list (printf "spiffe://cluster.local/ns/%s/sa/%s" $ctx.Release.Namespace (include "substrate.fullname" (list $name $ctx))) -}}
 {{- else if not $ids -}}
-{{- /* One empty value: ate-api-server reads it as no ID. */ -}}
+{{- /* One empty value: ate-api-server and ate-controller read it as no ID. */ -}}
 {{- $ids = list "" -}}
 {{- end -}}
 {{- toJson $ids -}}
+{{- end -}}
+
+{{/*
+The SPIFFE IDs for --worker-ingress-allowed-spiffe-ids of ate-controller, as
+JSON. Unset gives no ID, so the chart passes no argument and ate-controller
+uses the ID of --router-service-account. [] gives one empty value, which admits
+no router. While the router of this release is enabled, a list must hold its ID.
+
+Usage:
+  {{ include "substrate.workerIngressAllowedSPIFFEIDs" . }}
+*/}}
+{{- define "substrate.workerIngressAllowedSPIFFEIDs" -}}
+{{- $allowed := .Values.ateController.workerIngressAllowedSPIFFEIDs -}}
+{{- $routerEnabled := .Values.atenetRouter.enabled -}}
+{{- /* null, the default, has the kind "invalid". */ -}}
+{{- if not (or (kindIs "invalid" $allowed) (kindIs "slice" $allowed)) -}}
+{{- fail "ateController.workerIngressAllowedSPIFFEIDs takes a list of SPIFFE IDs" -}}
+{{- end -}}
+{{- if kindIs "invalid" $allowed -}}
+{{- toJson list -}}
+{{- else -}}
+{{- if $routerEnabled -}}
+{{- $releaseRouterID := include "substrate.gatewaySPIFFEIDs" (list nil "atenet-router" true .) | fromJsonArray | first -}}
+{{- if not (has $releaseRouterID $allowed) -}}
+{{- fail (printf "ateController.workerIngressAllowedSPIFFEIDs must include %s when atenetRouter.enabled is true: each worker admits only the listed routers" $releaseRouterID) -}}
+{{- end -}}
+{{- end -}}
+{{- include "substrate.gatewaySPIFFEIDs" (list $allowed "atenet-router" $routerEnabled .) -}}
+{{- end -}}
 {{- end -}}
 
 {{/*

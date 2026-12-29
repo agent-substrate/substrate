@@ -237,6 +237,105 @@ tests:
       - kind: ServiceAccount
         name: custom-ate-controller
         namespace: custom-system
+- it: passes no worker ingress allowed ID to the controller by default
+  template: ate-controller.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - notMatchRegex:
+      path: spec.template.spec.containers[0].args[*]
+      pattern: ^--worker-ingress-allowed-spiffe-ids
+- it: passes no worker ingress allowed ID without the router by default
+  template: ate-controller.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  set:
+    atenetRouter.enabled: false
+  asserts:
+  - notMatchRegex:
+      path: spec.template.spec.containers[0].args[*]
+      pattern: ^--worker-ingress-allowed-spiffe-ids
+- it: passes an empty worker ingress allowed ID for an empty list without the router
+  template: ate-controller.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  set:
+    atenetRouter.enabled: false
+    ateController.workerIngressAllowedSPIFFEIDs: []
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --worker-ingress-allowed-spiffe-ids=
+  - notContains:
+      path: spec.template.spec.containers[0].args
+      content: --worker-ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/custom-system/sa/custom-atenet-router
+- it: refuses an empty list of worker ingress allowed IDs beside the enabled router
+  template: ate-controller.yaml
+  set:
+    ateController.workerIngressAllowedSPIFFEIDs: []
+  asserts:
+  - failedTemplate:
+      errorMessage: "ateController.workerIngressAllowedSPIFFEIDs must include spiffe://cluster.local/ns/custom-system/sa/custom-atenet-router when atenetRouter.enabled is true: each worker admits only the listed routers"
+- it: refuses worker ingress allowed IDs that leave out the enabled router
+  template: ate-controller.yaml
+  set:
+    ateController.workerIngressAllowedSPIFFEIDs:
+    - spiffe://cluster.local/ns/edge/sa/gateway
+  asserts:
+  - failedTemplate:
+      errorMessage: "ateController.workerIngressAllowedSPIFFEIDs must include spiffe://cluster.local/ns/custom-system/sa/custom-atenet-router when atenetRouter.enabled is true: each worker admits only the listed routers"
+- it: refuses the worker ingress allowed ID of the router of another release beside the enabled router
+  template: ate-controller.yaml
+  set:
+    ateController.workerIngressAllowedSPIFFEIDs:
+    - spiffe://cluster.local/ns/ate-system/sa/atenet-router
+  asserts:
+  - failedTemplate:
+      errorMessage: "ateController.workerIngressAllowedSPIFFEIDs must include spiffe://cluster.local/ns/custom-system/sa/custom-atenet-router when atenetRouter.enabled is true: each worker admits only the listed routers"
+- it: passes two worker ingress allowed IDs beside the enabled router
+  template: ate-controller.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  set:
+    ateController.workerIngressAllowedSPIFFEIDs:
+    - spiffe://cluster.local/ns/custom-system/sa/custom-atenet-router
+    - spiffe://cluster.local/ns/edge/sa/gateway
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --worker-ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/custom-system/sa/custom-atenet-router
+      count: 1
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --worker-ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/edge/sa/gateway
+- it: passes one worker ingress allowed ID without the router
+  template: ate-controller.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  set:
+    atenetRouter.enabled: false
+    ateController.workerIngressAllowedSPIFFEIDs:
+    - spiffe://cluster.local/ns/edge/sa/gateway
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --worker-ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/edge/sa/gateway
+  - notContains:
+      path: spec.template.spec.containers[0].args
+      content: --worker-ingress-allowed-spiffe-ids=
+- it: refuses a worker ingress allowed ID that is not a list
+  template: ate-controller.yaml
+  set:
+    atenetRouter.enabled: false
+    ateController.workerIngressAllowedSPIFFEIDs: spiffe://cluster.local/ns/edge/sa/gateway
+  asserts:
+  - failedTemplate:
+      errorMessage: "ateController.workerIngressAllowedSPIFFEIDs takes a list of SPIFFE IDs"
 - it: deploys no credential provider when it is off
   template: k8s-credential-provider.yaml
   set:
