@@ -34,6 +34,39 @@ func TestDialProviderRequiresTLSMaterial(t *testing.T) {
 	conn.Close()
 }
 
+// A resolved credential becomes part of an HTTP header, so trailing CR/LF is
+// trimmed and any other control character denies the request instead of going
+// out as an invalid header value.
+func TestSanitizeSecret(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{name: "plain secret", in: "s3cr3t", want: "s3cr3t"},
+		{name: "trailing newline trimmed", in: "s3cr3t\n", want: "s3cr3t"},
+		{name: "trailing CRLF trimmed", in: "s3cr3t\r\n", want: "s3cr3t"},
+		{name: "high bytes kept", in: "s3cr3t\x80\xff", want: "s3cr3t\x80\xff"},
+		{name: "empty", in: "", wantErr: true},
+		{name: "only a newline", in: "\n", wantErr: true},
+		{name: "only CRLF", in: "\r\n", wantErr: true},
+		{name: "embedded newline", in: "s3cr3t\nX-Injected: 1", wantErr: true},
+		{name: "embedded tab", in: "s3cr3t\t", wantErr: true},
+		{name: "embedded DEL", in: "s3cr3t\x7f", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := sanitizeSecret([]byte(tc.in))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("sanitizeSecret(%q) error = %v, wantErr %t", tc.in, err, tc.wantErr)
+			}
+			if !tc.wantErr && string(got) != tc.want {
+				t.Errorf("sanitizeSecret(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestProviderName(t *testing.T) {
 	for _, tc := range []struct {
 		in, want string
