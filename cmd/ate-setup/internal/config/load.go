@@ -291,6 +291,7 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 		EnvoyConcurrency:               envoyConcurrency,
 		EgressPEPCacheTTL:              egressPEPCacheTTL,
 		EgressPEPCacheTTLSet:           r.Supplied("atenet.egress.pepCacheTTL"),
+		EgressHeadlessService:          r.Bool("atenet.egress.headlessService"),
 		ClusterSize:                    r.String("clusterSize"),
 		CordonSystemInfraComponents:    r.Bool("cordonSystemInfraComponents"),
 		FakeDataPlane:                  r.Bool("fakeDataPlane.enabled"),
@@ -491,6 +492,13 @@ func validateResolved(cfg *Config, r *Resolved) error {
 				Why: "an additional ext_proc filter requires dataplane " + RouterEnvoy}
 		}
 	}
+	// agentgateway pods listen on 8443 and need the Service to map 443 to it,
+	// which a headless Service does not do.
+	if cfg.EgressHeadlessService && cfg.Router != RouterEnvoy {
+		headless, _ := r.Value("atenet.egress.headlessService")
+		return &ConflictError{A: headless, B: dataplane,
+			Why: "a headless atenet-egress Service requires dataplane " + RouterEnvoy}
+	}
 	// Check the raw value. A value with no name, such as "/ca.crt", parses to
 	// an empty ConfigMap, which cfg cannot tell from unset.
 	if r.String("atenet.egress.upstreamCABundleConfigMap") != "" {
@@ -548,6 +556,7 @@ func validateSPIFFEIDs(r *Resolved, key string, ids []string) error {
 //   - --experimental-additional-egress-extproc-service with a value
 //   - --egress-upstream-ca-bundle-configmap with a value
 //   - --e2e-envoy-concurrency with any value
+//   - --egress-headless-service
 //   - --credential-provider that selects a provider. {"enabled":false} passes
 func validateSkippedGateways(cfg *Config, r *Resolved) error {
 	conflict := func(key, skipKey, why string) error {
@@ -574,6 +583,10 @@ func validateSkippedGateways(cfg *Config, r *Resolved) error {
 	if cfg.EnvoyConcurrency > 0 {
 		return conflict("e2e.envoyConcurrency", skipEgress,
 			"without atenet-egress, nothing reads the Envoy concurrency")
+	}
+	if cfg.EgressHeadlessService {
+		return conflict("atenet.egress.headlessService", skipEgress,
+			"without atenet-egress, there is no Service to make headless")
 	}
 	// validateResolved reports a provider that does not parse.
 	if providers, err := cfg.CredentialProviders(); err == nil && len(providers) > 0 {

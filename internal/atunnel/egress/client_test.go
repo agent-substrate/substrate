@@ -26,11 +26,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -748,6 +751,77 @@ func TestClientClose(t *testing.T) {
 	}
 }
 
+// A gateway host that resolves to several addresses is dialed by address, in
+// the order of the client's shard key. The gateway's certificate still
+// verifies against the configured server name, which none of the dialed
+// addresses is.
+func TestClientFailsOverToNextGatewayAddress(t *testing.T) {
+	ca := newTestCA(t)
+	gatewayAddr, _ := serveTestH2ConnectGateway(t, ca, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+	}))
+
+	pods := []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")}
+	var mu sync.Mutex
+	var dialed []string
+	var logged strings.Builder
+	cfg := newTestClientConfig(t, ca)
+	cfg.Log = slog.New(slog.NewJSONHandler(&logged, nil)).With("actor", "team/actor")
+	client, err := NewClient(cfg,
+		withLookup(func(context.Context, string) ([]netip.Addr, error) { return pods, nil }),
+		// The first address dialed refuses. The second reaches the gateway.
+		withDialer(func(ctx context.Context, network, address string) (net.Conn, error) {
+			mu.Lock()
+			dialed = append(dialed, address)
+			first := len(dialed) == 1
+			mu.Unlock()
+			if first {
+				return nil, &net.OpError{Op: "dial", Net: network, Addr: net.TCPAddrFromAddrPort(netip.MustParseAddrPort(address)), Err: syscall.ECONNREFUSED}
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, gatewayAddr)
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stream, err := client.DialContext(context.Background(), "192.0.2.10:443")
+	if err != nil {
+		t.Fatalf("DialContext() = %v, want a tunnel through the second address", err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The order for the test client's shard key, on its gateway port. An
+	// empty key ranks these two addresses the other way round.
+	want := []string{"192.0.2.2:1", "192.0.2.1:1"}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(dialed, want) {
+		t.Errorf("dialed %v, want %v", dialed, want)
+	}
+
+	// The failover is logged once, through the client's logger.
+	var records []string
+	for line := range strings.SplitSeq(strings.TrimSpace(logged.String()), "\n") {
+		if strings.Contains(line, "lower-ranked egress gateway address") {
+			records = append(records, line)
+		}
+	}
+	if len(records) != 1 {
+		t.Fatalf("logged %d failover records, want 1: %q", len(records), records)
+	}
+	for _, field := range []string{`"level":"WARN"`, `"actor":"team/actor"`, `"gateway":"192.0.2.1:1"`, `192.0.2.2:1`} {
+		if !strings.Contains(records[0], field) {
+			t.Errorf("failover record %s lacks %s", records[0], field)
+		}
+	}
+}
+
 // dialFixedAddress ignores the requested address and connects to address, so
 // tests can point a client at a listener on an ephemeral port.
 func dialFixedAddress(address string) dialFunc {
@@ -758,6 +832,16 @@ func dialFixedAddress(address string) dialFunc {
 
 func newTestClient(t *testing.T, ca *testCA, opts ...clientOption) *Client {
 	t.Helper()
+	client, err := NewClient(newTestClientConfig(t, ca), opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+// newTestClientConfig configures a client with a certificate from ca.
+func newTestClientConfig(t *testing.T, ca *testCA) ClientConfig {
+	t.Helper()
 	dir := t.TempDir()
 	trustPath := filepath.Join(dir, "trust.pem")
 	certificate := ca.issue(t,
@@ -767,16 +851,13 @@ func newTestClient(t *testing.T, ca *testCA, opts ...clientOption) *Client {
 	if err := os.WriteFile(trustPath, ca.certPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	client, err := NewClient(ClientConfig{
+	return ClientConfig{
 		GatewayAddress:       "127.0.0.1:1",
 		ServerName:           "egress.test",
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &certificate, nil },
 		TrustBundlePath:      trustPath,
-	}, opts...)
-	if err != nil {
-		t.Fatal(err)
+		ShardKey:             "team/actor",
 	}
-	return client
 }
 
 func serveTestConnectGateway(t *testing.T, ca *testCA, handle func(net.Conn, *http.Request)) string {

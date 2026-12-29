@@ -14,6 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */}}
 
+{{- /* agentgateway listens on 8443, and a headless Service does not map port 443 to it. */}}
+{{- if and .Values.atenetEgress.enabled .Values.atenetEgress.headlessService (ne (include "substrate.atenetDataPlane" .) "envoy") }}
+{{- fail "atenetEgress.headlessService is true, which only atenetDataPlane=envoy supports" }}
+{{- end }}
 {{- if and .Values.atenetEgress.enabled (eq (include "substrate.atenetDataPlane" .) "envoy") }}
 apiVersion: v1
 kind: ServiceAccount
@@ -333,6 +337,9 @@ metadata:
   namespace: {{ .Release.Namespace }}
 spec:
   type: ClusterIP
+  {{- if .Values.atenetEgress.headlessService }}
+  clusterIP: None
+  {{- end }}
   ipFamilyPolicy: PreferDualStack
   selector:
     app: atenet-egress

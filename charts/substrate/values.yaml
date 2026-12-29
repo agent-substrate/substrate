@@ -398,6 +398,13 @@ atenetEgress:
   logLevel: info
   # -- Replicas of the Deployment.
   replicas: 1
+  # -- envoy only. Makes the Service headless, so that each actor's `atunnel`
+  # picks a gateway pod by rendezvous hash. It only matters with more than one
+  # replica (`atenetEgress.replicas`). With agentgateway, `true` fails the
+  # render. Delete the Service before you change this value on an existing
+  # release: Kubernetes rejects an upgrade to `true`, and an upgrade to `false`
+  # leaves the Service headless.
+  headlessService: false
   # -- Labels added to the pods. They win over the top-level `podLabels`.
   podLabels: {}
   # -- Runs the pods only on nodes that have these labels.

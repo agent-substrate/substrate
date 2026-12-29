@@ -29,11 +29,14 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/kustomize/kyaml/kio"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/config"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
+	"go.ate.dev/substrate/cmd/ate-setup/internal/kube"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/kustomize"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/log"
 )
@@ -381,6 +384,12 @@ func (e *Env) renderAtenetEgressManifest(ctx context.Context, providers []config
 			return nil, err
 		}
 	}
+	if e.Cfg.EgressHeadlessService {
+		raw, err = patchAtenetEgressHeadlessService(raw)
+		if err != nil {
+			return nil, err
+		}
+	}
 	rendered, err := e.renderBytes(raw)
 	if err != nil {
 		return nil, err
@@ -408,6 +417,22 @@ func patchAtenetEgressPEPCacheTTL(raw []byte, ttl time.Duration) ([]byte, error)
 // envoy container's args in the atenet-egress Deployment.
 func patchAtenetEgressEnvoyConcurrency(raw []byte, concurrency int) ([]byte, error) {
 	return appendContainerArgs(raw, "atenet-egress", "envoy", "--concurrency", strconv.Itoa(concurrency))
+}
+
+// patchAtenetEgressHeadlessService uses a kustomize JSON6902 patch to set
+// clusterIP: None on the atenet-egress Service, so DNS returns one address
+// per gateway pod.
+func patchAtenetEgressHeadlessService(raw []byte) ([]byte, error) {
+	return kustomizePatches(raw, `  - target:
+      version: v1
+      kind: Service
+      name: atenet-egress
+      namespace: ate-system
+    patch: |-
+      - op: add
+        path: /spec/clusterIP
+        value: "None"
+`)
 }
 
 // patchAtenetRouterAllowedSPIFFEIDs appends --ingress-allowed-spiffe-ids to the
@@ -826,6 +851,9 @@ func (e *Env) applyAtenetEgress(ctx context.Context, providers []config.Credenti
 		return err
 	}
 
+	if err := e.recreateAtenetEgressService(ctx, manifests); err != nil {
+		return err
+	}
 	if err := e.Kube.ApplyBytes(ctx, manifests); err != nil {
 		return err
 	}
@@ -834,6 +862,49 @@ func (e *Env) applyAtenetEgress(ctx context.Context, providers []config.Credenti
 		if err := e.Kube.RolloutRestartDeployment(ctx, e.Namespace(), "atenet-egress", time.Now()); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// recreateAtenetEgressService deletes the live atenet-egress Service when it
+// and the one in manifests differ in being headless, then applies the new one.
+// Because spec.clusterIP is immutable, and an apply that omits it keeps the live
+// value.
+func (e *Env) recreateAtenetEgressService(ctx context.Context, manifests []byte) error {
+	objs, err := kube.DecodeManifestBytes(manifests)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(objs, func(obj *unstructured.Unstructured) bool {
+		return obj.GetKind() == "Service" && obj.GetName() == "atenet-egress"
+	})
+	if i < 0 {
+		return errors.New("the rendered egress manifest has no atenet-egress Service")
+	}
+	rendered := objs[i]
+	clusterIP, _, err := unstructured.NestedString(rendered.Object, "spec", "clusterIP")
+	if err != nil {
+		return fmt.Errorf("while reading spec.clusterIP of %s: %w", kube.Describe(rendered), err)
+	}
+
+	namespace, name := rendered.GetNamespace(), rendered.GetName()
+	live, err := e.Kube.GetService(ctx, namespace, name)
+	if err != nil {
+		return err
+	}
+	headless := clusterIP == corev1.ClusterIPNone
+	if live == nil || (live.Spec.ClusterIP == corev1.ClusterIPNone) == headless {
+		return nil
+	}
+
+	log.Infof("Recreating %s: its immutable spec.clusterIP changed", kube.Describe(rendered))
+	if err := e.Kube.DeleteServiceAndWait(ctx, namespace, name, e.Cfg.RolloutTimeout); err != nil {
+		return err
+	}
+	// Applied ahead of the other objects, so the name resolves again sooner.
+	if err := e.Kube.ApplyOne(ctx, rendered); err != nil {
+		// Egress is down until the Service exists again.
+		return fmt.Errorf("%s was deleted and not created again; rerun this command to create it: %w", kube.Describe(rendered), err)
 	}
 	return nil
 }

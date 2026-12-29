@@ -480,3 +480,30 @@ tests:
             matchLabels:
               podcert.ate.dev/canarying: live
           path: trust-bundle.pem
+- it: gives the envoy egress Service a cluster IP by default
+  template: atenet-egress-envoy.yaml
+  documentSelector:
+    path: kind
+    value: Service
+  asserts:
+  - notExists:
+      path: spec.clusterIP
+- it: makes the envoy egress Service headless
+  template: atenet-egress-envoy.yaml
+  set:
+    atenetEgress.headlessService: true
+  documentSelector:
+    path: kind
+    value: Service
+  asserts:
+  - equal:
+      path: spec.clusterIP
+      value: None
+- it: rejects a headless egress Service with agentgateway
+  template: atenet-egress-envoy.yaml
+  set:
+    atenetDataPlane: agentgateway
+    atenetEgress.headlessService: true
+  asserts:
+  - failedTemplate:
+      errorMessage: "atenetEgress.headlessService is true, which only atenetDataPlane=envoy supports"

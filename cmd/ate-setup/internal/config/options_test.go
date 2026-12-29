@@ -38,6 +38,7 @@ type Options struct {
 	PodcertWorkersPerSigner        int
 	EnvoyConcurrency               int
 	EgressPEPCacheTTL              string
+	EgressHeadlessService          bool
 	ClusterSize                    string
 	CordonSystemInfraComponents    bool
 	FakeDataPlane                  bool
@@ -113,6 +114,7 @@ func optionsFlagSet(opts Options) (*pflag.FlagSet, error) {
 		{"cordon-system-infra-components", opts.CordonSystemInfraComponents},
 		{"fake-data-plane", opts.FakeDataPlane},
 		{"e2e-tuning", opts.E2ETuning},
+		{"egress-headless-service", opts.EgressHeadlessService},
 	} {
 		if kv.val {
 			if err := fs.Set(kv.flag, "true"); err != nil {

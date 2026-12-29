@@ -311,6 +311,8 @@ Fields that the new release added to WorkerPools or SandboxConfigs are dropped f
 
 The database schema stays new; the old API server drops fields it does not know when it rewrites a record. Step 4e is not undone either: the NetworkPolicies and the bundled PostgreSQL stay as the new release left them. If you run with `--preview=ExternalVolumes`, 1.0 `ate-api-server` and `atelet` read only `CSIDriverConfig` CRD objects and ignore database `CsiDriver` records, so keep the old `CSIDriverConfig` CRD objects until you no longer plan to roll back.
 
+An `atenet-egress` Service that `--egress-headless-service` made headless stays headless when the old release does not have that option. See [Per-actor sharding across replicas](egress-traffic.md#per-actor-sharding-across-replicas) for how to get the ClusterIP Service back.
+
 #### Roll back step 3
 
 Set each patched pool back to its image in `~/ate-upgrade/before-workerpools.txt`:

@@ -121,6 +121,35 @@ func (c *Client) ConfigMapExists(ctx context.Context, namespace, name string) (b
 	return true, nil
 }
 
+// GetService returns a Service, or nil when it does not exist.
+func (c *Client) GetService(ctx context.Context, namespace, name string) (*corev1.Service, error) {
+	svc, err := c.Typed.CoreV1().Services(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("while getting service %s/%s: %w", namespace, name, err)
+	}
+	return svc, nil
+}
+
+// DeleteServiceAndWait deletes a Service and waits until it is gone. A missing
+// Service is not an error.
+func (c *Client) DeleteServiceAndWait(ctx context.Context, namespace, name string, timeout time.Duration) error {
+	err := c.Typed.CoreV1().Services(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("while deleting service %s/%s: %w", namespace, name, err)
+	}
+	err = poll(ctx, timeout, func(ctx context.Context) (bool, error) {
+		svc, err := c.GetService(ctx, namespace, name)
+		return svc == nil, err
+	})
+	if err != nil {
+		return fmt.Errorf("waiting for service %s/%s to be deleted: %w", namespace, name, err)
+	}
+	return nil
+}
+
 // GetDeployment returns a Deployment, or nil when it does not exist.
 func (c *Client) GetDeployment(ctx context.Context, namespace, name string) (*appsv1.Deployment, error) {
 	dep, err := c.Typed.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})

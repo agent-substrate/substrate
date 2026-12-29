@@ -185,6 +185,69 @@ The PEP MUST NOT connect to a loopback, link-local, or unspecified address under
 any rule, including `*`. It MUST check the address after resolving the hostname,
 because an actor can point a public name at any address.
 
+### Per-actor sharding across replicas
+
+A PEP can run several replicas behind one hostname. When the hostname resolves
+to several addresses of an IP family, such as one per pod of a headless Service,
+`atunnel` ranks them by rendezvous hash of the actor's `atespace/name` and
+connects to the first that accepts. The ranking is the same on every worker, so
+an actor prefers one replica wherever it runs.
+
+`atunnel` tries up to three addresses of each family, IPv4 first. It moves on
+when an address refuses, or does not connect within 2 seconds.
+
+A hostname with one address, or one of each IP family, is one gateway, such as
+a ClusterIP Service. `atunnel` connects to it as to any host.
+
+The PEP needs no sharding logic. Each replica MUST:
+
+- Serve any actor. Failover, scaling and DNS propagation can send an actor to
+  any replica, and to more than one at a time.
+- Listen on the port of the configured gateway address. `atunnel` dials that
+  port on every address.
+
+An actor moves when its replica leaves the DNS answer or stops accepting
+connections, or when a new replica ranks first for it. The move happens the
+next time `atunnel` opens a connection to the PEP. Open connections stay where
+they are.
+
+#### Replicas of `atenet-egress`
+
+The built-in `atenet-egress` has a ClusterIP Service by default. That gives
+`atunnel` one address per IP family, and Kubernetes picks a pod for each
+connection.
+
+To send each actor to one `atenet-egress` pod, install with
+`--egress-headless-service` (see [Operator install](operator-install.md#settings)),
+or set `atenetEgress.headlessService` in the chart. The option:
+
+- Requires the `envoy` dataplane.
+- Has an effect only with more than one `atenet-egress` replica. The chart sets
+  the count with `atenetEgress.replicas`. `ate-setup` installs one replica and
+  sets the Deployment back to one on every deploy of the gateway, so scale it
+  after the deploy.
+
+Changing the option on a running install:
+
+- `ate-setup` deletes and recreates the Service, because a Service's
+  `clusterIP` cannot change in place. New outbound connections can fail while
+  the name does not resolve.
+
+A rollback to a release without the option leaves the Service headless: that
+release applies the Service without `clusterIP`, and Kubernetes keeps the value.
+What follows depends on the dataplane of that release:
+
+- `envoy`: its workers dial the pod addresses the name resolves to, without the
+  per-actor order.
+- agentgateway: egress fails, because agentgateway pods do not listen on port
+  443.
+
+To get the ClusterIP Service back:
+
+- Before the rollback, turn the option off and run `ate-setup deploy atenet`.
+- After the rollback, run `kubectl -n ate-system delete service atenet-egress`,
+  then the old release's `ate-setup deploy atenet`.
+
 ### Server-side TLS
 
 The PEP MUST serve TLS using a certificate valid for its configured hostname and

@@ -175,6 +175,12 @@ var Registry = []Setting{
 		Usage: "Local policy cache TTL for Envoy's egress PEP filter in whole seconds; 0s disables local caching",
 	},
 	{
+		Key: "atenet.egress.headlessService", Env: "ATE_EGRESS_HEADLESS_SERVICE",
+		Flag: "egress-headless-service", Kind: KindBool, Default: "false",
+		Usage: "Create the atenet-egress Service headless, so each actor's atunnel picks a gateway pod " +
+			"by rendezvous hash (requires --atenet-dataplane=envoy)",
+	},
+	{
 		Key: "atenet.router.skip", Env: "ATE_INSTALL_NO_ATENET_ROUTER", Flag: "no-atenet-router",
 		Kind: KindBool, Default: "false",
 		Usage: "Do not install atenet-router, and delete one that ate-setup installed",

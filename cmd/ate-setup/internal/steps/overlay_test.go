@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"maps"
 	"math/big"
@@ -1740,6 +1741,99 @@ func TestApplyAtenetEgressRestartsOnPEPCacheTTL(t *testing.T) {
 	}
 }
 
+// A Service that changes between ClusterIP and headless is deleted, then
+// applied ahead of the other objects once it is gone.
+func TestApplyAtenetEgressRecreatesService(t *testing.T) {
+	src := images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}
+	recreate := []string{"delete services", "apply services"}
+	for _, tc := range []struct {
+		name     string
+		liveIP   string
+		headless bool
+		// getErr fails the reads of the Service that follow its delete, and
+		// applyErr every apply. Either one is the error of the deploy.
+		getErr   error
+		applyErr error
+		// want is the calls up to the first apply. Nil means the Service is
+		// not deleted.
+		want []string
+	}{
+		{name: "ClusterIP to headless", liveIP: "10.96.0.10", headless: true, want: recreate},
+		{name: "headless to ClusterIP", liveIP: corev1.ClusterIPNone, want: recreate},
+		{name: "ClusterIP stays ClusterIP", liveIP: "10.96.0.10"},
+		{name: "headless stays headless", liveIP: corev1.ClusterIPNone, headless: true},
+		{
+			// The Service may still exist, so nothing is applied.
+			name: "the wait after the delete fails", liveIP: "10.96.0.10", headless: true,
+			getErr: errors.New("get refused"), want: recreate[:1],
+		},
+		{
+			name: "the apply after the delete fails", liveIP: "10.96.0.10", headless: true,
+			applyErr: errors.New("apply refused"), want: recreate,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Namespace: NamespaceAteSystem, Name: "atenet-egress"},
+				Spec:       corev1.ServiceSpec{ClusterIP: tc.liveIP},
+			}
+			k, dc := fakeDeleteKube(t, []runtime.Object{live}, nil)
+			var calls []string
+			typed := k.Typed.(*fake.Clientset)
+			typed.PrependReactor("delete", "services", func(k8stesting.Action) (bool, runtime.Object, error) {
+				calls = append(calls, "delete services")
+				return false, nil, nil
+			})
+			typed.PrependReactor("get", "services", func(k8stesting.Action) (bool, runtime.Object, error) {
+				if len(calls) > 0 && tc.getErr != nil {
+					return true, nil, tc.getErr
+				}
+				return false, nil, nil
+			})
+			dc.PrependReactor("patch", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				calls = append(calls, "apply "+action.GetResource().Resource)
+				return true, nil, tc.applyErr
+			})
+			e := &Env{
+				Cfg: &config.Config{
+					Root: repoRoot(t), Router: config.RouterEnvoy, Images: src,
+					EgressHeadlessService: tc.headless, RolloutTimeout: time.Second,
+				},
+				Kube: k,
+				resolver: images.NewPrebuilt(src, func(context.Context, string) (string, error) {
+					return "sha256:" + strings.Repeat("2", 64), nil
+				}),
+			}
+			err := e.applyAtenetEgress(t.Context(), nil)
+			wantErr := tc.getErr
+			if tc.applyErr != nil {
+				wantErr = tc.applyErr
+			}
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("applyAtenetEgress() error = %v, want %v", err, wantErr)
+			}
+			// Only a failed apply leaves the Service deleted, so only its
+			// error says how to get the Service back.
+			if rerun := err != nil && strings.Contains(err.Error(), "rerun this command"); rerun != (tc.applyErr != nil) {
+				t.Errorf("applyAtenetEgress() error = %v, says to rerun: %v, want %v", err, rerun, tc.applyErr != nil)
+			}
+			if tc.want == nil {
+				if slices.Contains(calls, "delete services") {
+					t.Errorf("calls = %v, want no delete of the Service", calls)
+				}
+				return
+			}
+			got := calls
+			if i := slices.IndexFunc(calls, func(call string) bool { return strings.HasPrefix(call, "apply ") }); i >= 0 {
+				got = calls[:i+1]
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("calls = %v, want %v up to the first apply", calls, tc.want)
+			}
+		})
+	}
+}
+
 func TestPatchEnvoyDataplaneImage(t *testing.T) {
 	e := &Env{}
 	raw := []byte("containers:\n- name: envoy\n  image: ${ENVOY_DATAPLANE_IMAGE}\n")
@@ -1820,6 +1914,53 @@ func TestRenderAtenetEgressManifestEnvoyConcurrency(t *testing.T) {
 			t.Errorf("envoy args = %v, want %v", args, want)
 		}
 	})
+}
+
+func TestRenderAtenetEgressManifestHeadlessService(t *testing.T) {
+	src := images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}
+	for _, tc := range []struct {
+		name     string
+		headless bool
+		// want is spec.clusterIP of the Service. Empty means the field is absent.
+		want string
+	}{
+		{name: "off leaves clusterIP unset"},
+		{name: "on sets clusterIP None", headless: true, want: corev1.ClusterIPNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Env{
+				Cfg: &config.Config{Root: repoRoot(t), Router: config.RouterEnvoy, Images: src, EgressHeadlessService: tc.headless},
+				resolver: images.NewPrebuilt(src, func(context.Context, string) (string, error) {
+					return "sha256:" + strings.Repeat("2", 64), nil
+				}),
+			}
+			out, err := e.renderAtenetEgressManifest(t.Context(), nil)
+			if err != nil {
+				t.Fatalf("renderAtenetEgressManifest() error = %v", err)
+			}
+			objs, err := kube.DecodeManifestBytes(out)
+			if err != nil {
+				t.Fatalf("DecodeManifestBytes() error = %v", err)
+			}
+			var services int
+			for _, obj := range objs {
+				if obj.GetKind() != "Service" || obj.GetName() != "atenet-egress" {
+					continue
+				}
+				services++
+				got, found, err := unstructured.NestedString(obj.Object, "spec", "clusterIP")
+				if err != nil {
+					t.Fatalf("reading spec.clusterIP: %v", err)
+				}
+				if got != tc.want || found != (tc.want != "") {
+					t.Errorf("spec.clusterIP = %q (found %v), want %q", got, found, tc.want)
+				}
+			}
+			if services != 1 {
+				t.Errorf("rendered manifest has %d atenet-egress Services, want 1", services)
+			}
+		})
+	}
 }
 
 // The forward proxy clusters read their roots through one SDS resource. The

@@ -58,7 +58,7 @@ func (t *Tunnel) BindSandbox(actor resources.ActorAttribution) *ActorSandbox {
 		if t.correlations == nil {
 			t.correlations = make(map[string]*actorCorrelation)
 		}
-		st = &actorCorrelation{fakeIPs: fakeip.New(fakeIPsLogger(actor))}
+		st = &actorCorrelation{fakeIPs: fakeip.New(actorLogger(actor))}
 		t.correlations[actor.UID] = st
 	} else {
 		delete(t.correlations, actor.UID)
@@ -114,7 +114,7 @@ func (s *ActorSandbox) Close() {
 // that cannot be loaded fails the restore so kept addresses cannot be assigned
 // to different names.
 func (t *Tunnel) Restore(actor resources.ActorAttribution, dir string) error {
-	m, err := fakeip.Load(dir, fakeIPsLogger(actor))
+	m, err := fakeip.Load(dir, actorLogger(actor))
 	if err != nil {
 		return fmt.Errorf("loading the actor's fake addresses: %w", err)
 	}
@@ -165,7 +165,7 @@ func (t *Tunnel) discardUnboundRestore(actorUID string) {
 	t.correlationsMu.Unlock()
 }
 
-// fakeIPsLogger returns the logger for actor's fake address map.
-func fakeIPsLogger(actor resources.ActorAttribution) *slog.Logger {
+// actorLogger returns a logger whose records carry actor's identity.
+func actorLogger(actor resources.ActorAttribution) *slog.Logger {
 	return slog.New(slog.Default().Handler().WithAttrs(ateattr.ActorLogAttrs(actor)))
 }

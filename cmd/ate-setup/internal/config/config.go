@@ -243,6 +243,11 @@ type Config struct {
 	// supplied rather than left at the zero value of a struct literal.
 	EgressPEPCacheTTLSet bool
 
+	// EgressHeadlessService creates the atenet-egress Service headless
+	// (ATE_EGRESS_HEADLESS_SERVICE), so each actor's atunnel picks a gateway
+	// pod by rendezvous hash. Envoy only.
+	EgressHeadlessService bool
+
 	// ClusterSize is the footprint profile (ATE_INSTALL_CLUSTER_SIZE): size0
 	// or size10.
 	ClusterSize string
