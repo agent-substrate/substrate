@@ -39,6 +39,11 @@ import (
 
 var testActor = resources.ActorRef{Atespace: "default", Name: "my-actor"}
 
+const (
+	testActorUID      = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+	otherTestActorUID = "4c73e15c-e122-455f-8138-397f83668bd6"
+)
+
 // fakeControl's nth MintActorJwt call returns "jwt-<n>", expiring
 // expiration_seconds from now. err, when set, is returned instead, and gate,
 // when non-nil, blocks each call until it is closed.
@@ -94,9 +99,9 @@ func jwtSource(lifetime int64, audiences ...string) *ateapi.ActorJwtSource {
 }
 
 // wantToken calls m.Token and fails the test unless it returns want.
-func wantToken(t *testing.T, m *Minter, ref resources.ActorRef, src *ateapi.ActorJwtSource, clientCertSHA256 []byte, want string) {
+func wantToken(t *testing.T, m *Minter, ref resources.ActorRef, actorUID string, src *ateapi.ActorJwtSource, clientCertSHA256 []byte, want string) {
 	t.Helper()
-	got, err := m.Token(context.Background(), ref, src, clientCertSHA256)
+	got, err := m.Token(context.Background(), ref, actorUID, src, clientCertSHA256)
 	if err != nil {
 		t.Fatalf("Token: %v", err)
 	}
@@ -111,9 +116,10 @@ func TestReuseTokenUntilAThirdOfItsLifetimeRemains(t *testing.T) {
 		m := newMinter(t, ctl)
 		src := jwtSource(900, "https://b.example", "https://a.example")
 
-		wantToken(t, m, testActor, src, nil, "jwt-1")
+		wantToken(t, m, testActor, testActorUID, src, nil, "jwt-1")
 		want := &ateapi.MintActorJwtRequest{
 			Actor:             &ateapi.ObjectRef{Atespace: "default", Name: "my-actor"},
+			ActorUid:          testActorUID,
 			Audiences:         []string{"https://a.example", "https://b.example"},
 			ExpirationSeconds: 900,
 		}
@@ -122,9 +128,9 @@ func TestReuseTokenUntilAThirdOfItsLifetimeRemains(t *testing.T) {
 		}
 
 		time.Sleep(600*time.Second - time.Nanosecond)
-		wantToken(t, m, testActor, src, nil, "jwt-1")
+		wantToken(t, m, testActor, testActorUID, src, nil, "jwt-1")
 		time.Sleep(time.Nanosecond)
-		wantToken(t, m, testActor, src, nil, "jwt-2")
+		wantToken(t, m, testActor, testActorUID, src, nil, "jwt-2")
 	})
 }
 
@@ -132,15 +138,16 @@ func TestKeyOnActorAudiencesLifetimeAndClientCert(t *testing.T) {
 	m := newMinter(t, &fakeControl{})
 	other := resources.ActorRef{Atespace: "default", Name: "other-actor"}
 
-	wantToken(t, m, testActor, jwtSource(900, "a", "b"), nil, "jwt-1")
-	wantToken(t, m, testActor, jwtSource(900, "b", "a"), nil, "jwt-1")
-	wantToken(t, m, testActor, jwtSource(900, "a"), nil, "jwt-2")
-	wantToken(t, m, testActor, jwtSource(600, "a", "b"), nil, "jwt-3")
-	wantToken(t, m, other, jwtSource(900, "a", "b"), nil, "jwt-4")
-	wantToken(t, m, testActor, jwtSource(900, "a b"), nil, "jwt-5")
-	wantToken(t, m, testActor, jwtSource(900, "a", "b"), []byte("cert-1"), "jwt-6")
-	wantToken(t, m, testActor, jwtSource(900, "a", "b"), []byte("cert-2"), "jwt-7")
-	wantToken(t, m, testActor, jwtSource(900, "a", "b"), []byte("cert-1"), "jwt-6")
+	wantToken(t, m, testActor, testActorUID, jwtSource(900, "a", "b"), nil, "jwt-1")
+	wantToken(t, m, testActor, testActorUID, jwtSource(900, "b", "a"), nil, "jwt-1")
+	wantToken(t, m, testActor, otherTestActorUID, jwtSource(900, "a", "b"), nil, "jwt-2")
+	wantToken(t, m, testActor, testActorUID, jwtSource(900, "a"), nil, "jwt-3")
+	wantToken(t, m, testActor, testActorUID, jwtSource(600, "a", "b"), nil, "jwt-4")
+	wantToken(t, m, other, testActorUID, jwtSource(900, "a", "b"), nil, "jwt-5")
+	wantToken(t, m, testActor, testActorUID, jwtSource(900, "a b"), nil, "jwt-6")
+	wantToken(t, m, testActor, testActorUID, jwtSource(900, "a", "b"), []byte("cert-1"), "jwt-7")
+	wantToken(t, m, testActor, testActorUID, jwtSource(900, "a", "b"), []byte("cert-2"), "jwt-8")
+	wantToken(t, m, testActor, testActorUID, jwtSource(900, "a", "b"), []byte("cert-1"), "jwt-7")
 }
 
 func TestDoNotCacheErrors(t *testing.T) {
@@ -148,11 +155,15 @@ func TestDoNotCacheErrors(t *testing.T) {
 	m := newMinter(t, ctl)
 	src := jwtSource(900, "a")
 
-	if _, err := m.Token(context.Background(), testActor, src, nil); status.Code(err) != codes.Unavailable {
+	if _, err := m.Token(context.Background(), testActor, testActorUID, src, nil); status.Code(err) != codes.Unavailable {
 		t.Fatalf("Token = %v, want the Unavailable MintActorJwt error", err)
 	}
+	ctl.err = status.Error(codes.Aborted, "actor replaced")
+	if _, err := m.Token(context.Background(), testActor, testActorUID, src, nil); status.Code(err) != codes.Aborted {
+		t.Fatalf("Token = %v, want the Aborted MintActorJwt error", err)
+	}
 	ctl.err = nil
-	wantToken(t, m, testActor, src, nil, "jwt-2")
+	wantToken(t, m, testActor, testActorUID, src, nil, "jwt-3")
 }
 
 func TestCollapseConcurrentMints(t *testing.T) {
@@ -164,7 +175,7 @@ func TestCollapseConcurrentMints(t *testing.T) {
 		var wg sync.WaitGroup
 		for range callers {
 			wg.Go(func() {
-				if _, err := m.Token(context.Background(), testActor, jwtSource(900, "a"), nil); err != nil {
+				if _, err := m.Token(context.Background(), testActor, testActorUID, jwtSource(900, "a"), nil); err != nil {
 					t.Errorf("Token: %v", err)
 				}
 			})
@@ -188,7 +199,7 @@ func TestMintOutlivesCanceledCaller(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() {
-			_, err := m.Token(ctx, testActor, jwtSource(900, "a"), nil)
+			_, err := m.Token(ctx, testActor, testActorUID, jwtSource(900, "a"), nil)
 			done <- err
 		}()
 		synctest.Wait()
@@ -199,7 +210,7 @@ func TestMintOutlivesCanceledCaller(t *testing.T) {
 
 		close(ctl.gate)
 		synctest.Wait()
-		wantToken(t, m, testActor, jwtSource(900, "a"), nil, "jwt-1")
+		wantToken(t, m, testActor, testActorUID, jwtSource(900, "a"), nil, "jwt-1")
 		if calls := ctl.calls.Load(); calls != 1 {
 			t.Errorf("MintActorJwt calls = %d, want 1", calls)
 		}

@@ -47,14 +47,12 @@ const (
 var ErrMint = errors.New("minting the subject token")
 
 type subjectMinter interface {
-	Token(ctx context.Context, ref resources.ActorRef, src *ateapi.ActorJwtSource, clientCertSHA256 []byte) (string, error)
+	Token(ctx context.Context, ref resources.ActorRef, actorUID string, src *ateapi.ActorJwtSource, clientCertSHA256 []byte) (string, error)
 }
 
 // Broker exchanges actor JWTs for tokens and reuses each token until a third
 // of its lifetime, or 30 seconds, remains, whichever comes first. Tokens are
-// cached per actor (atespace and name, not UID) and exchange configuration;
-// because the subject JWT minter also caches by actor name, a recreated actor
-// can inherit its predecessor's identity until both caches refresh.
+// cached per actor (atespace, name, and UID) and exchange configuration.
 type Broker struct {
 	minter subjectMinter
 	client *Client
@@ -72,10 +70,10 @@ func NewBroker(minter subjectMinter, client *Client) *Broker {
 	}
 }
 
-// Token returns a token for the actor ref names, exchanged as src describes.
-// Errors carry a gRPC status code as Client.Exchange's do, and a failed mint
-// also wraps ErrMint.
-func (b *Broker) Token(ctx context.Context, ref resources.ActorRef, src *ateapi.TokenExchangeSource) (string, error) {
+// Token returns a token for the actor ref and actorUID name, exchanged as src
+// describes. Errors carry a gRPC status code as Client.Exchange's do, and a
+// failed mint also wraps ErrMint.
+func (b *Broker) Token(ctx context.Context, ref resources.ActorRef, actorUID string, src *ateapi.TokenExchangeSource) (string, error) {
 	if b == nil || b.client == nil || b.minter == nil {
 		return "", status.Error(codes.FailedPrecondition, "token exchange broker is not configured")
 	}
@@ -98,7 +96,7 @@ func (b *Broker) Token(ctx context.Context, ref resources.ActorRef, src *ateapi.
 		RequestedTokenType:   src.GetRequestedTokenType(),
 		AdditionalParameters: params,
 	}
-	key, err := tokenKey(ref, subj, req)
+	key, err := tokenKey(ref, actorUID, subj, req)
 	if err != nil {
 		return "", err
 	}
@@ -113,7 +111,7 @@ func (b *Broker) Token(ctx context.Context, ref resources.ActorRef, src *ateapi.
 	ch := b.flight.DoChan(key, func() (any, error) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), exchangeTimeout)
 		defer cancel()
-		return b.exchange(ctx, key, ref, subj, req)
+		return b.exchange(ctx, key, ref, actorUID, subj, req)
 	})
 	select {
 	case <-ctx.Done():
@@ -126,11 +124,11 @@ func (b *Broker) Token(ctx context.Context, ref resources.ActorRef, src *ateapi.
 	}
 }
 
-func (b *Broker) exchange(ctx context.Context, key string, ref resources.ActorRef, subj *ateapi.ActorJwtSource, req Request) (string, error) {
+func (b *Broker) exchange(ctx context.Context, key string, ref resources.ActorRef, actorUID string, subj *ateapi.ActorJwtSource, req Request) (string, error) {
 	if token, ok := b.cached(key); ok {
 		return token, nil
 	}
-	subject, err := b.minter.Token(ctx, ref, subj, nil)
+	subject, err := b.minter.Token(ctx, ref, actorUID, subj, nil)
 	if err != nil {
 		// Rewrite detached mint cancellations and bare context errors so
 		// codes.Canceled unambiguously means the caller canceled.
@@ -173,7 +171,7 @@ func (b *Broker) cached(key string) (string, bool) {
 	return s, ok
 }
 
-func tokenKey(ref resources.ActorRef, subj *ateapi.ActorJwtSource, req Request) (string, error) {
+func tokenKey(ref resources.ActorRef, actorUID string, subj *ateapi.ActorJwtSource, req Request) (string, error) {
 	entries := make([]*tokenexchangepb.TokenCacheKey_FormEntry, len(req.AdditionalParameters))
 	for i, p := range req.AdditionalParameters {
 		entries[i] = &tokenexchangepb.TokenCacheKey_FormEntry{Key: p.Key, Value: p.Value}
@@ -181,6 +179,7 @@ func tokenKey(ref resources.ActorRef, subj *ateapi.ActorJwtSource, req Request) 
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(&tokenexchangepb.TokenCacheKey{
 		Atespace:                    ref.Atespace,
 		ActorName:                   ref.Name,
+		ActorUid:                    actorUID,
 		TokenUrl:                    req.TokenURL,
 		SubjectJwtAudiences:         subj.GetAudiences(),
 		SubjectJwtExpirationSeconds: subj.GetExpirationSeconds(),

@@ -30,8 +30,8 @@ import (
 )
 
 // Minter mints actor JWTs and reuses each token until a third of its lifetime
-// remains. Tokens are cached by actor name, so an actor recreated under the
-// same name can get its predecessor's token until then.
+// remains. Tokens are cached by actor name, UID, audiences, lifetime, and
+// client certificate binding.
 type Minter struct {
 	client ateapi.ControlClient
 	// tokens maps a tokenKey to a JWT until the token's refresh point.
@@ -45,12 +45,13 @@ func New(client ateapi.ControlClient) *Minter {
 	return &Minter{client: client, tokens: cache.NewExpiring()}
 }
 
-// Token returns a JWT for the actor ref names, bound to src's audiences and
-// lifetime. A non-empty clientCertSHA256 also binds it to that client
-// certificate. MintActorJwt errors are returned wrapped.
-func (m *Minter) Token(ctx context.Context, ref resources.ActorRef, src *ateapi.ActorJwtSource, clientCertSHA256 []byte) (string, error) {
+// Token returns a JWT for the actor ref and actorUID name, bound to src's
+// audiences and lifetime. A non-empty clientCertSHA256 also binds it to that
+// client certificate. MintActorJwt errors are returned wrapped.
+func (m *Minter) Token(ctx context.Context, ref resources.ActorRef, actorUID string, src *ateapi.ActorJwtSource, clientCertSHA256 []byte) (string, error) {
 	req := &ateapi.MintActorJwtRequest{
 		Actor:                   ref.ToObjectRef(),
+		ActorUid:                actorUID,
 		Audiences:               slices.Sorted(slices.Values(src.GetAudiences())),
 		ExpirationSeconds:       src.GetExpirationSeconds(),
 		ClientCertificateSha256: clientCertSHA256,

@@ -865,7 +865,7 @@ Both RPCs are on `substrate.ateapi.v1.Control`. Only the egress gateway may call
 
 ### `MintActorJwt`
 
-*   **Request:** `actor`, the actor's atespace and name; `audiences`, one to 16 values for the token's `aud`; and `expiration_seconds`, the lifetime, from 300 to 3600. The actor must exist, but it doesn't need to be running.
+*   **Request:** `actor`, the actor's atespace and name; `audiences`, one to 16 values for the token's `aud`; `expiration_seconds`, the lifetime, from 300 to 3600; and optional `actor_uid`, which returns `ABORTED` if it differs from the actor's current UID. The actor must exist, but it doesn't need to be running.
 *   **Response:** `actor_jwt`, the signed token, and `expire_time`, which equals its `exp` claim.
 
 To bind the token to a client certificate, set `client_certificate_sha256` to the raw 32-byte SHA-256 digest of the DER leaf certificate.
