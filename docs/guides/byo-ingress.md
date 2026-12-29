@@ -59,6 +59,6 @@ Before you start, check that each `WorkerPool` runs the worker image of this rel
 1. Keep `atenet-router` enabled, and list both routers in `ateApi.ingressRouterSPIFFEIDs` and in `ateController.workerIngressAllowedSPIFFEIDs`. The ID of `atenet-router` is `spiffe://cluster.local/ns/<release namespace>/sa/<its ServiceAccount>`. Wait until each `WorkerPool` has rolled: until then, some pods admit only `atenet-router`. Then send your clients to your router.
 2. Set `atenetRouter.enabled` to `false`, and list only your router in both values. Each `WorkerPool` rolls again. Each pod admits your router before and after the roll.
 
-## Limitations
+## Reach an actor with `kubectl ate`
 
-`kubectl ate proxy actor` still talks to the built-in `atenet-router`. It does not reach an actor through your own router.
+Set `ATE_ROUTER_NAMESPACE` and `ATE_ROUTER_SERVICE_NAME` to the namespace and the Service of your router, and `kubectl ate proxy actor` reaches actors through it. Your router must admit `spiffe://cluster.local/ns/ate-system/sa/atenet-client`, the ID that the command presents. It must also serve the `CONNECT` listener of `atenet-router` on Service port 8444 (see [Workload Connectivity](../reference/api-guide.md#workload-connectivity)), with a serving certificate for `<service>.<namespace>.svc` from the `servicedns` signer.

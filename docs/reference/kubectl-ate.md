@@ -321,6 +321,10 @@ kubectl ate delete actor actor-1 actor-2 -a <atespace> --ignore-not-found
 the client certificate for `spiffe://cluster.local/ns/ate-system/sa/atenet-client`, so the install must list that ID in
 `--ingress-allowed-spiffe-ids`.
 
+On an install that runs its own ingress router, set `ATE_ROUTER_NAMESPACE` and
+`ATE_ROUTER_SERVICE_NAME` to the namespace and the Service of that router. See
+[Reach an actor with `kubectl ate`](../guides/byo-ingress.md#reach-an-actor-with-kubectl-ate).
+
 ```bash
 # Forward 127.0.0.1:8000 to actor port 80 (default when no ports are given).
 kubectl ate proxy actor my-actor -a <atespace>

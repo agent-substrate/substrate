@@ -50,21 +50,43 @@ const (
 	routerCertRequester = "kubectl-ate"
 	// routerClientServiceAccount is the ServiceAccount the client requests its
 	// router client certificate for. The install must allow its SPIFFE ID.
-	routerClientServiceAccount = "atenet-client"
+	routerClientServiceAccount = installdefaults.IngressClientServiceAccount
 )
 
-func routerServerName() string {
-	return fmt.Sprintf("%s.%s.svc", installdefaults.RouterServiceName, systemNamespace())
+// RouterNamespaceEnv and RouterServiceEnv name the namespace and the Service
+// of the router that RouterDialer reaches, for an install that runs its own
+// router in place of atenet-router.
+const (
+	RouterNamespaceEnv = "ATE_ROUTER_NAMESPACE"
+	RouterServiceEnv   = "ATE_ROUTER_SERVICE_NAME"
+)
+
+func routerNamespace() string {
+	if ns := os.Getenv(RouterNamespaceEnv); ns != "" {
+		return ns
+	}
+	return systemNamespace()
 }
 
-// RouterDialer opens CONNECT tunnels to actors through atenet-router.
+func routerServiceName() string {
+	if n := os.Getenv(RouterServiceEnv); n != "" {
+		return n
+	}
+	return installdefaults.RouterServiceName
+}
+
+func routerServerName() string {
+	return fmt.Sprintf("%s.%s.svc", routerServiceName(), routerNamespace())
+}
+
+// RouterDialer opens CONNECT tunnels to actors through the ingress router.
 type RouterDialer struct {
 	config    *rest.Config
 	clientset kubernetes.Interface
 	tlsConfig *tls.Config
 }
 
-// NewRouterDialer returns a dialer that reaches atenet-router's CONNECT-TLS
+// NewRouterDialer returns a dialer that reaches the ingress router's CONNECT-TLS
 // listener through a port-forward. It verifies the router's servicedns serving
 // certificate and presents a podidentity certificate for the ingress client
 // ServiceAccount, which the router allows by default.
@@ -108,13 +130,13 @@ func NewRouterDialer(ctx context.Context, kubeconfigPath, k8sContext string) (*R
 	}, nil
 }
 
-// DialActor opens a CONNECT tunnel through atenet-router to port on actorRef.
+// DialActor opens a CONNECT tunnel through the ingress router to port on actorRef.
 // Closing the returned connection also stops its port-forward.
 func (d *RouterDialer) DialActor(ctx context.Context, actorRef resources.ActorRef, port int) (net.Conn, error) {
 	// client-go tears down a whole port-forward when any one of its
 	// streams errors, so each tunnel gets its own. That also picks
 	// a ready router pod again after one goes away.
-	localPort, stop, err := portforward.ServicePortForward(ctx, d.config, d.clientset, systemNamespace(), installdefaults.RouterServiceName, routerConnectTLSPort)
+	localPort, stop, err := portforward.ServicePortForward(ctx, d.config, d.clientset, routerNamespace(), routerServiceName(), routerConnectTLSPort)
 	if err != nil {
 		return nil, err
 	}

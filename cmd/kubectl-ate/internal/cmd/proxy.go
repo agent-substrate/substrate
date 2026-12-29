@@ -56,6 +56,10 @@ var proxyActorCmd = &cobra.Command{
 resuming the actor if it is suspended. When no ports are
 given, local port 8000 is forwarded to actor port 80.
 
+ATE_ROUTER_NAMESPACE and ATE_ROUTER_SERVICE_NAME name the namespace and the
+Service of the router, by default Substrate's system namespace and
+atenet-router.
+
 Requires permission to create, get, and delete podcertificaterequests in
 Substrate's system namespace.`,
 	Args: func(cmd *cobra.Command, args []string) error {
@@ -85,7 +89,7 @@ Substrate's system namespace.`,
 		// authentication instead of minting a client certificate via PodCertificateRequest.
 		dialer, err := ateclient.NewRouterDialer(cmd.Context(), kubeconfig, k8sContext)
 		if err != nil {
-			return fmt.Errorf("failed to connect to atenet-router: %w", err)
+			return fmt.Errorf("failed to connect to the router: %w", err)
 		}
 		listeners := make([]net.Listener, 0, len(mappings))
 		defer func() {
