@@ -18,10 +18,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/spf13/pflag"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"go.ate.dev/substrate/api/ateapi/v1"
 	atev1 "go.ate.dev/substrate/api/infra/k8s/ate/v1"
 	"go.ate.dev/substrate/cmd/atecontroller/internal/controllers"
@@ -91,7 +93,9 @@ var (
 		"Metrics exporter set on worker pods, with OTEL_METRICS_EXPORTER's values. Empty keeps the ateworker binary's otlp default. Defaults to the controller's ATE_WORKER_OTEL_METRICS_EXPORTER, not its own OTEL_METRICS_EXPORTER.")
 
 	ateletServiceAccount = pflag.String("atelet-service-account", installdefaults.AteletServiceAccount, "ServiceAccount atelet runs as. It is the service-account segment of the SPIFFE ID each worker's atunnel expects on the credential broker, so it has to match what the deployment actually creates.")
-	routerServiceAccount = pflag.String("router-service-account", installdefaults.RouterServiceAccount, "ServiceAccount atenet-router runs as. It is the service-account segment of the SPIFFE ID each worker's atunnel accepts on actor ingress, so it has to match what the deployment actually creates.")
+	routerServiceAccount = pflag.String("router-service-account", installdefaults.RouterServiceAccount, "ServiceAccount atenet-router runs as. It is the service-account segment of the SPIFFE ID each worker's atunnel accepts on actor ingress, unless --worker-ingress-allowed-spiffe-ids is set, so it has to match what the deployment actually creates.")
+
+	workerIngressAllowedSPIFFEIDs = pflag.StringSlice("worker-ingress-allowed-spiffe-ids", nil, "Comma-separated SPIFFE IDs of the ingress routers that each worker's atunnel admits on actor ingress, in place of the ID that --router-service-account gives, as spiffe://"+installdefaults.AteletTrustDomain+"/ns/<namespace>/sa/<service account>. Set it for an ingress router that replaces atenet-router, or beside it. An empty value admits no router. A change rolls every WorkerPool.")
 
 	ateapiCAFile     = pflag.String("ateapi-ca-file", ateapiauth.DefaultServiceAccountCAFile, "PEM file with CAs trusted to verify the ateapi server cert.")
 	ateapiServerName = pflag.String("ateapi-server-name", "", "SNI / hostname expected on the ateapi server cert. Optional.")
@@ -258,6 +262,11 @@ func main() {
 		}
 	}
 
+	if err := validateWorkerIngressAllowedSPIFFEIDs(*workerIngressAllowedSPIFFEIDs); err != nil {
+		setupLog.Error(err, "invalid flag", "flag", "--worker-ingress-allowed-spiffe-ids")
+		os.Exit(1)
+	}
+
 	systemNamespace := installdefaults.NamespaceFromPodEnv()
 	mgr, err := ctrl.NewManager(k8sConfig, managerOptions(*watchNamespace, systemNamespace, servePull))
 	if err != nil {
@@ -281,13 +290,13 @@ func main() {
 			MutexFraction: *workerPprofMutexFraction,
 			BlockRate:     *workerPprofBlockRate,
 		},
-		SystemNamespace:      systemNamespace,
-		AteletServiceAccount: *ateletServiceAccount,
-		RouterServiceAccount: *routerServiceAccount,
-		DNSEgressPolicy:      *dnsEgressPolicy,
-		PreviewGates:         previewGates.Enabled(),
-		Recorder:             mgr.GetEventRecorder("workerpool-controller"),
-		APIReader:            mgr.GetAPIReader(),
+		SystemNamespace:               systemNamespace,
+		AteletServiceAccount:          *ateletServiceAccount,
+		WorkerIngressAllowedSPIFFEIDs: resolveWorkerIngressAllowedSPIFFEIDs(pflag.CommandLine, *workerIngressAllowedSPIFFEIDs, systemNamespace, *routerServiceAccount),
+		DNSEgressPolicy:               *dnsEgressPolicy,
+		PreviewGates:                  previewGates.Enabled(),
+		Recorder:                      mgr.GetEventRecorder("workerpool-controller"),
+		APIReader:                     mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "WorkerPool")
 		os.Exit(1)
@@ -365,6 +374,36 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+// validateWorkerIngressAllowedSPIFFEIDs returns an error unless each of ids
+// is the SPIFFE ID of a pod certificate. atunnel compares the whole ID, and it
+// trusts only pod certificates, so it would admit no router under an ID of
+// another form.
+func validateWorkerIngressAllowedSPIFFEIDs(ids []string) error {
+	for _, identity := range ids {
+		id, err := spiffeid.FromString(identity)
+		if err != nil {
+			return fmt.Errorf("%q is not a SPIFFE ID: %w", identity, err)
+		}
+		// A SPIFFE ID holds no empty path segment, so each * is a name.
+		if ok, _ := path.Match("/ns/*/sa/*", id.Path()); !ok || id.TrustDomain().Name() != installdefaults.AteletTrustDomain {
+			return fmt.Errorf("%q is not the SPIFFE ID of a pod certificate, spiffe://%s/ns/<namespace>/sa/<service account>", identity, installdefaults.AteletTrustDomain)
+		}
+	}
+	return nil
+}
+
+// resolveWorkerIngressAllowedSPIFFEIDs returns the SPIFFE IDs of the ingress
+// routers that each worker's atunnel admits. When fs got
+// --worker-ingress-allowed-spiffe-ids, they are ids, the value of the flag,
+// which can be empty. Else the one ID is that of routerServiceAccount in
+// systemNamespace.
+func resolveWorkerIngressAllowedSPIFFEIDs(fs *pflag.FlagSet, ids []string, systemNamespace, routerServiceAccount string) []string {
+	if fs.Changed("worker-ingress-allowed-spiffe-ids") {
+		return ids
+	}
+	return []string{installdefaults.SPIFFEID(systemNamespace, routerServiceAccount)}
 }
 
 func loadFlagsFromEnv() error {

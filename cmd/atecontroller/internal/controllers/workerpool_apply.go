@@ -118,7 +118,7 @@ const (
 // Deployment managed by a WorkerPool. Only fields owned by this controller
 // are declared here. otel and pprof are propagated to the worker container
 // (see workerContainerEnv).
-func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, pprof WorkerPprofSettings, systemNamespace, ateletServiceAccount, routerServiceAccount, dnsEgressPolicy string, previewGates []string) *appsv1ac.DeploymentApplyConfiguration {
+func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, pprof WorkerPprofSettings, systemNamespace, ateletServiceAccount string, workerIngressAllowedSPIFFEIDs []string, dnsEgressPolicy string, previewGates []string) *appsv1ac.DeploymentApplyConfiguration {
 	labels := map[string]string{}
 	annotations := map[string]string{}
 	if wp.Spec.Template != nil {
@@ -138,12 +138,13 @@ func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, p
 		"--atunnel-connect-listen-address=:8443",
 		"--atunnel-credential-bundle=" + atunnelIdentityMountPath + "/credential-bundle.pem",
 		"--atunnel-trust-bundle=" + atunnelIdentityMountPath + "/trust-bundle.pem",
-		// The peers atunnel authenticates live in substrate's namespace, not
+		// The peers atunnel authenticates live in substrate's namespace by default, not
 		// the worker's, so the controller passes their identities rather than
-		// letting worker assume the default install. --atunnel-client-identity
-		// has been accepted by every worker that carries this controller's
-		// contemporaries, so it is always safe to pass.
-		"--atunnel-client-identity=" + installdefaults.SPIFFEID(systemNamespace, routerServiceAccount),
+		// letting worker assume the default install. Every worker accepts
+		// --atunnel-client-identity. A list of two IDs or an empty value
+		// needs a worker that splits the value, which the upgrade order
+		// gives: the workers upgrade before ate-controller.
+		"--atunnel-client-identity=" + strings.Join(workerIngressAllowedSPIFFEIDs, ","),
 	}
 
 	// --atunnel-broker-identity is newer than the oldest worker a WorkerPool
