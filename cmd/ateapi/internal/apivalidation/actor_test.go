@@ -1322,7 +1322,13 @@ func TestValidateMintActorJWTRequest(t *testing.T) {
 		req.ClientCertificateSha256 = make([]byte, size)
 		return req
 	}
+	withUID := func(uid string) *ateapi.MintActorJwtRequest {
+		req := withExpiration(300)
+		req.ActorUid = uid
+		return req
+	}
 	digestPath := field.NewPath("client_certificate_sha256")
+	uidPath := field.NewPath("actor_uid")
 	if errs := ValidateMintActorJWTRequest(t.Context(), preview.NewForTest(t), withDigest(32)); len(errs) != 1 || errs[0].Type != field.ErrorTypeForbidden {
 		t.Fatalf("digest without preview: got %v, want one forbidden error", errs)
 	}
@@ -1333,6 +1339,8 @@ func TestValidateMintActorJWTRequest(t *testing.T) {
 	}{
 		{name: "minimum expiration", req: withExpiration(300)},
 		{name: "maximum expiration", req: withExpiration(3600)},
+		{name: "valid actor uid", req: withUID("3b9f1e77-2c4d-4a80-91be-6d5c8f0a7e21")},
+		{name: "invalid actor uid", req: withUID("not-a-uid"), want: field.ErrorList{field.Invalid(uidPath, nil, "").WithOrigin("format=k8s-uuid")}},
 		{name: "short digest", req: withDigest(31), want: field.ErrorList{field.Invalid(digestPath, 31, "")}},
 		{name: "exact digest", req: withDigest(32)},
 		{name: "oversized digest", req: withDigest(33), want: field.ErrorList{field.Invalid(digestPath, 33, "")}},
