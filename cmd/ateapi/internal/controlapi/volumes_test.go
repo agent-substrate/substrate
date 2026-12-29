@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -693,15 +694,43 @@ func TestDeleteActorVolumes(t *testing.T) {
 }
 
 type mockPluginRegistry struct {
-	plugins map[string]volume.VolumePluginControlPlane
+	lookups, released []string
+	plugins           map[string]volume.VolumePluginControlPlane
 }
 
 func (m *mockPluginRegistry) GetPlugin(ctx context.Context, name string) (volume.VolumePluginControlPlane, func(), error) {
+	m.lookups = append(m.lookups, name)
 	p, ok := m.plugins[name]
 	if !ok {
 		return nil, nil, fmt.Errorf("plugin %q not found in mock registry", name)
 	}
-	return p, func() {}, nil
+	return p, func() { m.released = append(m.released, name) }, nil
+}
+
+func TestDetachActorVolumesReusesPlugins(t *testing.T) {
+	first, second := &mockDetachVolumePlugin{}, &mockDetachVolumePlugin{}
+	registry := &mockPluginRegistry{plugins: map[string]volume.VolumePluginControlPlane{"a": first, "b": second}}
+	actor := &ateapi.Actor{Status: &ateapi.ActorStatus{AssignedNode: "node"}}
+	volumes := []actorVolume{
+		provisionedVolume("one", "a", "disk1"),
+		provisionedVolume("two", "b", "disk2"),
+		provisionedVolume("three", "a", "disk3"),
+	}
+	for range 2 {
+		if err := detachActorVolumes(t.Context(), registry, actor, volumes, nil, "suspend"); err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(registry.released)
+		for action, got := range map[string][]string{"lookups": registry.lookups, "released": registry.released} {
+			if diff := cmp.Diff([]string{"a", "b"}, got); diff != "" {
+				t.Errorf("plugins %s (-want +got):\n%s", action, diff)
+			}
+		}
+		registry.lookups, registry.released = nil, nil
+	}
+	if len(first.detachCalls) != 4 || len(second.detachCalls) != 2 {
+		t.Errorf("detach calls = %v, %v, want four for a and two for b", first.detachCalls, second.detachCalls)
+	}
 }
 
 type detachCall struct {
@@ -736,6 +765,7 @@ func TestDetachActorVolumes(t *testing.T) {
 		plugin          *mockDetachVolumePlugin
 		pluginRegistry  *mockPluginRegistry
 		wantDetachCalls []detachCall
+		wantLookups     []string
 		wantErr         bool
 		wantErrContains string
 	}{
@@ -902,9 +932,11 @@ func TestDetachActorVolumes(t *testing.T) {
 			},
 			volumes: []actorVolume{
 				provisionedVolume("vol1", "unknown-plugin", "storage-vol-1"),
+				provisionedVolume("vol2", "unknown-plugin", "storage-vol-2"),
 			},
 			wantErr:         true,
 			wantErrContains: "failed to get volume plugin for \"unknown-plugin\"",
+			wantLookups:     []string{"unknown-plugin", "unknown-plugin"},
 		},
 		{
 			name: "no assigned node skips detach",
@@ -945,6 +977,9 @@ func TestDetachActorVolumes(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErrContains) {
 					t.Fatalf("detachActorVolumes() error = %v, want error containing %q", err, tt.wantErrContains)
 				}
+			}
+			if tt.wantLookups != nil && !slices.Equal(registry.lookups, tt.wantLookups) {
+				t.Errorf("plugin lookups = %v, want %v", registry.lookups, tt.wantLookups)
 			}
 			if diff := cmp.Diff(tt.wantDetachCalls, plugin.detachCalls); diff != "" {
 				t.Errorf("detachCalls mismatch (-want +got):\n%s", diff)
