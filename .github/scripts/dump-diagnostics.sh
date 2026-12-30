@@ -18,8 +18,9 @@
 # pods, worker pools, system workloads, recent events, current logs, and
 # previous container logs.
 #
-# Used by .github/workflows/pr-workflow.yaml and
-# .github/workflows/upgrade-e2e.yaml. Every command is best effort.
+# Used by .github/workflows/pr-workflow.yaml,
+# .github/workflows/upgrade-e2e.yaml and
+# .github/workflows/byo-ingress-e2e.yaml. Every command is best effort.
 
 set -o nounset -o pipefail
 
@@ -54,7 +55,12 @@ dump() {
   done <<< "${containers}"
 }
 
-for ns in ate-system podcertificate-controller-system; do
+namespaces=(ate-system podcertificate-controller-system)
+# The BYO ingress suite runs its router in a namespace of its own.
+if [[ -n "${E2E_INGRESS_ROUTER_NAMESPACE:-}" ]]; then
+  namespaces+=("${E2E_INGRESS_ROUTER_NAMESPACE}")
+fi
+for ns in "${namespaces[@]}"; do
   ns_pods="$(kubectl --context "${KUBECTL_CONTEXT}" get pods -n "${ns}" \
     -o 'custom-columns=:.metadata.name' --no-headers 2>/dev/null || true)"
   while read -r pod; do
