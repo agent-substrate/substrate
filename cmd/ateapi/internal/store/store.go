@@ -105,6 +105,21 @@ type Interface interface {
 	// validation before the write.
 	UpdateActor(ctx context.Context, actorRef resources.ActorRef, precondition Precondition, mutate func(toUpdate *ateapi.Actor) error) (*ateapi.Actor, error)
 
+	// UpdateActorFrom writes a new revision of the actor the caller observed,
+	// without reading it first.
+	//
+	// observed must be the complete actor for the UID and version it carries.
+	// mutate receives a clone of it and edits the clone in place; the mutated
+	// clone is written iff mutate returns nil. Metadata edits by mutate are
+	// discarded, as with UpdateActor. mutate runs before the guard is checked,
+	// so it may run even when the write loses to another update.
+	//
+	// The write succeeds only while the stored actor still has observed's UID
+	// and version. Returns ErrPreconditionRequired if observed has no UID or
+	// version, ErrNotFound if missing, ErrUIDConflict or ErrVersionConflict if
+	// the guard no longer holds, or mutate's error verbatim.
+	UpdateActorFrom(ctx context.Context, observed *ateapi.Actor, mutate func(toUpdate *ateapi.Actor) error) (*ateapi.Actor, error)
+
 	// MarkActorForDeletion initiates the deletion of an actor. It sets
 	// metadata.delete_time if unset and applies mutate, if non-nil, so callers can
 	// update the actor's status. Returns ErrNotFound if missing,

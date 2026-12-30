@@ -141,8 +141,8 @@ func (w *ActorWorkflow) recordDetach(ctx context.Context, actorRef resources.Act
 	if applied.GetState() == ateapi.ActorState_ACTOR_STATE_REVERTING && applied.GetWorkerAssignment() == nil {
 		applied.AssignedNode = ""
 	}
-	stored, err := w.store.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(toUpdate *ateapi.Actor) error {
-		// The precondition makes toUpdate the version applied was built from.
+	stored, err := w.store.UpdateActorFrom(ctx, actor, func(toUpdate *ateapi.Actor) error {
+		// The version guard makes toUpdate the version applied was built from.
 		toUpdate.Status.Snapshots = applied.GetSnapshots()
 		toUpdate.Status.AssignedNode = applied.GetAssignedNode()
 		return nil
@@ -167,7 +167,7 @@ func (w *ActorWorkflow) recordGoneNode(ctx context.Context, actorRef resources.A
 	if !latestLocalNotDurable(actor) {
 		return w.recordDetach(ctx, actorRef, actor, node, nil)
 	}
-	stored, err := w.store.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(toUpdate *ateapi.Actor) error {
+	stored, err := w.store.UpdateActorFrom(ctx, actor, func(toUpdate *ateapi.Actor) error {
 		toUpdate.Status.AssignedNode = ""
 		return nil
 	})

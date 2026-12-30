@@ -239,8 +239,7 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
 		if err != nil {
 			return nil, nil, err
 		}
-		precondition := store.PreconditionFrom(actor)
-		stored, err := w.store.UpdateActor(ctx, actorRef, precondition, func(toUpdate *ateapi.Actor) error {
+		stored, err := w.store.UpdateActorFrom(ctx, actor, func(toUpdate *ateapi.Actor) error {
 			toUpdate.Status.ExternalVolumes = recorded
 			return nil
 		})
@@ -259,7 +258,7 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
 				// to its actor in the store.
 				deleteUnprovisionedRecords(ctx, w.store, actor)
 			}
-			return nil, nil, fmt.Errorf("while updating actor volumes: %w", actorWriteError(actorRef, precondition.UID, err))
+			return nil, nil, fmt.Errorf("while updating actor volumes: %w", actorWriteError(actorRef, actor.GetMetadata().GetUid(), err))
 		}
 		actor = stored
 	}
@@ -975,7 +974,7 @@ func (w *ActorWorkflow) finalizeRunning(ctx context.Context, actorRef resources.
 		return nil, apierror.Internal("worker %s reported epoch %d, above its registered epoch %d", workerName, workerEpoch, registered)
 	}
 
-	storedActor, err := w.store.UpdateActor(ctx, actorRef, store.PreconditionFrom(latestActor), func(toUpdate *ateapi.Actor) error {
+	storedActor, err := w.store.UpdateActorFrom(ctx, latestActor, func(toUpdate *ateapi.Actor) error {
 		toUpdate.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
 		toUpdate.Status.WorkerAssignment.WorkerEpoch = workerEpoch
 		toUpdate.Status.WorkerAssignment.ActorActivationUid = activationUID

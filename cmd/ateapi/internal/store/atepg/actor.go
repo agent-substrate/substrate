@@ -86,12 +86,30 @@ func (p *Persistence) UpdateActor(ctx context.Context, actorRef resources.ActorR
 	return updateActor(ctx, p.pool, actorRef, precondition, mutate, false)
 }
 
+func (p *Persistence) UpdateActorFrom(ctx context.Context, observed *ateapi.Actor, mutate func(*ateapi.Actor) error) (*ateapi.Actor, error) {
+	md := observed.GetMetadata()
+	precondition := store.Precondition{UID: md.GetUid(), Version: md.GetVersion()}
+	if err := precondition.ValidateRequired(); err != nil {
+		return nil, err
+	}
+	actorRef := resources.ActorRefFromActor(observed)
+	updated, err := writeActor(ctx, p.pool, actorRef, proto.Clone(observed).(*ateapi.Actor), mutate, false)
+	if !errors.Is(err, errActorUpdateMatchedNoRows) {
+		return updated, err
+	}
+	return nil, classifyActorUpdateMiss(ctx, p.pool, actorRef, precondition)
+}
+
 func (p *Persistence) MarkActorForDeletion(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition, mutate func(*ateapi.Actor) error) (*ateapi.Actor, error) {
 	return updateActor(ctx, p.pool, actorRef, precondition, mutate, true)
 }
 
-// updateActor applies mutate to the stored actor through q, which is the pool
-// or a transaction the write must commit with.
+// errActorUpdateMatchedNoRows reports that the guarded UPDATE found no row.
+var errActorUpdateMatchedNoRows = errors.New("actor update matched no rows")
+
+// updateActor reads the stored actor, checks precondition against it, and
+// writes the mutation through q, which is the pool or a transaction the write
+// must commit with.
 func updateActor(ctx context.Context, q querier, actorRef resources.ActorRef, precondition store.Precondition, mutate func(*ateapi.Actor) error, markForDeletion bool) (*ateapi.Actor, error) {
 	atespace, name := actorRef.Atespace, actorRef.Name
 	var currentUID string
@@ -116,23 +134,36 @@ func updateActor(ctx context.Context, q querier, actorRef resources.ActorRef, pr
 	if err := precondition.Check(dbActor.GetMetadata()); err != nil {
 		return nil, err
 	}
-	oldMeta := proto.CloneOf(dbActor.Metadata)
+	updated, err := writeActor(ctx, q, actorRef, dbActor, mutate, markForDeletion)
+	if errors.Is(err, errActorUpdateMatchedNoRows) {
+		return nil, store.ErrVersionConflict
+	}
+	return updated, err
+}
+
+// writeActor applies mutate to actor and writes it under its UID and version.
+// actor is the state the caller observed or the read path just loaded.
+func writeActor(ctx context.Context, q querier, actorRef resources.ActorRef, actor *ateapi.Actor, mutate func(*ateapi.Actor) error, markForDeletion bool) (*ateapi.Actor, error) {
+	atespace, name := actorRef.Atespace, actorRef.Name
+	guardUID := actor.GetMetadata().GetUid()
+	guardVersion := actor.GetMetadata().GetVersion()
+	oldMeta := proto.CloneOf(actor.Metadata)
 	if mutate != nil {
-		if err := mutate(dbActor); err != nil {
+		if err := mutate(actor); err != nil {
 			return nil, err
 		}
 	}
-	if err := validateSnapshotURIs("actor "+actorRef.String(), dbActor.GetStatus().GetSnapshots()...); err != nil {
+	if err := validateSnapshotURIs("actor "+actorRef.String(), actor.GetStatus().GetSnapshots()...); err != nil {
 		return nil, err
 	}
 	// Stored metadata is authoritative; discard any metadata edits made by the
-	// closure and derive the next revision from the state this attempt read.
-	dbActor.Metadata = setUpdateMetadata(oldMeta)
-	if markForDeletion && dbActor.Metadata.DeleteTime == nil {
-		dbActor.Metadata.DeleteTime = proto.CloneOf(dbActor.Metadata.UpdateTime)
+	// closure and derive the next revision from the observed metadata.
+	actor.Metadata = setUpdateMetadata(oldMeta)
+	if markForDeletion && actor.Metadata.DeleteTime == nil {
+		actor.Metadata.DeleteTime = proto.CloneOf(actor.Metadata.UpdateTime)
 	}
 
-	updatedBytes, err := proto.Marshal(dbActor)
+	updatedBytes, err := proto.Marshal(actor)
 	if err != nil {
 		return nil, fmt.Errorf("marshaling actor: %w", err)
 	}
@@ -140,17 +171,38 @@ func updateActor(ctx context.Context, q querier, actorRef resources.ActorRef, pr
 			UPDATE actors
 			SET version = $1, proto = $2
 			WHERE atespace = $3 AND name = $4 AND uid = $5 AND version = $6`,
-		dbActor.GetMetadata().GetVersion(), updatedBytes, atespace, name, currentUID, currentVersion)
+		actor.GetMetadata().GetVersion(), updatedBytes, atespace, name, guardUID, guardVersion)
 	if err != nil {
 		return nil, fmt.Errorf("updating actor %s/%s: %w", atespace, name, err)
 	}
-	if commandTag.RowsAffected() == 0 {
-		return nil, store.ErrVersionConflict
-	}
-	if commandTag.RowsAffected() != 1 {
+	switch commandTag.RowsAffected() {
+	case 0:
+		return nil, errActorUpdateMatchedNoRows
+	case 1:
+		return actor, nil
+	default:
 		return nil, fmt.Errorf("updating actor %s/%s affected %d rows, want 1", atespace, name, commandTag.RowsAffected())
 	}
-	return dbActor, nil
+}
+
+// classifyActorUpdateMiss reads the current UID and version to report why the
+// guarded UPDATE matched no row.
+func classifyActorUpdateMiss(ctx context.Context, q querier, actorRef resources.ActorRef, precondition store.Precondition) error {
+	var uid string
+	var version int64
+	err := q.QueryRow(ctx, `
+			SELECT uid, version FROM actors
+			WHERE atespace = $1 AND name = $2`, actorRef.Atespace, actorRef.Name).Scan(&uid, &version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return store.ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("getting actor %s/%s after an update matched no row: %w", actorRef.Atespace, actorRef.Name, err)
+	}
+	if err := precondition.Check(&ateapi.ResourceMetadata{Uid: uid, Version: version}); err != nil {
+		return err
+	}
+	return store.ErrVersionConflict
 }
 
 func (p *Persistence) DeleteActor(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition) (*ateapi.Actor, error) {

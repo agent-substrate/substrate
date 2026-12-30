@@ -308,6 +308,18 @@ func (s *ServiceImpl) UpdateActor(ctx context.Context, actorRef resources.ActorR
 	return storedActor, nil
 }
 
+func (s *ServiceImpl) UpdateActorFrom(ctx context.Context, observed *ateapi.Actor, mutate func(*ateapi.Actor) error) (*ateapi.Actor, error) {
+	actorRef := resources.ActorRefFromActor(observed)
+	storedActor, err := s.store.UpdateActorFrom(ctx, observed, s.validatedActorMutation(ctx, mutate))
+	if err != nil {
+		if mapped := actorWriteError(actorRef, observed.GetMetadata().GetUid(), err); mapped != err {
+			return nil, mapped
+		}
+		return nil, fmt.Errorf("while updating actor: %w", err)
+	}
+	return storedActor, nil
+}
+
 // actorWriteError maps the store's errors for a write to the Actor actorRef to
 // API errors, and returns any other error unchanged. expectedUID is the UID
 // guard on the write.
