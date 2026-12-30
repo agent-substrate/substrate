@@ -15,6 +15,17 @@ limitations under the License.
 */}}
 
 {{- if .Values.ateController.enabled }}
+{{- $ingressRouters := .Values.ateController.workerIngressAllowedSPIFFEIDs }}
+{{- if not (or (kindIs "invalid" $ingressRouters) (kindIs "slice" $ingressRouters)) }}
+{{- fail "ateController.workerIngressAllowedSPIFFEIDs takes a list of SPIFFE IDs" }}
+{{- end }}
+{{- if and .Values.atenetRouter.enabled (kindIs "slice" $ingressRouters) }}
+{{- /* The helper gives the ID of the router of this release for an unset list. */}}
+{{- $routerID := include "substrate.gatewaySPIFFEIDs" (list nil "atenet-router" true .) | fromJsonArray | first }}
+{{- if not (has $routerID $ingressRouters) }}
+{{- fail (printf "ateController.workerIngressAllowedSPIFFEIDs must include %s when atenetRouter.enabled is true: each worker admits only the listed routers" $routerID) }}
+{{- end }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -112,6 +123,12 @@ spec:
         - "--ateapi-conn-spec=k8s:///{{ include "substrate.apiServiceHost" . }}:443"
         - '--atelet-service-account={{ include "substrate.fullname" (list "atelet" .) }}'
         - '--router-service-account={{ include "substrate.fullname" (list "atenet-router" .) }}'
+        {{- /* Unset beside the router of this release passes no argument: ate-controller keeps the ID of --router-service-account. */}}
+        {{- if or (not (kindIs "invalid" $ingressRouters)) (not .Values.atenetRouter.enabled) }}
+        {{- range fromJsonArray (include "substrate.gatewaySPIFFEIDs" (list $ingressRouters "atenet-router" .Values.atenetRouter.enabled .)) }}
+        - {{ printf "--worker-ingress-allowed-spiffe-ids=%s" . | quote }}
+        {{- end }}
+        {{- end }}
         - "--ateapi-ca-file=/run/servicedns-ca/trust-bundle.pem"
         - "--ateapi-client-cert=/run/podidentity.podcert.ate.dev/credential-bundle.pem"
         - "--dns-egress-policy=enforce-in-atunnel"

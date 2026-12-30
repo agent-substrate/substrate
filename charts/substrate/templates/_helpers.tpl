@@ -358,7 +358,7 @@ Usage:
 {{- if and (kindIs "invalid" $ids) $enabled -}}
 {{- $ids = list (printf "spiffe://cluster.local/ns/%s/sa/%s" $ctx.Release.Namespace (include "substrate.fullname" (list $name $ctx))) -}}
 {{- else if not $ids -}}
-{{- /* One empty value: ate-api-server reads it as no ID. */ -}}
+{{- /* One empty value: ate-api-server and ate-controller read it as no ID. */ -}}
 {{- $ids = list "" -}}
 {{- end -}}
 {{- toJson $ids -}}

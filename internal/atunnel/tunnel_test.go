@@ -30,6 +30,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -95,6 +96,28 @@ func TestRegisterFlags(t *testing.T) {
 			}
 			if *tc.cfg != want {
 				t.Errorf("parsed config = %+v, want %+v", *tc.cfg, want)
+			}
+		})
+	}
+}
+
+func TestClientIDs(t *testing.T) {
+	const (
+		routerID = "spiffe://cluster.local/ns/ate-system/sa/atenet-router"
+		ownID    = "spiffe://cluster.local/ns/edge/sa/gateway"
+	)
+	for _, tc := range []struct {
+		name     string
+		identity string
+		want     []string
+	}{
+		{name: "one ID", identity: routerID, want: []string{routerID}},
+		{name: "two IDs", identity: routerID + "," + ownID, want: []string{routerID, ownID}},
+		{name: "empty value"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := clientIDs(tc.identity); !slices.Equal(got, tc.want) {
+				t.Errorf("clientIDs(%q) = %q, want %q", tc.identity, got, tc.want)
 			}
 		})
 	}
