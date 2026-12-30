@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
@@ -50,7 +51,7 @@ func (s *RPCService) CreateTag(ctx context.Context, req *ateapi.CreateTagRequest
 	actorRef := resources.ActorRefFromObjectRef(req.GetTag().GetSourceActor())
 	setSpanActorRefAttributes(ctx, actorRef)
 
-	tag, err := s.actorWorkflow.TagActorSnapshot(ctx, req.GetTag())
+	tag, err := s.actorWorkflow.TagActorSnapshot(ctx, req.GetTag(), req.GetExternalVolumes())
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, apierror.FailedPrecondition("Actor %s not found", actorRef).WithCause(err)
@@ -76,6 +77,12 @@ func (s *RPCService) GetTag(ctx context.Context, req *ateapi.GetTagRequest) (*at
 	}
 	if err != nil {
 		return nil, fmt.Errorf("while getting tag: %w", err)
+	}
+	refreshed, err := refreshTagVolumeSnapshots(ctx, s, s.impl, tag)
+	if err != nil {
+		slog.WarnContext(ctx, "Could not refresh tag volume snapshot readiness", slog.String("tag", tagRef.String()), slog.Any("error", err))
+	} else if refreshed != nil {
+		tag = refreshed
 	}
 	return tag, nil
 }

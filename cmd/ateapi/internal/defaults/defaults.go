@@ -46,6 +46,8 @@ func Apply(m proto.Message) {
 		applyExternalVolumeDefaults(v)
 	case *ateapi.ExternalVolumeClass:
 		applyExternalVolumeClassDefaults(v)
+	case *ateapi.ExternalVolumeSnapshot:
+		applyExternalVolumeSnapshotDefaults(v)
 	case *ateapi.ReferencePolicy:
 		// ReferencePolicy has no fields with defaults.
 	case *ateapi.Tag:
@@ -132,6 +134,8 @@ func applyEgressRuleDefaults(rules []*ateapi.EgressRule) {
 func applyExternalVolumeDefaults(*ateapi.ExternalVolume) {}
 
 func applyExternalVolumeClassDefaults(*ateapi.ExternalVolumeClass) {}
+
+func applyExternalVolumeSnapshotDefaults(*ateapi.ExternalVolumeSnapshot) {}
 
 func applyTagDefaults(*ateapi.Tag) {}
 

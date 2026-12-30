@@ -132,8 +132,9 @@ func (a *Authorizer) checkRaw(ctx context.Context, user, relation, object string
 //  1. Deterministic structure: Every `atespace:<name>`, `worker:<name>`,
 //     `csi_driver:<name>` and `external_volume_class:<name>` unconditionally
 //     has `global:root` as its `parent_global`, and every `actor:<atespace>/<name>`,
-//     `actor_template:<atespace>/<name>`, `tag:<atespace>/<name>` and
-//     `external_volume:<atespace>/<name>` has
+//     `actor_template:<atespace>/<name>`, `tag:<atespace>/<name>`,
+//     `external_volume:<atespace>/<name>` and
+//     `external_volume_snapshot:<atespace>/<name>` has
 //     `atespace:<atespace>` as its `parent_atespace`. Because these
 //     relationships are derived purely from the object type/ID, storing a row
 //     per resource in the OpenFGA `tuple` table would be redundant.
@@ -146,7 +147,7 @@ func contextualTuples(object string) []*openfgav1.TupleKey {
 	switch objectType {
 	case "atespace", "worker", "csi_driver", "external_volume_class":
 		return []*openfgav1.TupleKey{parentGlobalTuple(object)}
-	case "actor", "actor_template", "tag", "external_volume":
+	case "actor", "actor_template", "tag", "external_volume", "external_volume_snapshot":
 		atespace, _, ok := strings.Cut(id, "/")
 		if !ok {
 			return nil

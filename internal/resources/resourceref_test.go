@@ -27,10 +27,11 @@ import (
 // is expected.
 func TestRefAliasesAreDistinctTypes(t *testing.T) {
 	types := map[string]reflect.Type{
-		"ActorRef":          reflect.TypeFor[ActorRef](),
-		"ActorTemplateRef":  reflect.TypeFor[ActorTemplateRef](),
-		"TagRef":            reflect.TypeFor[TagRef](),
-		"ExternalVolumeRef": reflect.TypeFor[ExternalVolumeRef](),
+		"ActorRef":                  reflect.TypeFor[ActorRef](),
+		"ActorTemplateRef":          reflect.TypeFor[ActorTemplateRef](),
+		"TagRef":                    reflect.TypeFor[TagRef](),
+		"ExternalVolumeRef":         reflect.TypeFor[ExternalVolumeRef](),
+		"ExternalVolumeSnapshotRef": reflect.TypeFor[ExternalVolumeSnapshotRef](),
 	}
 	seen := make(map[reflect.Type]string)
 	for name, typ := range types {

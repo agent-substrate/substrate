@@ -129,6 +129,9 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 		if initVols, err = initialExternalVolumes(ctx, s, template); err != nil {
 			return nil, err
 		}
+		if err := validateSnapshotCapableTemplateVolumes(ctx, s.pluginRegistry, s, template); err != nil {
+			return nil, err
+		}
 	}
 
 	// Verify that the result is properly valid before storing it.

@@ -332,17 +332,35 @@ func (p *Plugin) CreateSnapshot(ctx context.Context, req volume.CreateSnapshotRe
 	return snapshotFromCSI(resp.GetSnapshot()), nil
 }
 
-// GetSnapshot maps to CSI Controller ListSnapshots filtered to one handle.
-// ListSnapshots is used rather than the newer GetSnapshot RPC because far more
-// drivers implement it. A driver without ListSnapshots returns an error
+// GetSnapshot reads a snapshot by handle via CSI Controller GetSnapshot,
+// falling back to ListSnapshots filtered by snapshot_id when GetSnapshot is
+// unsupported or unimplemented. A driver supporting neither returns an error
 // wrapping errors.ErrUnsupported.
 func (p *Plugin) GetSnapshot(ctx context.Context, snapshotID string) (volume.Snapshot, bool, error) {
 	if snapshotID == "" {
 		// An empty filter would list every snapshot the driver holds.
 		return volume.Snapshot{}, false, fmt.Errorf("snapshot ID is required")
 	}
+	if p.SupportsControllerCapability(csi.ControllerServiceCapability_RPC_GET_SNAPSHOT) {
+		resp, err := p.client.GetSnapshot(ctx, &csi.GetSnapshotRequest{
+			SnapshotId: snapshotID,
+		})
+		if err == nil {
+			if snap := resp.GetSnapshot(); snap != nil && snap.GetSnapshotId() != "" {
+				return snapshotFromCSI(snap), true, nil
+			}
+			return volume.Snapshot{}, false, nil
+		}
+		if status.Code(err) == codes.NotFound {
+			return volume.Snapshot{}, false, nil
+		}
+		if status.Code(err) != codes.Unimplemented {
+			return volume.Snapshot{}, false, fmt.Errorf("CSI GetSnapshot failed: %w", err)
+		}
+		p.disableControllerCap(csi.ControllerServiceCapability_RPC_GET_SNAPSHOT)
+	}
 	if !p.SupportsControllerCapability(csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS) {
-		return volume.Snapshot{}, false, fmt.Errorf("CSI driver does not support ListSnapshots: %w", errors.ErrUnsupported)
+		return volume.Snapshot{}, false, fmt.Errorf("CSI driver does not support GetSnapshot or ListSnapshots: %w", errors.ErrUnsupported)
 	}
 	resp, err := p.client.ListSnapshots(ctx, &csi.ListSnapshotsRequest{
 		SnapshotId: snapshotID,
@@ -396,6 +414,7 @@ func (p *Plugin) DeleteSnapshot(ctx context.Context, snapshotID string) error {
 func (p *Plugin) ControllerCapabilities(context.Context) (volume.Capabilities, error) {
 	return volume.Capabilities{
 		CreateDeleteSnapshot: p.SupportsControllerCapability(csi.ControllerServiceCapability_RPC_CREATE_DELETE_SNAPSHOT),
+		GetSnapshot:          p.SupportsControllerCapability(csi.ControllerServiceCapability_RPC_GET_SNAPSHOT),
 		ListSnapshots:        p.SupportsControllerCapability(csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS),
 	}, nil
 }

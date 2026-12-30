@@ -31,15 +31,16 @@ const pageTokenVersion = 1
 type resourceKind string
 
 const (
-	kindAtespace      resourceKind = "atespace"
-	kindActor         resourceKind = "actor"
-	kindActorTemplate resourceKind = "actor-template"
-	kindTag           resourceKind = "tag"
-	kindExternalVol   resourceKind = "external-volume"
-	kindUsableExtVol  resourceKind = "usable-external-volume"
-	kindWorker        resourceKind = "worker"
-	kindWorkerAssign  resourceKind = "worker-assignment"
-	kindCSIDriver     resourceKind = "csi-driver"
+	kindAtespace               resourceKind = "atespace"
+	kindActor                  resourceKind = "actor"
+	kindActorTemplate          resourceKind = "actor-template"
+	kindTag                    resourceKind = "tag"
+	kindExternalVol            resourceKind = "external-volume"
+	kindUsableExtVol           resourceKind = "usable-external-volume"
+	kindExternalVolumeSnapshot resourceKind = "evs"
+	kindWorker                 resourceKind = "worker"
+	kindWorkerAssign           resourceKind = "worker-assignment"
+	kindCSIDriver              resourceKind = "csi-driver"
 
 	kindExternalVolumeClass resourceKind = "external-volume-class"
 )

@@ -514,3 +514,291 @@ func callAttachVolume(ctx context.Context, plugin volume.VolumePluginControlPlan
 	defer release()
 	return plugin.AttachVolume(ctx, req)
 }
+
+func callCreateSnapshot(ctx context.Context, plugin volume.VolumePluginControlPlane, release func(), req volume.CreateSnapshotRequest) (volume.Snapshot, error) {
+	defer release()
+	return plugin.CreateSnapshot(ctx, req)
+}
+
+func callGetSnapshot(ctx context.Context, plugin volume.VolumePluginControlPlane, release func(), snapshotID string) (volume.Snapshot, bool, error) {
+	defer release()
+	return plugin.GetSnapshot(ctx, snapshotID)
+}
+
+func callControllerCapabilities(ctx context.Context, plugin volume.VolumePluginControlPlane, release func()) (volume.Capabilities, error) {
+	defer release()
+	return plugin.ControllerCapabilities(ctx)
+}
+
+// externalVolumeSnapshotName derives the deterministic, <=62-char object and
+// CSI snapshot name for a tag's volume snapshot.
+func externalVolumeSnapshotName(tagUID, volName string) string {
+	h := sha256.Sum256([]byte(volName))
+	return fmt.Sprintf("substrate-snap-%s-%s", tagUID, hex.EncodeToString(h[:5]))
+}
+
+type selectedTagVolume struct {
+	name              string
+	externalVolumeRef resources.ExternalVolumeRef
+	externalVolumeUID string
+	driverName        string
+	volumeID          string
+	caps              volume.Capabilities
+}
+
+// resolveSelectedTagVolumes determines which external volumes CreateTag should
+// snapshot (using externalVolumesOverride when non-empty, else template volumes
+// with snapshot_on_tag=true) and validates that every selected volume is
+// provisioned and backed by a snapshot-capable CSI driver.
+func resolveSelectedTagVolumes(
+	ctx context.Context,
+	volumeStore externalVolumeGetter,
+	registry VolumePluginRegistry,
+	actor *ateapi.Actor,
+	template *ateapi.ActorTemplate,
+	externalVolumesOverride []string,
+) ([]selectedTagVolume, error) {
+	templateVols := make(map[string]*ateapi.Volume, len(template.GetVolumes()))
+	for _, v := range template.GetVolumes() {
+		templateVols[v.GetName()] = v
+	}
+
+	var targetNames []string
+	if len(externalVolumesOverride) > 0 {
+		for _, name := range externalVolumesOverride {
+			tVol, ok := templateVols[name]
+			if !ok {
+				return nil, apierror.InvalidArgument("external volume %q is not declared on ActorTemplate %s", name, resources.ActorTemplateRefFromActorTemplate(template))
+			}
+			if tVol.GetExternal().GetTemplate() == nil {
+				return nil, apierror.FailedPrecondition("volume %q is not a managed template external volume and cannot be snapshotted", name)
+			}
+			targetNames = append(targetNames, name)
+		}
+	} else {
+		for _, v := range template.GetVolumes() {
+			if v.GetExternal().GetSnapshotOnTag() {
+				if v.GetExternal().GetTemplate() == nil {
+					return nil, apierror.FailedPrecondition("volume %q is not a managed template external volume and cannot be snapshotted", v.GetName())
+				}
+				targetNames = append(targetNames, v.GetName())
+			}
+		}
+	}
+	if len(targetNames) == 0 {
+		return nil, nil
+	}
+	if registry == nil {
+		return nil, apierror.FailedPrecondition("external volume snapshots require a configured volume plugin registry")
+	}
+
+	actorVols := make(map[string]*ateapi.ActorExternalVolume, len(actor.GetStatus().GetExternalVolumes()))
+	for _, av := range actor.GetStatus().GetExternalVolumes() {
+		actorVols[av.GetName()] = av
+	}
+
+	selected := make([]selectedTagVolume, 0, len(targetNames))
+	for _, name := range targetNames {
+		av, ok := actorVols[name]
+		if !ok || av.GetExternalVolume() == nil {
+			return nil, apierror.FailedPrecondition("external volume %q on Actor %s is not provisioned", name, resources.ActorRefFromActor(actor))
+		}
+		evRef := resources.ExternalVolumeRefFromObjectRef(av.GetExternalVolume())
+		ev, err := volumeStore.GetExternalVolume(ctx, evRef)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, apierror.FailedPrecondition("ExternalVolume %s for volume %q not found", evRef, name).WithCause(err)
+			}
+			return nil, fmt.Errorf("while reading ExternalVolume %s: %w", evRef, err)
+		}
+		csi := ev.GetStatus().GetCsi()
+		if csi.GetVolumeId() == "" || csi.GetDriverName() == "" {
+			return nil, apierror.FailedPrecondition("ExternalVolume %s for volume %q is not provisioned", evRef, name)
+		}
+		plugin, release, err := registry.GetPlugin(ctx, csi.GetDriverName())
+		if err != nil {
+			return nil, apierror.FailedPrecondition("cannot load CSI plugin for driver %q: %v", csi.GetDriverName(), err).WithCause(err)
+		}
+		caps, err := callControllerCapabilities(ctx, plugin, release)
+		if err != nil {
+			return nil, fmt.Errorf("while checking capabilities of CSI driver %q: %w", csi.GetDriverName(), err)
+		}
+		if !caps.CreateDeleteSnapshot {
+			return nil, apierror.FailedPrecondition("CSI driver %q for volume %q does not support CREATE_DELETE_SNAPSHOT", csi.GetDriverName(), name)
+		}
+		selected = append(selected, selectedTagVolume{
+			name:              name,
+			externalVolumeRef: evRef,
+			externalVolumeUID: ev.GetMetadata().GetUid(),
+			driverName:        csi.GetDriverName(),
+			volumeID:          csi.GetVolumeId(),
+			caps:              caps,
+		})
+	}
+	return selected, nil
+}
+
+type tagSnapshotReadinessStore interface {
+	GetTag(ctx context.Context, tagRef resources.TagRef) (*ateapi.Tag, error)
+	UpdateTag(ctx context.Context, tagRef resources.TagRef, precondition store.Precondition, mutate func(toUpdate *ateapi.Tag) error) (*ateapi.Tag, error)
+	GetExternalVolumeSnapshot(ctx context.Context, ref resources.ExternalVolumeSnapshotRef) (*ateapi.ExternalVolumeSnapshot, error)
+	ListExternalVolumeSnapshotsByTag(ctx context.Context, tagRef resources.TagRef, tagUID string) ([]*ateapi.ExternalVolumeSnapshot, error)
+	UpdateExternalVolumeSnapshot(ctx context.Context, ref resources.ExternalVolumeSnapshotRef, precondition store.Precondition, mutate func(toUpdate *ateapi.ExternalVolumeSnapshot) error) (*ateapi.ExternalVolumeSnapshot, error)
+}
+
+// validateSnapshotCapableTemplateVolumes verifies that every template volume
+// with snapshot_on_tag=true resolves to a CSI driver supporting
+// CREATE_DELETE_SNAPSHOT.
+func validateSnapshotCapableTemplateVolumes(ctx context.Context, registry VolumePluginRegistry, classes externalVolumeClassGetter, template *ateapi.ActorTemplate) error {
+	for _, vol := range template.GetVolumes() {
+		ext := vol.GetExternal()
+		if ext == nil || !ext.GetSnapshotOnTag() || ext.GetTemplate() == nil {
+			continue
+		}
+		class, err := resolveVolumeClass(ctx, classes, ext.GetTemplate())
+		if err != nil {
+			return err
+		}
+		if registry == nil {
+			return apierror.FailedPrecondition("volume %q sets snapshot_on_tag but no volume plugin registry is configured", vol.GetName())
+		}
+		plugin, release, err := registry.GetPlugin(ctx, class.driver)
+		if err != nil {
+			return apierror.FailedPrecondition("cannot load CSI plugin for driver %q (volume %q): %v", class.driver, vol.GetName(), err).WithCause(err)
+		}
+		caps, err := callControllerCapabilities(ctx, plugin, release)
+		if err != nil {
+			return fmt.Errorf("while checking capabilities of CSI driver %q: %w", class.driver, err)
+		}
+		if !caps.CreateDeleteSnapshot {
+			return apierror.FailedPrecondition("CSI driver %q for volume %q (snapshot_on_tag: true) does not support CREATE_DELETE_SNAPSHOT", class.driver, vol.GetName())
+		}
+	}
+	return nil
+}
+
+// refreshVolumeSnapshotReadiness queries CSI for an unready snapshot and, if
+// ready, records ready_to_use=true (and restore_size_bytes if 0) and updates
+// Tag.status.ready_to_use when all owned snapshots of the tag are ready.
+func refreshVolumeSnapshotReadiness(ctx context.Context, registry VolumePluginRegistry, snapStore tagSnapshotReadinessStore, snap *ateapi.ExternalVolumeSnapshot) (*ateapi.ExternalVolumeSnapshot, error) {
+	if snap == nil || registry == nil || snap.GetStatus().GetReadyToUse() {
+		return snap, nil
+	}
+	csi := snap.GetStatus().GetCsi()
+	if csi.GetSnapshotId() == "" || csi.GetDriverName() == "" {
+		return snap, nil
+	}
+	if owner := snap.GetStatus().GetOwner(); owner != nil && owner.GetTag() != nil {
+		tag, err := snapStore.GetTag(ctx, resources.TagRefFromObjectRef(owner.GetTag()))
+		if err != nil || tag.GetMetadata().GetDeleteTime() != nil {
+			return snap, nil
+		}
+	}
+
+	plugin, release, err := registry.GetPlugin(ctx, csi.GetDriverName())
+	if err != nil {
+		return snap, apierror.FailedPrecondition("cannot load CSI plugin for driver %q: %v", csi.GetDriverName(), err).WithCause(err)
+	}
+	csiSnap, found, err := callGetSnapshot(ctx, plugin, release, csi.GetSnapshotId())
+	if err != nil {
+		if errors.Is(err, errors.ErrUnsupported) {
+			return snap, nil
+		}
+		return snap, err
+	}
+	if !found {
+		return snap, store.ErrNotFound
+	}
+	if !csiSnap.ReadyToUse {
+		return snap, nil
+	}
+
+	snapRef := resources.ExternalVolumeSnapshotRefFromExternalVolumeSnapshot(snap)
+	updated, err := snapStore.UpdateExternalVolumeSnapshot(ctx, snapRef, store.PreconditionFrom(snap), func(toUpdate *ateapi.ExternalVolumeSnapshot) error {
+		toUpdate.Status.ReadyToUse = true
+		if toUpdate.Status.RestoreSizeBytes == 0 && csiSnap.SizeBytes > 0 {
+			toUpdate.Status.RestoreSizeBytes = csiSnap.SizeBytes
+		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrVersionConflict) {
+			// Another caller won the race; re-read so callers see the updated ready_to_use.
+			if latest, readErr := snapStore.GetExternalVolumeSnapshot(ctx, snapRef); readErr == nil {
+				return latest, nil
+			}
+			return snap, nil
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			return snap, nil
+		}
+		return snap, err
+	}
+	if owner := updated.GetStatus().GetOwner(); owner != nil && owner.GetTag() != nil {
+		_, _ = maybeMarkTagReadyToUse(ctx, snapStore, resources.TagRefFromObjectRef(owner.GetTag()), owner.GetTagUid())
+	}
+	return updated, nil
+}
+
+// refreshTagVolumeSnapshots refreshes every unready ExternalVolumeSnapshot
+// owned by tag and updates Tag.status.ready_to_use once all are ready.
+func refreshTagVolumeSnapshots(ctx context.Context, registry VolumePluginRegistry, snapStore tagSnapshotReadinessStore, tag *ateapi.Tag) (*ateapi.Tag, error) {
+	if tag == nil || registry == nil || tag.GetStatus().GetReadyToUse() || tag.GetMetadata().GetDeleteTime() != nil {
+		return tag, nil
+	}
+	if tag.GetStatus().GetSnapshot().GetDurableSnapshot().GetState() != ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED {
+		return tag, nil
+	}
+	tagRef := resources.TagRefFromTag(tag)
+	snapshots, err := snapStore.ListExternalVolumeSnapshotsByTag(ctx, tagRef, tag.GetMetadata().GetUid())
+	if err != nil {
+		return tag, err
+	}
+	for _, snap := range snapshots {
+		if !snap.GetStatus().GetReadyToUse() {
+			_, _ = refreshVolumeSnapshotReadiness(ctx, registry, snapStore, snap)
+		}
+	}
+	return maybeMarkTagReadyToUse(ctx, snapStore, tagRef, tag.GetMetadata().GetUid())
+}
+
+func maybeMarkTagReadyToUse(ctx context.Context, snapStore tagSnapshotReadinessStore, tagRef resources.TagRef, tagUID string) (*ateapi.Tag, error) {
+	tag, err := snapStore.GetTag(ctx, tagRef)
+	if err != nil || tag.GetMetadata().GetUid() != tagUID || tag.GetMetadata().GetDeleteTime() != nil || tag.GetStatus().GetReadyToUse() {
+		return tag, err
+	}
+	if tag.GetStatus().GetSnapshot().GetDurableSnapshot().GetState() != ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED {
+		return tag, nil
+	}
+	snapshots, err := snapStore.ListExternalVolumeSnapshotsByTag(ctx, tagRef, tagUID)
+	if err != nil {
+		return tag, err
+	}
+	for _, snap := range snapshots {
+		if !snap.GetStatus().GetReadyToUse() {
+			return tag, nil
+		}
+	}
+	updated, err := snapStore.UpdateTag(ctx, tagRef, store.PreconditionFrom(tag), func(toUpdate *ateapi.Tag) error {
+		if toUpdate.GetMetadata().GetDeleteTime() != nil {
+			return errTagDeleting
+		}
+		if toUpdate.Status != nil {
+			toUpdate.Status.ReadyToUse = true
+		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrVersionConflict) {
+			if latest, readErr := snapStore.GetTag(ctx, tagRef); readErr == nil {
+				return latest, nil
+			}
+			return tag, nil
+		}
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, errTagDeleting) {
+			return tag, nil
+		}
+		return tag, err
+	}
+	return updated, nil
+}
