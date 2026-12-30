@@ -55,9 +55,13 @@ func (c *Client) DeleteSnapshot(ctx context.Context, req *csi.DeleteSnapshotRequ
 	return c.controller.DeleteSnapshot(ctx, req)
 }
 
+// GetSnapshot reads a single snapshot by handle.
+func (c *Client) GetSnapshot(ctx context.Context, req *csi.GetSnapshotRequest) (*csi.GetSnapshotResponse, error) {
+	return c.controller.GetSnapshot(ctx, req)
+}
+
 // ListSnapshots lists snapshots, optionally filtered to one snapshot or source
-// volume. It is used to read a snapshot's state after CreateSnapshot returns
-// because far more drivers implement it than the newer GetSnapshot RPC.
+// volume. Used as a fallback when a driver does not implement GetSnapshot.
 func (c *Client) ListSnapshots(ctx context.Context, req *csi.ListSnapshotsRequest) (*csi.ListSnapshotsResponse, error) {
 	return c.controller.ListSnapshots(ctx, req)
 }

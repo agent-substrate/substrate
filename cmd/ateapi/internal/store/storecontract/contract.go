@@ -2088,8 +2088,16 @@ func runExternalVolumeSnapshotContractTests(t *testing.T, setup func(t *testing.
 		if _, err := s.DeleteAtespace(ctx, "team-a", store.Precondition{}); !errors.Is(err, store.ErrFailedPrecondition) {
 			t.Errorf("DeleteAtespace with an external volume snapshot = %v, want ErrFailedPrecondition", err)
 		}
-		if _, err := s.MarkTagForDeletion(ctx, resources.TagRefFromTag(tag), store.Precondition{}, nil); !errors.Is(err, store.ErrFailedPrecondition) {
-			t.Errorf("MarkTagForDeletion with an external volume snapshot = %v, want ErrFailedPrecondition", err)
+
+		byTag, err := s.ListExternalVolumeSnapshotsByTag(ctx, resources.TagRefFromTag(tag), tag.GetMetadata().GetUid())
+		if err != nil || len(byTag) != 1 || byTag[0].GetMetadata().GetName() != "snap-data" {
+			t.Errorf("ListExternalVolumeSnapshotsByTag = %v, %v; want [snap-data]", byTag, err)
+		}
+		if _, err := s.DeleteExternalVolumeSnapshot(ctx, ref, store.PreconditionFrom(updated)); err != nil {
+			t.Fatalf("DeleteExternalVolumeSnapshot failed: %v", err)
+		}
+		if _, err := s.GetExternalVolumeSnapshot(ctx, ref); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("GetExternalVolumeSnapshot after delete = %v, want ErrNotFound", err)
 		}
 	})
 

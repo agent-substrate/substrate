@@ -160,46 +160,46 @@ func TestUpdateExternalVolumeSnapshot_DeletedDuringUpdate(t *testing.T) {
 	}
 }
 
-// TestMarkTagForDeletion_SnapshotCreatedConcurrently records a snapshot for the
-// tag in a transaction that holds the tag FOR SHARE, as
-// CreateExternalVolumeSnapshot does, and commits only once marking the tag
-// waits on it. Marking must then see the snapshot and leave the tag unmarked.
-func TestMarkTagForDeletion_SnapshotCreatedConcurrently(t *testing.T) {
+func TestRecordTagVolumeSnapshots(t *testing.T) {
 	s := setupPostgresPersistence(t)
 	ctx := t.Context()
 	createTestAtespace(t, s, "team-a")
 	tag := createTestTag(t, s, "team-a", "v1", pendingTag)
 	tagRef := resources.TagRefFromTag(tag)
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(context.Background()) //nolint:errcheck // no-op once committed
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM tags WHERE atespace = $1 AND name = $2 FOR SHARE`, tagRef.Atespace, tagRef.Name); err != nil {
-		t.Fatalf("locking the tag: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO external_volume_snapshots (atespace, name, uid, version, tag_name, tag_uid, proto)
-		VALUES ($1, 'snap', '7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f', 1, $2, $3, '')`,
-		tagRef.Atespace, tagRef.Name, tag.GetMetadata().GetUid()); err != nil {
-		t.Fatalf("inserting a snapshot: %v", err)
+	// Empty snapshot slice is rejected.
+	if _, _, err := s.RecordTagVolumeSnapshots(ctx, tagRef, store.PreconditionFrom(tag), nil); !errors.Is(err, store.ErrFailedPrecondition) {
+		t.Errorf("RecordTagVolumeSnapshots(nil) = %v, want ErrFailedPrecondition", err)
 	}
 
-	marked := make(chan error, 1)
-	go func() {
-		_, err := s.MarkTagForDeletion(ctx, tagRef, store.Precondition{}, nil)
-		marked <- err
-	}()
-	waitBlockedBy(t, s, tx, marked)
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("committing the snapshot: %v", err)
+	// Snapshot with mismatched owner tag UID is rejected.
+	bad := newTestExternalVolumeSnapshot(tag)
+	bad.Status.Owner.TagUid = "99999999-9999-4999-8999-999999999999"
+	if _, _, err := s.RecordTagVolumeSnapshots(ctx, tagRef, store.PreconditionFrom(tag), []*ateapi.ExternalVolumeSnapshot{bad}); !errors.Is(err, store.ErrFailedPrecondition) {
+		t.Errorf("RecordTagVolumeSnapshots(mismatched owner) = %v, want ErrFailedPrecondition", err)
 	}
-	if err := <-marked; !errors.Is(err, store.ErrFailedPrecondition) {
-		t.Errorf("MarkTagForDeletion = %v, want ErrFailedPrecondition", err)
+
+	snap := newTestExternalVolumeSnapshot(tag)
+	updatedTag, created, err := s.RecordTagVolumeSnapshots(ctx, tagRef, store.PreconditionFrom(tag), []*ateapi.ExternalVolumeSnapshot{snap})
+	if err != nil {
+		t.Fatalf("RecordTagVolumeSnapshots failed: %v", err)
 	}
-	got, err := s.GetTag(ctx, tagRef)
-	if err != nil || !proto.Equal(got, tag) {
-		t.Errorf("GetTag after the refused mark = %v, %v; want %v", got, err, tag)
+	if len(created) != 1 || len(updatedTag.GetStatus().GetExternalVolumeSnapshots()) != 1 {
+		t.Fatalf("RecordTagVolumeSnapshots created %d snapshots and %d refs, want 1 each", len(created), len(updatedTag.GetStatus().GetExternalVolumeSnapshots()))
+	}
+	if gotRef := updatedTag.GetStatus().GetExternalVolumeSnapshots()[0]; gotRef.GetUid() != created[0].GetMetadata().GetUid() {
+		t.Errorf("tag snapshot ref uid = %q, want %q", gotRef.GetUid(), created[0].GetMetadata().GetUid())
+	}
+
+	// Second call on a tag that already recorded snapshots is rejected.
+	another := newTestExternalVolumeSnapshot(tag)
+	another.Metadata.Name = "another-snap"
+	if _, _, err := s.RecordTagVolumeSnapshots(ctx, tagRef, store.PreconditionFrom(updatedTag), []*ateapi.ExternalVolumeSnapshot{another}); !errors.Is(err, store.ErrFailedPrecondition) {
+		t.Errorf("second RecordTagVolumeSnapshots = %v, want ErrFailedPrecondition", err)
+	}
+
+	byTag, err := s.ListExternalVolumeSnapshotsByTag(ctx, tagRef, tag.GetMetadata().GetUid())
+	if err != nil || len(byTag) != 1 || byTag[0].GetMetadata().GetName() != created[0].GetMetadata().GetName() {
+		t.Errorf("ListExternalVolumeSnapshotsByTag = %v, %v; want [%s]", byTag, err, created[0].GetMetadata().GetName())
 	}
 }

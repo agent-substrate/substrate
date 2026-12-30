@@ -128,11 +128,10 @@ service Control {
     option (method).resource = "Tag";
   }
 
-  // Delete a Tag and the external snapshot it owns. Actors created from the
-  // tag that have not yet been suspended still point at that external snapshot
-  // and become unrecoverable, so do not delete a tag while such Actors exist.
-  // Fails with `FAILED_PRECONDITION`, leaving the tag unchanged, while the tag
-  // owns ExternalVolumeSnapshots.
+  // Delete a Tag, its ExternalVolumeSnapshots, and the external snapshot it
+  // owns. Actors created from the tag that have not yet been suspended still
+  // point at that external snapshot and become unrecoverable, so do not delete
+  // a tag while such Actors exist.
   rpc DeleteTag(DeleteTagRequest) returns (Tag) {
     option (method).resource = "Tag";
   }
@@ -1408,6 +1407,8 @@ message WorkerAssignment {
 // TagStatus is the server-owned state of a Tag.
 // The tag is fixed to one external snapshot once its creation completes, so
 // the rest is immutable provenance.
+//
+// +k8s:customValidation # `ready_to_use` requires a `COMPLETED` `snapshot`
 message TagStatus {
   // snapshot is the external snapshot this tag points at: the tag's own copy,
   // stored under a prefix keyed on the tag's UID. It is recorded with its
@@ -1442,6 +1443,22 @@ message TagStatus {
   // +k8s:update=NoUnset
   // +k8s:customValidation # once written, immutable
   repeated ExternalVolumeSnapshotRef external_volume_snapshots = 3;
+
+  // `ready_to_use` is whether the tag is ready to seed new Actors: its own
+  // `snapshot` is `COMPLETED` and every ExternalVolumeSnapshot it owns has
+  // `ready_to_use` set (or it owns none). Never moves from true back to false.
+  //
+  // +k8s:optional
+  // +k8s:update=NoUnset
+  bool ready_to_use = 4;
+
+  // `error_message` is why creating or deleting the tag last failed. It is
+  // empty while the operation is running or succeeded, and is cleared or
+  // replaced on a DeleteTag retry.
+  //
+  // +k8s:optional
+  // +k8s:maxLength=4096
+  string error_message = 5;
 }
 
 // ExternalVolumeSnapshotRef identifies a managed ExternalVolumeSnapshot owned
@@ -1503,8 +1520,7 @@ message Tag {
 // ExternalVolumeSnapshot is an atespace-scoped record of a point-in-time copy
 // of one external volume. Identity is `metadata.atespace` and `metadata.name`.
 // It is read-only: CreateTag creates managed snapshots and DeleteTag deletes
-// them. An atespace cannot be deleted while it holds an ExternalVolumeSnapshot,
-// and DeleteTag fails with `FAILED_PRECONDITION` while a tag owns snapshots.
+// them. An atespace cannot be deleted while it holds an ExternalVolumeSnapshot.
 //
 // +ate:preview=ExternalVolumes
 // +k8s:validation-gen=true
@@ -2284,6 +2300,15 @@ message ExternalVolumeSource {
   // +k8s:optional
   // +k8s:unionMember
   ExternalVolumeTemplate template = 1;
+
+  // Field 2 is reserved for ExternalVolumeSource.reference.
+
+  // `snapshot_on_tag` controls whether CreateTag snapshots this volume by
+  // default. Defaults to false. Overridden when
+  // `CreateTagRequest.external_volumes` is specified.
+  //
+  // +k8s:optional
+  bool snapshot_on_tag = 3;
 }
 
 // ImageVolumeSource mounts the contents of an OCI image, read-only. The
@@ -3169,6 +3194,20 @@ message CreateTagRequest {
   //
   // +k8s:required
   Tag tag = 1;
+
+  // Optional override of template volume names to snapshot (at most 32).
+  // When omitted, CreateTag snapshots volumes with
+  // `ExternalVolumeSource.snapshot_on_tag = true` (defaults to false, so none).
+  // When specified, only the listed volumes are snapshotted.
+  //
+  // +ate:preview=ExternalVolumes
+  // +k8s:ifDisabled(ExternalVolumes)=+k8s:forbidden
+  // +k8s:optional
+  // +k8s:maxItems=32
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:format=k8s-short-name
+  repeated string external_volumes = 2
+      [ (field).preview_gate.name = "ExternalVolumes" ];
 }
 
 // Request to update mutable fields on an existing Tag.

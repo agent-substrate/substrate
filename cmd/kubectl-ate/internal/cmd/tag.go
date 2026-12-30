@@ -26,14 +26,15 @@ import (
 )
 
 var (
-	getTagAtespaceFlag     string
-	getTagAllAtespacesFlag bool
-	createTagAtespaceFlag  string
-	createTagActorFlag     string
-	createTagScopeFlag     string
-	updateTagAtespaceFlag  string
-	updateTagScopeFlag     string
-	deleteTagAtespaceFlag  string
+	getTagAtespaceFlag           string
+	getTagAllAtespacesFlag       bool
+	createTagAtespaceFlag        string
+	createTagActorFlag           string
+	createTagScopeFlag           string
+	createTagExternalVolumesFlag []string
+	updateTagAtespaceFlag        string
+	updateTagScopeFlag           string
+	deleteTagAtespaceFlag        string
 )
 
 var getTagsCmd = &cobra.Command{
@@ -99,6 +100,18 @@ var createTagCmd = &cobra.Command{
 		if err != nil {
 			return wrapUsageError(err)
 		}
+		var externalVolumes []string
+		if cmd.Flags().Changed("external-volumes") {
+			if len(createTagExternalVolumesFlag) == 0 {
+				return usageErrorf("invalid --external-volumes: must name at least one volume")
+			}
+			for _, v := range createTagExternalVolumesFlag {
+				if v == "" {
+					return usageErrorf("invalid --external-volumes: empty volume name")
+				}
+				externalVolumes = append(externalVolumes, v)
+			}
+		}
 		ctx := cmd.Context()
 		client, err := newAPIClient(cmd)
 		if err != nil {
@@ -112,6 +125,7 @@ var createTagCmd = &cobra.Command{
 				Scope:       scope,
 				SourceActor: &ateapi.ObjectRef{Atespace: createTagAtespaceFlag, Name: createTagActorFlag},
 			},
+			ExternalVolumes: externalVolumes,
 		})
 		if err != nil {
 			return fmt.Errorf("failed to create tag: %w", err)
@@ -204,6 +218,7 @@ func init() {
 	createTagCmd.Flags().StringVarP(&createTagAtespaceFlag, "atespace", "a", "", "the actor's atespace; the tag is created here")
 	createTagCmd.Flags().StringVar(&createTagActorFlag, "actor", "", "suspended actor whose external snapshot to tag")
 	createTagCmd.Flags().StringVar(&createTagScopeFlag, "scope", "atespace", "tag scope: atespace or published")
+	createTagCmd.Flags().StringSliceVar(&createTagExternalVolumesFlag, "external-volumes", nil, "override ActorTemplate snapshot_on_tag defaults and snapshot only the named external volumes (comma-separated)")
 	createCmd.AddCommand(createTagCmd)
 
 	updateTagCmd.Flags().StringVarP(&updateTagAtespaceFlag, "atespace", "a", "", "the tag's atespace")

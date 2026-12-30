@@ -593,11 +593,31 @@ func TestPrintTagsTo_Table(t *testing.T) {
 			},
 			Scope: ateapi.TagScope_TAG_SCOPE_PUBLISHED,
 			Status: &ateapi.TagStatus{
+				ReadyToUse: true,
 				Snapshot: &ateapi.Snapshot{
 					Fidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
 					DurableSnapshot: &ateapi.SnapshotStorage{
 						State:  ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
 						Object: &ateapi.ObjectSnapshot{SnapshotUri: "gs://private/atespaces/team-a/tags/v2"},
+					},
+				},
+			},
+		},
+		{
+			// Pre-upgrade tag without external volume snapshots and proto3
+			// default ready_to_use=false still renders as Ready.
+			Metadata: &ateapi.ResourceMetadata{
+				Atespace:   "team-a",
+				Name:       "v0",
+				CreateTime: timestamppb.New(now.Add(-6 * time.Hour)),
+			},
+			Scope: ateapi.TagScope_TAG_SCOPE_ATESPACE,
+			Status: &ateapi.TagStatus{
+				Snapshot: &ateapi.Snapshot{
+					Fidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+					DurableSnapshot: &ateapi.SnapshotStorage{
+						State:  ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
+						Object: &ateapi.ObjectSnapshot{SnapshotUri: "gs://private/atespaces/team-a/tags/v0"},
 					},
 				},
 			},
@@ -610,6 +630,9 @@ func TestPrintTagsTo_Table(t *testing.T) {
 			},
 			Scope: ateapi.TagScope_TAG_SCOPE_ATESPACE,
 			Status: &ateapi.TagStatus{
+				ExternalVolumeSnapshots: []*ateapi.ExternalVolumeSnapshotRef{
+					{ExternalVolumeSnapshot: &ateapi.ObjectRef{Atespace: "team-a", Name: "snap-1"}, Uid: "11111111-1111-4111-8111-111111111111"},
+				},
 				Snapshot: &ateapi.Snapshot{
 					Fidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
 					DurableSnapshot: &ateapi.SnapshotStorage{
@@ -638,6 +661,24 @@ func TestPrintTagsTo_Table(t *testing.T) {
 				},
 			},
 		},
+		{
+			Metadata: &ateapi.ResourceMetadata{
+				Atespace:   "team-a",
+				Name:       "v4",
+				CreateTime: timestamppb.New(now.Add(-15 * time.Second)),
+				DeleteTime: timestamppb.New(now.Add(-5 * time.Second)),
+			},
+			Scope: ateapi.TagScope_TAG_SCOPE_ATESPACE,
+		},
+		{
+			Metadata: &ateapi.ResourceMetadata{
+				Atespace:   "team-a",
+				Name:       "v5",
+				CreateTime: timestamppb.New(now.Add(-10 * time.Second)),
+			},
+			Scope:  ateapi.TagScope_TAG_SCOPE_ATESPACE,
+			Status: &ateapi.TagStatus{ErrorMessage: "snapshot failed"},
+		},
 	}
 
 	if err := PrintTagsTo(&buf, tags, "table"); err != nil {
@@ -645,10 +686,13 @@ func TestPrintTagsTo_Table(t *testing.T) {
 	}
 
 	// Sorted by atespace, then name.
-	expected := `ATESPACE   NAME   SCOPE                 STATE     SNAPSHOT                                FIDELITY                   AGE
-team-a     v1     TAG_SCOPE_ATESPACE    Ready     gs://private/atespaces/team-a/tags/v1   SNAPSHOT_FIDELITY_MEMORY   5h
-team-a     v2     TAG_SCOPE_PUBLISHED   Ready     gs://private/atespaces/team-a/tags/v2   SNAPSHOT_FIDELITY_MEMORY   5m
-team-a     v3     TAG_SCOPE_ATESPACE    Pending   <none>                                  <none>                     30s
+	expected := `ATESPACE   NAME   SCOPE                 STATE      SNAPSHOT                                FIDELITY                   AGE
+team-a     v0     TAG_SCOPE_ATESPACE    Ready      gs://private/atespaces/team-a/tags/v0   SNAPSHOT_FIDELITY_MEMORY   6h
+team-a     v1     TAG_SCOPE_ATESPACE    Captured   gs://private/atespaces/team-a/tags/v1   SNAPSHOT_FIDELITY_MEMORY   5h
+team-a     v2     TAG_SCOPE_PUBLISHED   Ready      gs://private/atespaces/team-a/tags/v2   SNAPSHOT_FIDELITY_MEMORY   5m
+team-a     v3     TAG_SCOPE_ATESPACE    Creating   <none>                                  <none>                     30s
+team-a     v4     TAG_SCOPE_ATESPACE    Deleting   <none>                                  <none>                     15s
+team-a     v5     TAG_SCOPE_ATESPACE    Failed     <none>                                  <none>                     10s
 `
 	if diff := cmp.Diff(expected, buf.String()); diff != "" {
 		t.Errorf("output mismatch (-want +got):\n%s", diff)

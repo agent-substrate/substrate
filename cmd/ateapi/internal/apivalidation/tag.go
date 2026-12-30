@@ -86,6 +86,21 @@ func ValidateCustom_UpdateTagRequest_Tag(ctx context.Context, op operation.Opera
 	return Validate_ResourceMetadata(ctx, op, fldPath.Child("metadata"), tag.Metadata, nil)
 }
 
+// ValidateCustom_TagStatus requires `snapshot` to be `COMPLETED` before
+// `ready_to_use` can be true.
+func ValidateCustom_TagStatus(_ context.Context, op operation.Operation, fldPath *field.Path, status, oldStatus *ateapi.TagStatus) field.ErrorList {
+	if !status.GetReadyToUse() {
+		return nil
+	}
+	if op.Type == operation.Update && oldStatus.GetReadyToUse() {
+		return nil
+	}
+	if status.GetSnapshot().GetDurableSnapshot().GetState() != ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED {
+		return field.ErrorList{field.Forbidden(fldPath.Child("ready_to_use"), "may not be set before snapshot is COMPLETED")}
+	}
+	return nil
+}
+
 // ValidateCustom_TagStatus_Snapshot allows an update to record status.snapshot
 // once, and then only to move its durable_snapshot from PENDING to COMPLETED. A
 // tag never moves between snapshots.

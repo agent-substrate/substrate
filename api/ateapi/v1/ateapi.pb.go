@@ -3148,6 +3148,8 @@ func (x *WorkerAssignment) GetActorActivationUid() string {
 // TagStatus is the server-owned state of a Tag.
 // The tag is fixed to one external snapshot once its creation completes, so
 // the rest is immutable provenance.
+//
+// +k8s:customValidation # `ready_to_use` requires a `COMPLETED` `snapshot`
 type TagStatus struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// snapshot is the external snapshot this tag points at: the tag's own copy,
@@ -3181,8 +3183,22 @@ type TagStatus struct {
 	// +k8s:update=NoUnset
 	// +k8s:customValidation # once written, immutable
 	ExternalVolumeSnapshots []*ExternalVolumeSnapshotRef `protobuf:"bytes,3,rep,name=external_volume_snapshots,json=externalVolumeSnapshots,proto3" json:"external_volume_snapshots,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// `ready_to_use` is whether the tag is ready to seed new Actors: its own
+	// `snapshot` is `COMPLETED` and every ExternalVolumeSnapshot it owns has
+	// `ready_to_use` set (or it owns none). Never moves from true back to false.
+	//
+	// +k8s:optional
+	// +k8s:update=NoUnset
+	ReadyToUse bool `protobuf:"varint,4,opt,name=ready_to_use,json=readyToUse,proto3" json:"ready_to_use,omitempty"`
+	// `error_message` is why creating or deleting the tag last failed. It is
+	// empty while the operation is running or succeeded, and is cleared or
+	// replaced on a DeleteTag retry.
+	//
+	// +k8s:optional
+	// +k8s:maxLength=4096
+	ErrorMessage  string `protobuf:"bytes,5,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TagStatus) Reset() {
@@ -3234,6 +3250,20 @@ func (x *TagStatus) GetExternalVolumeSnapshots() []*ExternalVolumeSnapshotRef {
 		return x.ExternalVolumeSnapshots
 	}
 	return nil
+}
+
+func (x *TagStatus) GetReadyToUse() bool {
+	if x != nil {
+		return x.ReadyToUse
+	}
+	return false
+}
+
+func (x *TagStatus) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
 }
 
 // ExternalVolumeSnapshotRef identifies a managed ExternalVolumeSnapshot owned
@@ -3394,8 +3424,7 @@ func (x *Tag) GetSourceActor() *ObjectRef {
 // ExternalVolumeSnapshot is an atespace-scoped record of a point-in-time copy
 // of one external volume. Identity is `metadata.atespace` and `metadata.name`.
 // It is read-only: CreateTag creates managed snapshots and DeleteTag deletes
-// them. An atespace cannot be deleted while it holds an ExternalVolumeSnapshot,
-// and DeleteTag fails with `FAILED_PRECONDITION` while a tag owns snapshots.
+// them. An atespace cannot be deleted while it holds an ExternalVolumeSnapshot.
 //
 // +ate:preview=ExternalVolumes
 // +k8s:validation-gen=true
@@ -5393,7 +5422,13 @@ type ExternalVolumeSource struct {
 	//
 	// +k8s:optional
 	// +k8s:unionMember
-	Template      *ExternalVolumeTemplate `protobuf:"bytes,1,opt,name=template,proto3" json:"template,omitempty"`
+	Template *ExternalVolumeTemplate `protobuf:"bytes,1,opt,name=template,proto3" json:"template,omitempty"`
+	// `snapshot_on_tag` controls whether CreateTag snapshots this volume by
+	// default. Defaults to false. Overridden when
+	// `CreateTagRequest.external_volumes` is specified.
+	//
+	// +k8s:optional
+	SnapshotOnTag bool `protobuf:"varint,3,opt,name=snapshot_on_tag,json=snapshotOnTag,proto3" json:"snapshot_on_tag,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5433,6 +5468,13 @@ func (x *ExternalVolumeSource) GetTemplate() *ExternalVolumeTemplate {
 		return x.Template
 	}
 	return nil
+}
+
+func (x *ExternalVolumeSource) GetSnapshotOnTag() bool {
+	if x != nil {
+		return x.SnapshotOnTag
+	}
+	return false
 }
 
 // ImageVolumeSource mounts the contents of an OCI image, read-only. The
@@ -8757,9 +8799,21 @@ type CreateTagRequest struct {
 	// ignored on write.
 	//
 	// +k8s:required
-	Tag           *Tag `protobuf:"bytes,1,opt,name=tag,proto3" json:"tag,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Tag *Tag `protobuf:"bytes,1,opt,name=tag,proto3" json:"tag,omitempty"`
+	// Optional override of template volume names to snapshot (at most 32).
+	// When omitted, CreateTag snapshots volumes with
+	// `ExternalVolumeSource.snapshot_on_tag = true` (defaults to false, so none).
+	// When specified, only the listed volumes are snapshotted.
+	//
+	// +ate:preview=ExternalVolumes
+	// +k8s:ifDisabled(ExternalVolumes)=+k8s:forbidden
+	// +k8s:optional
+	// +k8s:maxItems=32
+	// +k8s:listType=set
+	// +k8s:eachVal=+k8s:format=k8s-short-name
+	ExternalVolumes []string `protobuf:"bytes,2,rep,name=external_volumes,json=externalVolumes,proto3" json:"external_volumes,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *CreateTagRequest) Reset() {
@@ -8795,6 +8849,13 @@ func (*CreateTagRequest) Descriptor() ([]byte, []int) {
 func (x *CreateTagRequest) GetTag() *Tag {
 	if x != nil {
 		return x.Tag
+	}
+	return nil
+}
+
+func (x *CreateTagRequest) GetExternalVolumes() []string {
+	if x != nil {
+		return x.ExternalVolumes
 	}
 	return nil
 }
@@ -13958,11 +14019,14 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x0fsandbox_runtime\x18\t \x01(\v2(.substrate.ateapi.v1.ActorSandboxRuntimeR\x0esandboxRuntime\x12(\n" +
 	"\x10worker_spiffe_id\x18\n" +
 	" \x01(\tR\x0eworkerSpiffeId\x120\n" +
-	"\x14actor_activation_uid\x18\v \x01(\tR\x12actorActivationUid\"\xe0\x01\n" +
+	"\x14actor_activation_uid\x18\v \x01(\tR\x12actorActivationUid\"\xa7\x02\n" +
 	"\tTagStatus\x129\n" +
 	"\bsnapshot\x18\x01 \x01(\v2\x1d.substrate.ateapi.v1.SnapshotR\bsnapshot\x12,\n" +
 	"\x12actor_template_uid\x18\x02 \x01(\tR\x10actorTemplateUid\x12j\n" +
-	"\x19external_volume_snapshots\x18\x03 \x03(\v2..substrate.ateapi.v1.ExternalVolumeSnapshotRefR\x17externalVolumeSnapshots\"\x87\x01\n" +
+	"\x19external_volume_snapshots\x18\x03 \x03(\v2..substrate.ateapi.v1.ExternalVolumeSnapshotRefR\x17externalVolumeSnapshots\x12 \n" +
+	"\fready_to_use\x18\x04 \x01(\bR\n" +
+	"readyToUse\x12#\n" +
+	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\"\x87\x01\n" +
 	"\x19ExternalVolumeSnapshotRef\x12X\n" +
 	"\x18external_volume_snapshot\x18\x01 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\x16externalVolumeSnapshot\x12\x10\n" +
 	"\x03uid\x18\x02 \x01(\tR\x03uid\"\x86\x02\n" +
@@ -14092,9 +14156,10 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x0fExternalVolumesR\bexternal\x12L\n" +
 	"\vsystem_info\x18\x04 \x01(\v2+.substrate.ateapi.v1.SystemInfoVolumeSourceR\n" +
 	"systemInfo\x12<\n" +
-	"\x05image\x18\x05 \x01(\v2&.substrate.ateapi.v1.ImageVolumeSourceR\x05image\"_\n" +
+	"\x05image\x18\x05 \x01(\v2&.substrate.ateapi.v1.ImageVolumeSourceR\x05image\"\x87\x01\n" +
 	"\x14ExternalVolumeSource\x12G\n" +
-	"\btemplate\x18\x01 \x01(\v2+.substrate.ateapi.v1.ExternalVolumeTemplateR\btemplate\"1\n" +
+	"\btemplate\x18\x01 \x01(\v2+.substrate.ateapi.v1.ExternalVolumeTemplateR\btemplate\x12&\n" +
+	"\x0fsnapshot_on_tag\x18\x03 \x01(\bR\rsnapshotOnTag\"1\n" +
 	"\x11ImageVolumeSource\x12\x1c\n" +
 	"\treference\x18\x01 \x01(\tR\treference\"\x18\n" +
 	"\x16DurableDirVolumeSource\"\xad\x01\n" +
@@ -14272,9 +14337,12 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\aoptions\x18\x02 \x01(\v2 .substrate.ateapi.v1.ListOptionsR\aoptions\"h\n" +
 	"\x10ListTagsResponse\x12,\n" +
 	"\x04tags\x18\x01 \x03(\v2\x18.substrate.ateapi.v1.TagR\x04tags\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\">\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\x82\x01\n" +
 	"\x10CreateTagRequest\x12*\n" +
-	"\x03tag\x18\x01 \x01(\v2\x18.substrate.ateapi.v1.TagR\x03tag\">\n" +
+	"\x03tag\x18\x01 \x01(\v2\x18.substrate.ateapi.v1.TagR\x03tag\x12B\n" +
+	"\x10external_volumes\x18\x02 \x03(\tB\x17\x82\xb5\x18\x13\n" +
+	"\x11\n" +
+	"\x0fExternalVolumesR\x0fexternalVolumes\">\n" +
 	"\x10UpdateTagRequest\x12*\n" +
 	"\x03tag\x18\x01 \x01(\v2\x18.substrate.ateapi.v1.TagR\x03tag\"\x82\x01\n" +
 	"\x10DeleteTagRequest\x120\n" +

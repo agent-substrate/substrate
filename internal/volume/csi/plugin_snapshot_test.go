@@ -83,6 +83,11 @@ func TestPlugin_ControllerCapabilities(t *testing.T) {
 			want: volume.Capabilities{CreateDeleteSnapshot: true, ListSnapshots: true},
 		},
 		{
+			name: "create, delete, get and list",
+			caps: reportCaps(csi.ControllerServiceCapability_RPC_CREATE_DELETE_SNAPSHOT, csi.ControllerServiceCapability_RPC_GET_SNAPSHOT, csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS),
+			want: volume.Capabilities{CreateDeleteSnapshot: true, GetSnapshot: true, ListSnapshots: true},
+		},
+		{
 			name: "no snapshot support",
 			caps: reportCaps(csi.ControllerServiceCapability_RPC_CREATE_DELETE_VOLUME),
 			want: volume.Capabilities{},
@@ -92,12 +97,12 @@ func TestPlugin_ControllerCapabilities(t *testing.T) {
 			// capabilities is assumed to support everything.
 			name: "query fails",
 			caps: failCaps,
-			want: volume.Capabilities{CreateDeleteSnapshot: true, ListSnapshots: true},
+			want: volume.Capabilities{CreateDeleteSnapshot: true, GetSnapshot: true, ListSnapshots: true},
 		},
 		{
 			name: "reports nothing",
 			caps: reportCaps(),
-			want: volume.Capabilities{CreateDeleteSnapshot: true, ListSnapshots: true},
+			want: volume.Capabilities{CreateDeleteSnapshot: true, GetSnapshot: true, ListSnapshots: true},
 		},
 	}
 	for _, tt := range tests {
@@ -204,48 +209,80 @@ func TestPlugin_GetSnapshot(t *testing.T) {
 		name       string
 		caps       controllerCapsFunc
 		snapshotID string
+		getErr     error
 		listErr    error
 		// emptyList makes ListSnapshots return no entries.
 		emptyList       bool
 		wantFound       bool
 		wantErr         bool
 		wantUnsupported bool
-		wantCalls       int
-		// wantCap is whether ListSnapshots is reported afterwards.
-		wantCap bool
+		wantGetCalls    int
+		wantListCalls   int
+		// wantGetCap and wantListCap check capabilities reported afterwards.
+		wantGetCap  bool
+		wantListCap bool
 	}{
 		{
-			name:       "found",
-			caps:       reportCaps(csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS),
-			snapshotID: "snap-1",
-			wantFound:  true,
-			wantCalls:  1,
-			wantCap:    true,
+			name:          "found via GetSnapshot",
+			caps:          reportCaps(csi.ControllerServiceCapability_RPC_GET_SNAPSHOT, csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS),
+			snapshotID:    "snap-1",
+			wantFound:     true,
+			wantGetCalls:  1,
+			wantListCalls: 0,
+			wantGetCap:    true,
+			wantListCap:   true,
 		},
 		{
-			name:       "empty list is not found",
-			caps:       reportCaps(csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS),
-			snapshotID: "snap-1",
-			emptyList:  true,
-			wantCalls:  1,
-			wantCap:    true,
+			name:         "NotFound via GetSnapshot",
+			caps:         reportCaps(csi.ControllerServiceCapability_RPC_GET_SNAPSHOT),
+			snapshotID:   "snap-1",
+			getErr:       status.Error(codes.NotFound, "no such snapshot"),
+			wantGetCalls: 1,
+			wantGetCap:   true,
 		},
 		{
-			name:       "NotFound from the driver is not found",
-			caps:       reportCaps(csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS),
-			snapshotID: "snap-1",
-			listErr:    status.Error(codes.NotFound, "no such snapshot"),
-			wantCalls:  1,
-			wantCap:    true,
+			name:          "GetSnapshot Unimplemented falls back to ListSnapshots",
+			caps:          reportCaps(csi.ControllerServiceCapability_RPC_GET_SNAPSHOT, csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS),
+			snapshotID:    "snap-1",
+			getErr:        status.Error(codes.Unimplemented, "no GetSnapshot"),
+			wantFound:     true,
+			wantGetCalls:  1,
+			wantListCalls: 1,
+			wantGetCap:    false,
+			wantListCap:   true,
 		},
 		{
-			name:       "other driver errors are returned",
-			caps:       reportCaps(csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS),
-			snapshotID: "snap-1",
-			listErr:    status.Error(codes.Unavailable, "down"),
-			wantErr:    true,
-			wantCalls:  1,
-			wantCap:    true,
+			name:          "found via ListSnapshots",
+			caps:          reportCaps(csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS),
+			snapshotID:    "snap-1",
+			wantFound:     true,
+			wantListCalls: 1,
+			wantListCap:   true,
+		},
+		{
+			name:          "empty list is not found",
+			caps:          reportCaps(csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS),
+			snapshotID:    "snap-1",
+			emptyList:     true,
+			wantListCalls: 1,
+			wantListCap:   true,
+		},
+		{
+			name:          "NotFound from ListSnapshots is not found",
+			caps:          reportCaps(csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS),
+			snapshotID:    "snap-1",
+			listErr:       status.Error(codes.NotFound, "no such snapshot"),
+			wantListCalls: 1,
+			wantListCap:   true,
+		},
+		{
+			name:          "other driver errors are returned",
+			caps:          reportCaps(csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS),
+			snapshotID:    "snap-1",
+			listErr:       status.Error(codes.Unavailable, "down"),
+			wantErr:       true,
+			wantListCalls: 1,
+			wantListCap:   true,
 		},
 		{
 			name:            "unsupported without the capability",
@@ -255,28 +292,39 @@ func TestPlugin_GetSnapshot(t *testing.T) {
 			wantUnsupported: true,
 		},
 		{
-			name:            "Unimplemented is unsupported and disables the capability",
+			name:            "Unimplemented on both GetSnapshot and ListSnapshots disables both",
 			caps:            failCaps,
 			snapshotID:      "snap-1",
+			getErr:          status.Error(codes.Unimplemented, "unimplemented"),
 			listErr:         status.Error(codes.Unimplemented, "unimplemented"),
 			wantErr:         true,
 			wantUnsupported: true,
-			wantCalls:       1,
+			wantGetCalls:    1,
+			wantListCalls:   1,
 		},
 		{
-			name:    "empty ID is rejected",
-			caps:    reportCaps(csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS),
-			wantErr: true,
-			wantCap: true,
+			name:        "empty ID is rejected",
+			caps:        reportCaps(csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS),
+			wantErr:     true,
+			wantListCap: true,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var calls int
+			var getCalls, listCalls int
 			plugin := newSnapshotTestPlugin(t, &mockCSIDriver{
 				controllerGetCapabilitiesFunc: tt.caps,
+				getSnapshotFunc: func(_ context.Context, req *csi.GetSnapshotRequest) (*csi.GetSnapshotResponse, error) {
+					getCalls++
+					if tt.getErr != nil {
+						return nil, tt.getErr
+					}
+					return &csi.GetSnapshotResponse{
+						Snapshot: &csi.Snapshot{SnapshotId: req.GetSnapshotId(), ReadyToUse: true},
+					}, nil
+				},
 				listSnapshotsFunc: func(_ context.Context, req *csi.ListSnapshotsRequest) (*csi.ListSnapshotsResponse, error) {
-					calls++
+					listCalls++
 					if tt.listErr != nil {
 						return nil, tt.listErr
 					}
@@ -303,11 +351,18 @@ func TestPlugin_GetSnapshot(t *testing.T) {
 			if want := (volume.Snapshot{SnapshotID: tt.snapshotID, ReadyToUse: true}); found && snap != want {
 				t.Errorf("GetSnapshot = %+v, want %+v", snap, want)
 			}
-			if calls != tt.wantCalls {
-				t.Errorf("ListSnapshots reached the driver %d times, want %d", calls, tt.wantCalls)
+			if getCalls != tt.wantGetCalls {
+				t.Errorf("GetSnapshot reached the driver %d times, want %d", getCalls, tt.wantGetCalls)
 			}
-			if caps, _ := plugin.ControllerCapabilities(ctx); caps.ListSnapshots != tt.wantCap {
-				t.Errorf("ListSnapshots = %v afterwards, want %v", caps.ListSnapshots, tt.wantCap)
+			if listCalls != tt.wantListCalls {
+				t.Errorf("ListSnapshots reached the driver %d times, want %d", listCalls, tt.wantListCalls)
+			}
+			caps, _ := plugin.ControllerCapabilities(ctx)
+			if caps.GetSnapshot != tt.wantGetCap {
+				t.Errorf("GetSnapshot cap = %v afterwards, want %v", caps.GetSnapshot, tt.wantGetCap)
+			}
+			if caps.ListSnapshots != tt.wantListCap {
+				t.Errorf("ListSnapshots cap = %v afterwards, want %v", caps.ListSnapshots, tt.wantListCap)
 			}
 		})
 	}

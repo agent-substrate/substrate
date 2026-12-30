@@ -18,13 +18,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/resources"
+	"go.ate.dev/substrate/internal/volume"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -53,7 +60,7 @@ import (
 // dies after it leaves a pending tag and every later create under that name is
 // AlreadyExists. To retry, delete the tag, which collects whatever the failed
 // attempt stranded, and create it again.
-func (w *ActorWorkflow) TagActorSnapshot(ctx context.Context, tag *ateapi.Tag) (*ateapi.Tag, error) {
+func (w *ActorWorkflow) TagActorSnapshot(ctx context.Context, tag *ateapi.Tag, externalVolumes []string) (*ateapi.Tag, error) {
 	ctx = preview.ContextWithOptIn(ctx)
 	actorRef := resources.ActorRefFromObjectRef(tag.GetSourceActor())
 
@@ -82,12 +89,16 @@ func (w *ActorWorkflow) TagActorSnapshot(ctx context.Context, tag *ateapi.Tag) (
 	if err := w.checkTagCreatable(leaseCtx, tagRef, actorTemplate); err != nil {
 		return nil, err
 	}
+	selectedVolumes, err := resolveSelectedTagVolumes(leaseCtx, w.store, w.pluginRegistry, actor, actorTemplate, externalVolumes)
+	if err != nil {
+		return nil, err
+	}
 	// Runs before the name is taken, so a failed upload leaves no pending tag.
 	actor, err = w.ensureTagSourceSnapshotDurable(leaseCtx, actorRef, actor)
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := sourceSnapshotForTag(actorRef, actor)
+	snapshot, err := sourceSnapshotForTag(actorRef, actor, len(selectedVolumes) > 0)
 	if err != nil {
 		return nil, err
 	}
@@ -96,14 +107,35 @@ func (w *ActorWorkflow) TagActorSnapshot(ctx context.Context, tag *ateapi.Tag) (
 	if err != nil {
 		return nil, err
 	}
-	recorded, dst, err := w.ensureTagSnapshotRecorded(leaseCtx, reserved, actorTemplate, snapshot)
+	current := reserved
+	recordFailure := func(opErr error) (*ateapi.Tag, error) {
+		w.recordTagError(leaseCtx, current, opErr)
+		return nil, opErr
+	}
+	recorded, dst, err := w.ensureTagSnapshotRecorded(leaseCtx, current, actorTemplate, snapshot)
 	if err != nil {
-		return nil, err
+		return recordFailure(err)
 	}
-	if err := w.ensureTagSnapshotCopied(leaseCtx, recorded, snapshot, dst); err != nil {
-		return nil, err
+	current = recorded
+	if err := w.ensureTagSnapshotCopied(leaseCtx, current, snapshot, dst); err != nil {
+		return recordFailure(err)
 	}
-	return w.ensureTagFinalized(leaseCtx, recorded, snapshot, dst)
+	allVolumesReady := true
+	if len(selectedVolumes) > 0 {
+		updated, ready, err := w.ensureTagVolumesSnapshotted(leaseCtx, current, selectedVolumes)
+		if updated != nil {
+			current = updated
+		}
+		if err != nil {
+			return recordFailure(err)
+		}
+		allVolumesReady = ready
+	}
+	finalized, err := w.ensureTagFinalized(leaseCtx, current, snapshot, dst, allVolumesReady)
+	if err != nil {
+		return recordFailure(err)
+	}
+	return finalized, nil
 }
 
 // DeleteTag releases the external snapshot the tag owns and then removes the
@@ -140,24 +172,36 @@ func (w *ActorWorkflow) DeleteTag(ctx context.Context, tagRef resources.TagRef, 
 	if err != nil {
 		return nil, err
 	}
-	if err := w.ensureTagSnapshotReleased(ctx, tag); err != nil {
+	if err := w.ensureTagVolumeSnapshotsReleased(ctx, tag); err != nil {
+		w.recordTagError(ctx, tag, err)
 		return nil, err
 	}
-	return w.finalizeTagDeleted(ctx, tag)
+	if err := w.ensureTagSnapshotReleased(ctx, tag); err != nil {
+		w.recordTagError(ctx, tag, err)
+		return nil, err
+	}
+	deleted, err := w.finalizeTagDeleted(ctx, tag)
+	if err != nil {
+		w.recordTagError(ctx, tag, err)
+		return nil, err
+	}
+	return deleted, nil
 }
 
 // ensureTagMarkedForDeletion sets the tag's delete_time, checking precondition,
-// and returns the stored copy. Skips when a previous attempt already marked the
-// tag.
+// clears any prior error_message on retry, and returns the stored copy.
 func (w *ActorWorkflow) ensureTagMarkedForDeletion(ctx context.Context, tagRef resources.TagRef, precondition store.Precondition) (_ *ateapi.Tag, err error) {
 	ctx, done := stepSpan(ctx, "MarkTagForDeletion")
 	defer func() { err = done(err) }()
 
 	var alreadyDeleting *ateapi.Tag
 	marked, err := w.store.MarkTagForDeletion(ctx, tagRef, precondition, func(toUpdate *ateapi.Tag) error {
-		if toUpdate.GetMetadata().GetDeleteTime() != nil {
+		if toUpdate.GetMetadata().GetDeleteTime() != nil && toUpdate.GetStatus().GetErrorMessage() == "" {
 			alreadyDeleting = toUpdate
 			return errAlreadyMarked
+		}
+		if toUpdate.Status != nil {
+			toUpdate.Status.ErrorMessage = ""
 		}
 		return nil
 	})
@@ -174,9 +218,6 @@ func (w *ActorWorkflow) ensureTagMarkedForDeletion(ctx context.Context, tagRef r
 		}
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, apierror.NotFound("Tag %s not found", tagRef).WithCause(err)
-		}
-		if errors.Is(err, store.ErrFailedPrecondition) {
-			return nil, apierror.FailedPrecondition("Tag %s still owns ExternalVolumeSnapshots", tagRef).WithCause(err)
 		}
 		return nil, fmt.Errorf("while marking tag %s for deletion: %w", tagRef, err)
 	}
@@ -392,11 +433,19 @@ func promoteSnapshotError(ctx context.Context, err error) error {
 }
 
 // sourceSnapshotForTag returns the actor's latest COMPLETED external snapshot,
-// the one a tag copies.
-func sourceSnapshotForTag(actorRef resources.ActorRef, actor *ateapi.Actor) (*ateapi.Snapshot, error) {
+// the one a tag copies. When requireLatest is true (external volumes are being
+// captured), the actor's newest snapshot generation must be durable; falling
+// back to an older generation would mismatch memory and disk state.
+func sourceSnapshotForTag(actorRef resources.ActorRef, actor *ateapi.Actor, requireLatest bool) (*ateapi.Snapshot, error) {
 	snap := findLatestDurableSnapshot(actor.GetStatus(), ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED)
 	if snap == nil {
 		return nil, apierror.FailedPrecondition("Actor %s holds no external snapshot to tag", actorRef)
+	}
+	if requireLatest {
+		newest := latestSnapshot(actor.GetStatus(), func(*ateapi.Snapshot) bool { return true })
+		if newest != nil && newest.GetGeneration() != snap.GetGeneration() {
+			return nil, apierror.FailedPrecondition("Actor %s's latest snapshot (generation %d) is not durable; cannot capture external volumes against older generation %d", actorRef, newest.GetGeneration(), snap.GetGeneration())
+		}
 	}
 	// Every way an Actor comes to hold an external snapshot records the
 	// template its guest state was built under: a suspend through
@@ -515,10 +564,9 @@ func (w *ActorWorkflow) ensureTagSnapshotCopied(ctx context.Context, tag *ateapi
 	return nil
 }
 
-// ensureTagFinalized publishes the copy by marking status.snapshot COMPLETED.
-// Until this lands the tag is pending and unusable; deleting it collects any
-// partial copy.
-func (w *ActorWorkflow) ensureTagFinalized(ctx context.Context, tag *ateapi.Tag, snapshot *ateapi.Snapshot, dst resources.SnapshotURI) (_ *ateapi.Tag, err error) {
+// ensureTagFinalized publishes the copy by marking status.snapshot COMPLETED
+// and setting status.ready_to_use when all owned volume snapshots are ready.
+func (w *ActorWorkflow) ensureTagFinalized(ctx context.Context, tag *ateapi.Tag, snapshot *ateapi.Snapshot, dst resources.SnapshotURI, readyToUse bool) (_ *ateapi.Tag, err error) {
 	ctx, done := stepSpan(ctx, "FinalizeTag")
 	defer func() { err = done(err) }()
 
@@ -537,6 +585,7 @@ func (w *ActorWorkflow) ensureTagFinalized(ctx context.Context, tag *ateapi.Tag,
 	finalSnapshot.Capabilities = proto.CloneOf(snapshot.GetCapabilities())
 	stored, err := w.store.UpdateTag(ctx, tagRef, store.PreconditionFrom(tag), func(toUpdate *ateapi.Tag) error {
 		toUpdate.Status.Snapshot = finalSnapshot
+		toUpdate.Status.ReadyToUse = readyToUse
 		return nil
 	})
 	if err != nil {
@@ -549,4 +598,256 @@ func (w *ActorWorkflow) ensureTagFinalized(ctx context.Context, tag *ateapi.Tag,
 		return nil, fmt.Errorf("while finalizing tag %s: %w", tagRef, err)
 	}
 	return stored, nil
+}
+
+const (
+	maxTagErrorMessageBytes = 4096
+	recordTagErrorTimeout   = 5 * time.Second
+)
+
+func truncateTagErrorMessage(err error) string {
+	msg := strings.ToValidUTF8(err.Error(), "")
+	if len(msg) <= maxTagErrorMessageBytes {
+		return msg
+	}
+	n := maxTagErrorMessageBytes
+	for n > 0 && !utf8.RuneStart(msg[n]) {
+		n--
+	}
+	return msg[:n]
+}
+
+// recordTagError persists an operation failure on Tag.status.error_message,
+// best effort, so callers see why CreateTag or DeleteTag failed.
+func (w *ActorWorkflow) recordTagError(ctx context.Context, tag *ateapi.Tag, opErr error) {
+	if tag == nil || opErr == nil {
+		return
+	}
+	tagRef := resources.TagRefFromTag(tag)
+	msg := truncateTagErrorMessage(opErr)
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTagErrorTimeout)
+	defer cancel()
+	if _, err := w.store.UpdateTag(writeCtx, tagRef, store.PreconditionFrom(tag), func(toUpdate *ateapi.Tag) error {
+		if toUpdate.Status == nil {
+			toUpdate.Status = &ateapi.TagStatus{}
+		}
+		toUpdate.Status.ErrorMessage = msg
+		return nil
+	}); err != nil {
+		slog.WarnContext(writeCtx, "Could not record error_message on tag", slog.String("tag", tagRef.String()), slog.Any("error", err))
+	}
+}
+
+func (w *ActorWorkflow) ensureTagVolumesSnapshotted(ctx context.Context, tag *ateapi.Tag, selected []selectedTagVolume) (_ *ateapi.Tag, _ bool, err error) {
+	ctx, done := stepSpan(ctx, "SnapshotVolumes")
+	defer func() { err = done(err) }()
+
+	tagRef := resources.TagRefFromTag(tag)
+	tagUID := tag.GetMetadata().GetUid()
+	toCreate := make([]*ateapi.ExternalVolumeSnapshot, 0, len(selected))
+	for _, vol := range selected {
+		toCreate = append(toCreate, &ateapi.ExternalVolumeSnapshot{
+			Metadata: &ateapi.ResourceMetadata{
+				Atespace: tagRef.Atespace,
+				Name:     externalVolumeSnapshotName(tagUID, vol.name),
+			},
+			SourceExternalVolume: vol.externalVolumeRef.ToObjectRef(),
+			Status: &ateapi.ExternalVolumeSnapshotStatus{
+				ManagementMode: ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED,
+				Owner: &ateapi.TagOwnerRef{
+					Tag:              tagRef.ToObjectRef(),
+					TagUid:           tagUID,
+					SourceVolumeName: vol.name,
+				},
+				Csi: &ateapi.CsiVolumeSnapshotStatus{
+					DriverName: vol.driverName,
+				},
+				SourceExternalVolumeUid: vol.externalVolumeUID,
+			},
+		})
+	}
+
+	updatedTag, createdSnaps, err := w.store.RecordTagVolumeSnapshots(ctx, tagRef, store.PreconditionFrom(tag), toCreate)
+	if err != nil {
+		return nil, false, fmt.Errorf("while recording external volume snapshots for tag %s: %w", tagRef, err)
+	}
+
+	type snapResult struct {
+		ready bool
+		err   error
+	}
+	results := make([]snapResult, len(selected))
+	var wg sync.WaitGroup
+	for i, vol := range selected {
+		wg.Add(1)
+		go func(i int, vol selectedTagVolume, snap *ateapi.ExternalVolumeSnapshot) {
+			defer wg.Done()
+			plugin, release, err := w.pluginRegistry.GetPlugin(ctx, vol.driverName)
+			if err != nil {
+				results[i].err = fmt.Errorf("getting CSI plugin %q for volume %q: %w", vol.driverName, vol.name, err)
+				return
+			}
+			csiSnap, err := callCreateSnapshot(ctx, plugin, release, volume.CreateSnapshotRequest{
+				Name:           snap.GetMetadata().GetName(),
+				SourceVolumeID: vol.volumeID,
+			})
+			if err != nil {
+				results[i].err = fmt.Errorf("creating CSI snapshot for volume %q: %w", vol.name, err)
+				return
+			}
+			ready := csiSnap.ReadyToUse
+			if !vol.caps.GetSnapshot && !vol.caps.ListSnapshots {
+				ready = true
+			}
+			sizeBytes := csiSnap.SizeBytes
+			if sizeBytes < 0 {
+				sizeBytes = 0
+			}
+			snapRef := resources.ExternalVolumeSnapshotRefFromExternalVolumeSnapshot(snap)
+			// Check snapshot_id validity before storing; an invalid handle is
+			// left empty so DeleteTag can recover and delete it later.
+			candidate := proto.CloneOf(snap)
+			candidate.Status.Csi.SnapshotId = csiSnap.SnapshotID
+			candidate.Status.ReadyToUse = ready
+			candidate.Status.RestoreSizeBytes = sizeBytes
+			if errs := apivalidation.ValidateExternalVolumeSnapshotUpdate(ctx, w.gates, candidate, snap); len(errs) > 0 {
+				results[i].err = fmt.Errorf("CSI driver %q returned invalid snapshot handle for volume %q: %w", vol.driverName, vol.name, resources.ToInternalError(errs))
+				return
+			}
+			if _, err := w.store.UpdateExternalVolumeSnapshot(ctx, snapRef, store.PreconditionFrom(snap), func(toUpdate *ateapi.ExternalVolumeSnapshot) error {
+				toUpdate.Status.Csi.SnapshotId = csiSnap.SnapshotID
+				toUpdate.Status.ReadyToUse = ready
+				toUpdate.Status.RestoreSizeBytes = sizeBytes
+				return nil
+			}); err != nil {
+				results[i].err = fmt.Errorf("recording snapshot handle for volume %q: %w", vol.name, err)
+				return
+			}
+			results[i].ready = ready
+		}(i, vol, createdSnaps[i])
+	}
+	wg.Wait()
+
+	allReady := true
+	var errs []error
+	for _, r := range results {
+		if r.err != nil {
+			errs = append(errs, r.err)
+			allReady = false
+		} else if !r.ready {
+			allReady = false
+		}
+	}
+	if len(errs) > 0 {
+		return updatedTag, false, errors.Join(errs...)
+	}
+	return updatedTag, allReady, nil
+}
+
+func (w *ActorWorkflow) ensureTagVolumeSnapshotsReleased(ctx context.Context, tag *ateapi.Tag) (err error) {
+	ctx, done := stepSpan(ctx, "ReleaseTagVolumeSnapshots")
+	defer func() { err = done(err) }()
+
+	tagRef := resources.TagRefFromTag(tag)
+	snapshots, err := w.store.ListExternalVolumeSnapshotsByTag(ctx, tagRef, tag.GetMetadata().GetUid())
+	if err != nil {
+		return fmt.Errorf("while listing external volume snapshots of tag %s: %w", tagRef, err)
+	}
+	if len(snapshots) == 0 {
+		markSkipped(ctx, "the tag owns no external volume snapshots")
+		return nil
+	}
+
+	errs := make([]error, len(snapshots))
+	var wg sync.WaitGroup
+	for i, snap := range snapshots {
+		wg.Add(1)
+		go func(i int, snap *ateapi.ExternalVolumeSnapshot) {
+			defer wg.Done()
+			errs[i] = w.releaseTagVolumeSnapshot(ctx, snap)
+		}(i, snap)
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// transientSnapshotRecoveryError reports whether a CreateSnapshot recovery
+// error should fail DeleteTag for retry. ResourceExhausted is treated as final
+// per the CSI spec and design.
+func transientSnapshotRecoveryError(err error) bool {
+	switch status.Code(err) {
+	case codes.Unavailable, codes.DeadlineExceeded, codes.Aborted, codes.Canceled, codes.Unknown, codes.Internal:
+		return true
+	}
+	return false
+}
+
+func (w *ActorWorkflow) releaseTagVolumeSnapshot(ctx context.Context, snap *ateapi.ExternalVolumeSnapshot) error {
+	snapRef := resources.ExternalVolumeSnapshotRefFromExternalVolumeSnapshot(snap)
+	driverName := snap.GetStatus().GetCsi().GetDriverName()
+	snapshotID := snap.GetStatus().GetCsi().GetSnapshotId()
+
+	if w.pluginRegistry == nil {
+		return apierror.FailedPrecondition("cannot release external volume snapshot %s: no volume plugin registry configured", snapRef)
+	}
+	plugin, release, err := w.pluginRegistry.GetPlugin(ctx, driverName)
+	if err != nil {
+		return fmt.Errorf("getting CSI plugin %q for snapshot %s: %w", driverName, snapRef, err)
+	}
+	defer release()
+
+	if snapshotID == "" {
+		caps, err := plugin.ControllerCapabilities(ctx)
+		if err != nil {
+			return fmt.Errorf("checking capabilities of CSI driver %q for snapshot %s: %w", driverName, snapRef, err)
+		}
+		if caps.CreateDeleteSnapshot {
+			srcRef := resources.ExternalVolumeRefFromObjectRef(snap.GetSourceExternalVolume())
+			srcVol, err := w.store.GetExternalVolume(ctx, srcRef)
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+				slog.WarnContext(ctx, "Source ExternalVolume missing during snapshot recovery; storage snapshot may leak",
+					slog.String("snapshot", snapRef.String()), slog.String("source_external_volume", srcRef.String()))
+			case err != nil:
+				return fmt.Errorf("loading source ExternalVolume %s for snapshot %s: %w", srcRef, snapRef, err)
+			case srcVol.GetMetadata().GetUid() != snap.GetStatus().GetSourceExternalVolumeUid():
+				slog.WarnContext(ctx, "Source ExternalVolume UID mismatch during snapshot recovery; storage snapshot may leak",
+					slog.String("snapshot", snapRef.String()), slog.String("source_external_volume", srcRef.String()))
+			case srcVol.GetStatus().GetCsi().GetVolumeId() == "":
+				slog.WarnContext(ctx, "Source ExternalVolume unprovisioned during snapshot recovery; skipping",
+					slog.String("snapshot", snapRef.String()), slog.String("source_external_volume", srcRef.String()))
+			default:
+				recovered, recErr := plugin.CreateSnapshot(ctx, volume.CreateSnapshotRequest{
+					Name:           snap.GetMetadata().GetName(),
+					SourceVolumeID: srcVol.GetStatus().GetCsi().GetVolumeId(),
+				})
+				if recErr != nil {
+					if transientSnapshotRecoveryError(recErr) {
+						return fmt.Errorf("recovering snapshot handle for %s: %w", snapRef, recErr)
+					}
+					slog.WarnContext(ctx, "Snapshot handle recovery failed with final error; storage snapshot may leak",
+						slog.String("snapshot", snapRef.String()), slog.Any("error", recErr))
+				} else {
+					snapshotID = recovered.SnapshotID
+					if updated, err := w.store.UpdateExternalVolumeSnapshot(ctx, snapRef, store.PreconditionFrom(snap), func(toUpdate *ateapi.ExternalVolumeSnapshot) error {
+						toUpdate.Status.Csi.SnapshotId = snapshotID
+						return nil
+					}); err == nil {
+						snap = updated
+					}
+				}
+			}
+		}
+	}
+
+	if snapshotID != "" {
+		if err := plugin.DeleteSnapshot(ctx, snapshotID); err != nil {
+			return fmt.Errorf("deleting CSI snapshot %q for %s: %w", snapshotID, snapRef, err)
+		}
+	}
+
+	if _, err := w.store.DeleteExternalVolumeSnapshot(ctx, snapRef, store.PreconditionFrom(snap)); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return fmt.Errorf("deleting ExternalVolumeSnapshot %s: %w", snapRef, err)
+	}
+	return nil
 }

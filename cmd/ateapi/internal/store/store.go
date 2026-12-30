@@ -173,9 +173,7 @@ type Interface interface {
 	// metadata.delete_time if unset and applies mutate, if non-nil, so callers can
 	// update the tag's status. Returns ErrNotFound if missing,
 	// ErrUIDConflict/ErrVersionConflict if precondition fails or a concurrent
-	// write wins, ErrFailedPrecondition, leaving the tag unchanged, if the tag
-	// owns ExternalVolumeSnapshots, even when it is already marked, or mutate's
-	// error. The snapshot check runs before mutate.
+	// write wins, or mutate's error.
 	// Each precondition guard is optional: an unset one is not checked.
 	MarkTagForDeletion(ctx context.Context, tagRef resources.TagRef, precondition Precondition, mutate func(toUpdate *ateapi.Tag) error) (*ateapi.Tag, error)
 
@@ -199,6 +197,22 @@ type Interface interface {
 
 	// Lists snapshots in one atespace, or all atespaces when empty.
 	ListExternalVolumeSnapshots(ctx context.Context, atespace string, opts ListOptions) (ListResponse[*ateapi.ExternalVolumeSnapshot], error)
+
+	// Lists every snapshot owned by the tag with the given UID, ordered by name.
+	ListExternalVolumeSnapshotsByTag(ctx context.Context, tagRef resources.TagRef, tagUID string) ([]*ateapi.ExternalVolumeSnapshot, error)
+
+	// RecordTagVolumeSnapshots atomically inserts every managed snapshot owned
+	// by tagRef and records their references in Tag.status.external_volume_snapshots.
+	// Returns ErrNotFound if the tag is missing, ErrFailedPrecondition if
+	// snapshots is empty, the tag is marked for deletion, has no PENDING
+	// durable snapshot, already recorded snapshots, or any snapshot owner does
+	// not match tagRef, ErrUIDConflict/ErrVersionConflict if tagPrecondition
+	// fails, or ErrAlreadyExists if any snapshot name is taken.
+	RecordTagVolumeSnapshots(ctx context.Context, tagRef resources.TagRef, tagPrecondition Precondition, snapshots []*ateapi.ExternalVolumeSnapshot) (*ateapi.Tag, []*ateapi.ExternalVolumeSnapshot, error)
+
+	// Deletes and returns a snapshot. Returns ErrNotFound if missing, or
+	// ErrUIDConflict/ErrVersionConflict if precondition fails.
+	DeleteExternalVolumeSnapshot(ctx context.Context, snapshotRef resources.ExternalVolumeSnapshotRef, precondition Precondition) (*ateapi.ExternalVolumeSnapshot, error)
 
 	// UpdateExternalVolumeSnapshot performs a read-modify-write on the
 	// snapshot as UpdateTag does.

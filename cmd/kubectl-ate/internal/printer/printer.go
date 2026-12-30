@@ -366,12 +366,23 @@ func durableSnapshotStorage(snapshot *ateapi.Snapshot) *ateapi.SnapshotStorage {
 	return nil
 }
 
-// tagState reports whether a tag is usable. A tag is Pending until
-// the copy of its own snapshot lands; until then it names nothing an Actor can
-// be created from, and deleting it collects whatever the create stranded.
+// tagState derives the display state from the tag's status and metadata:
+// Failed when error_message is set, Deleting when delete_time is set,
+// Creating while durable_snapshot is not COMPLETED, Captured while the tag has
+// external volume snapshots with ready_to_use false, and Ready otherwise.
 func tagState(tag *ateapi.Tag) string {
-	if durableSnapshotStorage(tag.GetStatus().GetSnapshot()) == nil {
-		return "Pending"
+	status := tag.GetStatus()
+	if status.GetErrorMessage() != "" {
+		return "Failed"
+	}
+	if tag.GetMetadata().GetDeleteTime() != nil {
+		return "Deleting"
+	}
+	if durableSnapshotStorage(status.GetSnapshot()) == nil {
+		return "Creating"
+	}
+	if !status.GetReadyToUse() && len(status.GetExternalVolumeSnapshots()) > 0 {
+		return "Captured"
 	}
 	return "Ready"
 }
