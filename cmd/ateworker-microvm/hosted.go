@@ -109,6 +109,24 @@ func (s *AteWorkerService) hostActor(ctx context.Context, attribution resources.
 	return hosted, nil
 }
 
+// lowerActorWeightToSteady lowers the actor's cgroup cpu.weight to
+// DefaultCPUWeight before waiting on the wakeup probe.
+func (s *AteWorkerService) lowerActorWeightToSteady(ctx context.Context, leaf *cgroup.ActorLeaf) {
+	if err := leaf.SetCPUWeight(cgroup.DefaultCPUWeight); err != nil {
+		slog.WarnContext(ctx, "Could not set steady cpu.weight on actor cgroup", slog.Any("err", err))
+	}
+}
+
+// raiseActorWeightForTransition raises the actor's cgroup cpu.weight to
+// TransitionCPUWeight before checkpointing or tearing down the VM, so CH is not
+// starved by steady-state actors while pausing, writing snapshots, or shutting down.
+func (s *AteWorkerService) raiseActorWeightForTransition(ctx context.Context, actorUID string) {
+	if err := cgroup.SetActorLeafCPUWeight(actorUID, cgroup.TransitionCPUWeight); err != nil {
+		slog.WarnContext(ctx, "Could not raise actor cpu.weight for transition",
+			slog.String("actorUID", actorUID), slog.Any("err", err))
+	}
+}
+
 // cleanupSandboxState kills what is left of the actor's host processes and
 // clears its sandbox directories.
 func (s *AteWorkerService) cleanupSandboxState(ctx context.Context, actorUID string) {

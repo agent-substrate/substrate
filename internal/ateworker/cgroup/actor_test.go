@@ -19,9 +19,21 @@ package cgroup
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+// readCgroupValue returns the value last written to a cgroup interface file.
+func readCgroupValue(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, _, _ := strings.Cut(string(b), "\n")
+	return v
+}
 
 func TestCPUMax(t *testing.T) {
 	for _, tc := range []struct {
@@ -40,7 +52,7 @@ func TestCPUMax(t *testing.T) {
 	}
 }
 
-// limitLeaf writes the caps, and max for those that are unset.
+// limitLeaf writes the caps, max for those that are unset, and startup cpu.weight.
 func TestLimitLeaf(t *testing.T) {
 	for _, tc := range []struct {
 		milli, high       int64
@@ -51,7 +63,7 @@ func TestLimitLeaf(t *testing.T) {
 	} {
 		// A regular directory stands in for cgroupfs, which provides the files itself.
 		dir := t.TempDir()
-		for _, f := range []string{"cpu.max", "memory.high"} {
+		for _, f := range []string{"cpu.max", "memory.high", "cpu.weight"} {
 			if err := os.WriteFile(filepath.Join(dir, f), nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -59,11 +71,14 @@ func TestLimitLeaf(t *testing.T) {
 		if err := limitLeaf(dir, tc.milli, tc.high); err != nil {
 			t.Fatal(err)
 		}
-		if got, _ := os.ReadFile(filepath.Join(dir, "cpu.max")); string(got) != tc.wantCPU {
+		if got := readCgroupValue(t, filepath.Join(dir, "cpu.max")); got != tc.wantCPU {
 			t.Errorf("limitLeaf(%d, %d): cpu.max = %q, want %q", tc.milli, tc.high, got, tc.wantCPU)
 		}
-		if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != tc.wantHigh {
+		if got := readCgroupValue(t, filepath.Join(dir, "memory.high")); got != tc.wantHigh {
 			t.Errorf("limitLeaf(%d, %d): memory.high = %q, want %q", tc.milli, tc.high, got, tc.wantHigh)
+		}
+		if got := readCgroupValue(t, filepath.Join(dir, "cpu.weight")); got != "1000" {
+			t.Errorf("limitLeaf(%d, %d): cpu.weight = %q, want %q", tc.milli, tc.high, got, "1000")
 		}
 	}
 }
@@ -99,7 +114,7 @@ func TestOpenActorLeafReplacesALeftoverDir(t *testing.T) {
 	}
 }
 
-// Without the cpu controller there is no cpu.max; the leaf still isolates.
+// Without the cpu controller there is no cpu.max or cpu.weight; the leaf still isolates.
 func TestOpenActorLeafWithoutTheCPUController(t *testing.T) {
 	root := t.TempDir()
 	leaf, err := openActorLeaf(root, "uid-a", 500, 0)
@@ -107,8 +122,10 @@ func TestOpenActorLeafWithoutTheCPUController(t *testing.T) {
 		t.Fatalf("openActorLeaf without cpu.max: %v", err)
 	}
 	_ = leaf.Close()
-	if _, err := os.Stat(filepath.Join(root, "uid-a", "cpu.max")); !os.IsNotExist(err) {
-		t.Errorf("cpu.max was created: %v", err)
+	for _, f := range []string{"cpu.max", "cpu.weight"} {
+		if _, err := os.Stat(filepath.Join(root, "uid-a", f)); !os.IsNotExist(err) {
+			t.Errorf("%s was created: %v", f, err)
+		}
 	}
 }
 
@@ -137,23 +154,23 @@ func TestLimitLeafGrowth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != "1024" {
+	if got := readCgroupValue(t, filepath.Join(dir, "memory.high")); got != "1024" {
 		t.Errorf("memory.high = %q, want %q", got, "1024")
 	}
 	if _, err := limitLeafGrowth(root, "uid-a", 24, 4096, 0); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != "4096" {
+	if got := readCgroupValue(t, filepath.Join(dir, "memory.high")); got != "4096" {
 		t.Errorf("memory.high with a ceiling = %q, want %q", got, "4096")
 	}
 	if _, err := limitLeafGrowth(root, "uid-a", 24, 4096, 100); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != "4196" {
+	if got := readCgroupValue(t, filepath.Join(dir, "memory.high")); got != "4196" {
 		t.Errorf("memory.high with a borrow = %q, want %q", got, "4196")
 	}
 	release()
-	if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != "max" {
+	if got := readCgroupValue(t, filepath.Join(dir, "memory.high")); got != "max" {
 		t.Errorf("memory.high after release = %q, want %q", got, "max")
 	}
 	// Releasing after the leaf is gone is a no-op.
@@ -180,7 +197,7 @@ func TestLimitLeafGrowthRestoresMemoryHigh(t *testing.T) {
 		t.Fatal(err)
 	}
 	release()
-	if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != "2048" {
+	if got := readCgroupValue(t, filepath.Join(dir, "memory.high")); got != "2048" {
 		t.Errorf("memory.high after release = %q, want %q", got, "2048")
 	}
 }
@@ -221,5 +238,95 @@ func TestPodMemory(t *testing.T) {
 	}
 	if limit, unreclaimable, err := podMemory(root); err != nil || limit != 0 || unreclaimable != 0 {
 		t.Errorf("podMemory() without a limit = %d, %d, %v, want 0, 0 without reading memory.stat", limit, unreclaimable, err)
+	}
+}
+
+func TestActorLeafSetCPUWeight(t *testing.T) {
+	root := t.TempDir()
+	leaf, err := openActorLeaf(root, "uid-a", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer leaf.Close()
+
+	// A regular directory stands in for cgroupfs, which provides cpu.weight itself.
+	weightPath := filepath.Join(root, "uid-a", "cpu.weight")
+	if err := os.WriteFile(weightPath, []byte("100"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Steady (100), transition (1000), and worker max (10000) priority tiers.
+	for _, tc := range []struct {
+		w    int
+		want string
+	}{
+		{TransitionCPUWeight, "1000"},
+		{DefaultCPUWeight, "100"},
+		{MaxCPUWeight, "10000"},
+		{DefaultCPUWeight, "100"},
+	} {
+		if err := leaf.SetCPUWeight(tc.w); err != nil {
+			t.Fatalf("SetCPUWeight(%d): %v", tc.w, err)
+		}
+		if got := readCgroupValue(t, weightPath); got != tc.want {
+			t.Errorf("after SetCPUWeight(%d), cpu.weight = %q, want %q", tc.w, got, tc.want)
+		}
+	}
+
+	// Out-of-range weights are rejected without touching the file.
+	for _, bad := range []int{-1, 0, 10001} {
+		if err := leaf.SetCPUWeight(bad); err == nil {
+			t.Errorf("SetCPUWeight(%d) succeeded, want an error", bad)
+		}
+	}
+
+	// SetActorLeafCPUWeightUnder updates the leaf by name without an open handle
+	// (used on checkpoint/teardown to raise a running actor's weight).
+	if err := SetActorLeafCPUWeightUnder(root, "uid-a", TransitionCPUWeight); err != nil {
+		t.Fatalf("SetActorLeafCPUWeightUnder(1000): %v", err)
+	}
+	if got := readCgroupValue(t, weightPath); got != "1000" {
+		t.Errorf("after SetActorLeafCPUWeightUnder(1000), cpu.weight = %q, want \"1000\"", got)
+	}
+	// Missing leaf is a no-op.
+	if err := SetActorLeafCPUWeightUnder(root, "no-such-actor", TransitionCPUWeight); err != nil {
+		t.Errorf("SetActorLeafCPUWeightUnder on missing leaf: %v", err)
+	}
+	// Unsafe name is rejected.
+	if err := SetActorLeafCPUWeightUnder(root, "../escape", DefaultCPUWeight); err == nil {
+		t.Error("SetActorLeafCPUWeightUnder(../escape) succeeded, want an error")
+	}
+
+	// Missing cpu.weight (no cpu controller) is a no-op.
+	if err := os.Remove(weightPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := leaf.SetCPUWeight(500); err != nil {
+		t.Errorf("SetCPUWeight without cpu.weight: %v", err)
+	}
+}
+
+func BenchmarkActorLeafCPUWeightTransition(b *testing.B) {
+	root := b.TempDir()
+	leaf, err := openActorLeaf(root, "uid-bench", 0, 0)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer leaf.Close()
+
+	weightPath := filepath.Join(root, "uid-bench", "cpu.weight")
+	if err := os.WriteFile(weightPath, []byte("100"), 0o644); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if err := leaf.SetCPUWeight(TransitionCPUWeight); err != nil {
+			b.Fatal(err)
+		}
+		if err := leaf.SetCPUWeight(DefaultCPUWeight); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

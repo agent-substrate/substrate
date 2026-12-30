@@ -30,6 +30,7 @@ import (
 	"sync"
 	"syscall"
 
+	"go.ate.dev/substrate/internal/ateworker/cgroup"
 	"go.ate.dev/substrate/internal/ocispec"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/snapshotcache"
@@ -41,7 +42,9 @@ import (
 // charged to <uid>-_sandbox under the actor's memory limit.
 // checkpointIsolated either raises the leaf's memory.high for the checkpoint,
 // or moves the sentry into a sibling <uid>-_ckpt cgroup with
-// memory.max = "max" and cpu.max copied from <uid>-_sandbox.
+// memory.max = "max" and cpu.max copied from <uid>-_sandbox. Both paths raise
+// cpu.weight to TransitionCPUWeight during checkpointing and restore
+// DefaultCPUWeight if the sandbox stays alive.
 //
 // The cgroup that holds the cache is removed after sandbox teardown, the leaf
 // by `runsc delete` or <uid>-_ckpt. That leaves the cache charged to the
@@ -67,15 +70,17 @@ func checkpointCgroupDir(root, actorUID string) string {
 
 // isolateCheckpointCache moves the actor's sentry from its sandbox leaf into a
 // sibling <uid>-_ckpt cgroup, preserving the sandbox leaf's cpu.max so checkpoint
-// serialization remains capped to the actor's CPU limit. cacheHigh, when set,
-// is the sibling's memory.high.
+// serialization remains capped to the actor's CPU limit while raising cpu.weight
+// to TransitionCPUWeight so checkpointing is not starved by steady-state actors.
+// cacheHigh, when set, is the sibling's memory.high.
 func isolateCheckpointCache(root string, actorDirs *ateworkerpb.ActorDirs, actorUID string, cacheHigh int64) (*checkpointCgroup, error) {
 	pid, err := readSandboxPID(actorDirs)
 	if err != nil {
 		return nil, err
 	}
 
-	leaf := filepath.Join(root, ocispec.GVisorCgroupLeaf(actorUID, ocispec.SandboxID))
+	sandboxLeaf := ocispec.GVisorCgroupLeaf(actorUID, ocispec.SandboxID)
+	leaf := filepath.Join(root, sandboxLeaf)
 	if !cgroupHasPID(leaf, pid) {
 		return nil, fmt.Errorf("sandbox pid %d is not in cgroup %q", pid, leaf)
 	}
@@ -96,9 +101,19 @@ func isolateCheckpointCache(root string, actorDirs *ateworkerpb.ActorDirs, actor
 	if err := writeExisting(filepath.Join(dir, "memory.high"), high); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("while limiting cgroup %q: %w", dir, err)
 	}
+	// Raise <uid>-_ckpt before movePID so the migrating sentry never runs at
+	// default cpu.weight.
+	if err := cgroup.SetActorLeafCPUWeightUnder(root, actorUID+checkpointCgroupSuffix, cgroup.TransitionCPUWeight); err != nil {
+		slog.Debug("Failed to set cpu.weight on checkpoint cgroup", slog.String("cgroup", dir), slog.Any("err", err))
+	}
 	c := &checkpointCgroup{leaf: leaf, dir: dir, pid: pid}
 	if err := movePID(dir, pid); err != nil {
 		return nil, errors.Join(err, c.remove())
+	}
+	// Raise <uid>-_sandbox after movePID succeeds so a failed migration leaves
+	// it at DefaultCPUWeight while still boosting the gofer during checkpoint.
+	if err := cgroup.SetActorLeafCPUWeightUnder(root, sandboxLeaf, cgroup.TransitionCPUWeight); err != nil {
+		slog.Debug("Failed to set cpu.weight on sandbox cgroup", slog.String("cgroup", leaf), slog.Any("err", err))
 	}
 	return c, nil
 }
@@ -174,7 +189,13 @@ func (c *checkpointCgroup) restore() error {
 	if errors.Is(err, unix.ESRCH) {
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if werr := cgroup.SetActorLeafCPUWeightUnder(filepath.Dir(c.leaf), filepath.Base(c.leaf), cgroup.DefaultCPUWeight); werr != nil {
+		slog.Debug("Failed to restore steady cpu.weight on sandbox cgroup", slog.String("cgroup", c.leaf), slog.Any("err", werr))
+	}
+	return nil
 }
 
 // remove deletes the empty sibling cgroup, reparenting its page cache.
@@ -204,14 +225,25 @@ func truncateSnapshot(ctx context.Context, dir string) {
 	}
 }
 
+// setCheckpointLeafCPUWeight sets cpu.weight on the sandbox cgroup leaf during
+// checkpointing and logs any write error without aborting the checkpoint.
+func setCheckpointLeafCPUWeight(ctx context.Context, cgroupRoot, sandboxLeaf, actorUID string, weight int) {
+	if err := cgroup.SetActorLeafCPUWeightUnder(cgroupRoot, sandboxLeaf, weight); err != nil {
+		slog.WarnContext(ctx, "Could not set cpu.weight on sandbox cgroup",
+			slog.String("actorUID", actorUID), slog.Int("weight", weight), slog.Any("err", err))
+	}
+}
+
 // checkpointIsolated checkpoints the workload and tears it down, without
 // letting the snapshot's page cache count against the actor's memory limit.
 //
-// It does that by raising the sandbox cgroup's memory.high until the
-// checkpoint is done. When it can't (see slowCheckpointReason), it moves the
-// sentry into a temporary <uid>-_ckpt cgroup instead, which is slow.
+// It raises the sandbox cgroup's memory.high and cpu.weight until the
+// checkpoint is done. When it can't lift memory.high (see
+// slowCheckpointReason), it moves the sentry into a temporary <uid>-_ckpt
+// cgroup instead, which is slow.
 //
-// If the checkpoint fails, the sandbox keeps running under its usual limit.
+// If the checkpoint fails, the sandbox keeps running under its usual memory
+// limit and steady cpu.weight.
 //
 // cacheHigh and leafUsed come from checkpointCacheLimit.
 // waitExit waits for the sandbox to exit and reports whether it did.
@@ -225,6 +257,7 @@ func checkpointIsolated(
 	checkpoint func(context.Context) error,
 	terminate func() error,
 ) error {
+	sandboxLeaf := ocispec.GVisorCgroupLeaf(actorUID, ocispec.SandboxID)
 	var slowReason *slowCheckpointReason
 	var liftErr error
 	switch {
@@ -235,7 +268,7 @@ func checkpointIsolated(
 	case cacheHigh != 0 && leafUsed == 0:
 		slowReason = slowUsageUnknown
 	default:
-		leafDir := filepath.Join(cgroupRoot, ocispec.GVisorCgroupLeaf(actorUID, ocispec.SandboxID))
+		leafDir := filepath.Join(cgroupRoot, sandboxLeaf)
 		high := filepath.Join(leafDir, "memory.high")
 		limit := "max"
 		if cacheHigh != 0 {
@@ -246,6 +279,7 @@ func checkpointIsolated(
 			err = writeExisting(high, limit)
 		}
 		if err == nil {
+			setCheckpointLeafCPUWeight(ctx, cgroupRoot, sandboxLeaf, actorUID, cgroup.TransitionCPUWeight)
 			hosted.leaf.freezeReading()
 			err = checkpoint(ctx)
 			if err == nil && terminate() == nil {
@@ -271,12 +305,13 @@ func checkpointIsolated(
 				// The readings stay frozen.
 				return err
 			}
-			// The leaf may still be there. Its limit goes back before
-			// readings resume.
+			// The leaf may still be there. Its limit and cpu.weight go back
+			// before readings resume.
 			if rerr := writeExisting(high, hosted.memoryHigh); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
 				slog.WarnContext(ctx, "Failed to put the sandbox memory.high back after a failed checkpoint",
 					slog.String("actorUID", actorUID), slog.Any("err", rerr))
 			}
+			setCheckpointLeafCPUWeight(ctx, cgroupRoot, sandboxLeaf, actorUID, cgroup.DefaultCPUWeight)
 			hosted.leaf.thawReading()
 			return err
 		}
@@ -294,11 +329,14 @@ func checkpointIsolated(
 	if err != nil {
 		slog.WarnContext(ctx, "Checkpointing without page cache isolation",
 			slog.String("actorUID", actorUID), slog.Any("err", err))
+		setCheckpointLeafCPUWeight(ctx, cgroupRoot, sandboxLeaf, actorUID, cgroup.TransitionCPUWeight)
 	}
 	terminateOnExit := true
 	defer func() {
 		if terminateOnExit {
-			_ = terminate()
+			if terr := terminate(); terr != nil && ckptCgroup == nil {
+				setCheckpointLeafCPUWeight(ctx, cgroupRoot, sandboxLeaf, actorUID, cgroup.DefaultCPUWeight)
+			}
 		}
 		err := ckptCgroup.remove()
 		if err != nil {
@@ -321,6 +359,9 @@ func checkpointIsolated(
 			slog.WarnContext(ctx, "Failed to move the sentry back into its sandbox leaf; terminating workload",
 				slog.String("actorUID", actorUID), slog.Any("err", rerr))
 		} else {
+			if ckptCgroup == nil {
+				setCheckpointLeafCPUWeight(ctx, cgroupRoot, sandboxLeaf, actorUID, cgroup.DefaultCPUWeight)
+			}
 			terminateOnExit = false
 		}
 		return err
