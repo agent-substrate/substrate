@@ -553,7 +553,7 @@ func TestValidateTagUpdateResult(t *testing.T) {
 			},
 		},
 		{
-			name:   "tag.status.external_volume_snapshots immutable once set",
+			name: "tag.status.external_volume_snapshots immutable once set",
 			oldVal: storedTag(pending, func(tag *ateapi.Tag) {
 				tag.Status.ExternalVolumeSnapshots = []*ateapi.ExternalVolumeSnapshotRef{
 					{ExternalVolumeSnapshot: &ateapi.ObjectRef{Atespace: "ns1", Name: "snap-1"}, Uid: "11111111-1111-4111-8111-111111111111"},

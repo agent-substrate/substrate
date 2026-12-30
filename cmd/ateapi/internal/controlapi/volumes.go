@@ -270,18 +270,38 @@ func provisionActorVolumes(ctx context.Context, registry VolumePluginRegistry, c
 		if err != nil {
 			return nil, err
 		}
+		var sourceSnap *ateapi.ExternalVolumeSnapshot
+		if actor.GetSourceTag() != nil {
+			tagStore, ok := volumeStore.(tagSnapshotRestoreStore)
+			if !ok {
+				return nil, apierror.Internal("volume store does not support restoring external volumes from tag snapshots")
+			}
+			sourceSnap, err = resolveTagVolumeSnapshotForResume(ctx, tagStore, actor, volName, class.driver)
+			if err != nil {
+				return nil, err
+			}
+		}
+		sourceSnapshotID := sourceSnap.GetStatus().GetCsi().GetSnapshotId()
 		plugin, release, err := registry.GetPlugin(ctx, class.driver)
 		if err != nil {
 			return nil, apierror.FailedPrecondition("failed to get volume plugin for driver %q (ExternalVolumeClass %q): %v", class.driver, class.name, err)
 		}
-		resp, err := callCreateVolume(ctx, plugin, release, volume.CreateVolumeRequest{
-			Name:          actorVolumeID(actor.GetMetadata().GetUid(), volName),
-			CapacityBytes: specVol.GetExternal().GetTemplate().GetCapacityBytes(),
-			Parameters:    class.params,
-			MountOptions:  class.mountOptions,
+		resp, cleanupErr, err := createVolumeAndVerifySource(ctx, plugin, release, volume.CreateVolumeRequest{
+			Name:             actorVolumeID(actor.GetMetadata().GetUid(), volName),
+			CapacityBytes:    specVol.GetExternal().GetTemplate().GetCapacityBytes(),
+			Parameters:       class.params,
+			MountOptions:     class.mountOptions,
+			SourceSnapshotID: sourceSnapshotID,
 		})
 		if err != nil {
-			return nil, apierror.Internal("failed to create volume %q: %v", volName, err)
+			if errors.Is(err, errSnapshotSourceIgnored) {
+				if cleanupErr != nil {
+					slog.WarnContext(ctx, "Failed to delete volume created when driver ignored snapshot source",
+						slog.String("driver", class.driver), slog.String("volume_id", resp.VolumeID), slog.Any("error", cleanupErr))
+				}
+				return nil, apierror.FailedPrecondition("CSI driver %q ignored snapshot source %q when creating volume %q", class.driver, sourceSnapshotID, volName)
+			}
+			return nil, createVolumeError(volName, sourceSnapshotID != "", err)
 		}
 
 		csi := &ateapi.CsiVolumeStatus{
@@ -300,6 +320,10 @@ func provisionActorVolumes(ctx context.Context, registry VolumePluginRegistry, c
 				toUpdate.Status = &ateapi.ExternalVolumeStatus{}
 			}
 			toUpdate.Status.Csi = csi
+			if sourceSnap != nil {
+				toUpdate.SourceExternalVolumeSnapshot = resources.ExternalVolumeSnapshotRefFromExternalVolumeSnapshot(sourceSnap).ToObjectRef()
+				toUpdate.Status.SourceExternalVolumeSnapshotUid = sourceSnap.GetMetadata().GetUid()
+			}
 			return nil
 		})
 		if err != nil {
@@ -495,11 +519,6 @@ func detachActorVolumes(ctx context.Context, registry VolumePluginRegistry, acto
 	return errors.Join(errs...)
 }
 
-func callCreateVolume(ctx context.Context, plugin volume.VolumePluginControlPlane, release func(), req volume.CreateVolumeRequest) (volume.CreateVolumeResponse, error) {
-	defer release()
-	return plugin.CreateVolume(ctx, req)
-}
-
 func callDeleteVolume(ctx context.Context, plugin volume.VolumePluginControlPlane, release func(), volID string) error {
 	defer release()
 	return plugin.DeleteVolume(ctx, volID)
@@ -528,6 +547,170 @@ func callGetSnapshot(ctx context.Context, plugin volume.VolumePluginControlPlane
 func callControllerCapabilities(ctx context.Context, plugin volume.VolumePluginControlPlane, release func()) (volume.Capabilities, error) {
 	defer release()
 	return plugin.ControllerCapabilities(ctx)
+}
+
+var errSnapshotSourceIgnored = errors.New("CSI driver ignored snapshot source")
+
+func createVolumeAndVerifySource(ctx context.Context, plugin volume.VolumePluginControlPlane, release func(), req volume.CreateVolumeRequest) (volume.CreateVolumeResponse, error, error) {
+	defer release()
+	resp, err := plugin.CreateVolume(ctx, req)
+	if err != nil {
+		return volume.CreateVolumeResponse{}, nil, err
+	}
+	if req.SourceSnapshotID != "" && resp.ContentSourceSnapshotID != req.SourceSnapshotID {
+		cleanupErr := plugin.DeleteVolume(ctx, resp.VolumeID)
+		return resp, cleanupErr, errSnapshotSourceIgnored
+	}
+	return resp, nil, nil
+}
+
+type tagSnapshotRestoreStore interface {
+	GetTag(ctx context.Context, tagRef resources.TagRef) (*ateapi.Tag, error)
+	GetExternalVolumeSnapshot(ctx context.Context, ref resources.ExternalVolumeSnapshotRef) (*ateapi.ExternalVolumeSnapshot, error)
+	ListExternalVolumeSnapshotsByTag(ctx context.Context, tagRef resources.TagRef, tagUID string) ([]*ateapi.ExternalVolumeSnapshot, error)
+}
+
+// createVolumeError maps CSI CreateVolume errors per the snapshot restore design.
+func createVolumeError(volName string, fromSnapshot bool, err error) error {
+	if !fromSnapshot {
+		return apierror.Internal("failed to create volume %q: %v", volName, err)
+	}
+	switch status.Code(err) {
+	case codes.NotFound, codes.OutOfRange, codes.InvalidArgument:
+		return apierror.FailedPrecondition("failed to restore volume %q from snapshot: %v", volName, err).WithCause(err)
+	case codes.FailedPrecondition:
+		return apierror.FailedPrecondition("failed to restore volume %q from snapshot: %v", volName, err).WithCause(err)
+	case codes.Aborted:
+		return apierror.Aborted("failed to restore volume %q from snapshot: %v", volName, err).WithCause(err)
+	case codes.Unavailable:
+		return apierror.Unavailable("failed to restore volume %q from snapshot: %v", volName, err).WithCause(err)
+	case codes.DeadlineExceeded:
+		return status.Errorf(codes.DeadlineExceeded, "failed to restore volume %q from snapshot: %v", volName, err)
+	case codes.ResourceExhausted:
+		return apierror.ResourceExhausted("failed to restore volume %q from snapshot: %v", volName, err).WithCause(err)
+	default:
+		return apierror.Internal("failed to restore volume %q from snapshot: %v", volName, err).WithCause(err)
+	}
+}
+
+// resolveTagVolumeSnapshotForResume verifies Actor.source_tag against
+// Actor.status.source_tag_uid and returns the tag's ExternalVolumeSnapshot for
+// volName, or nil if the tag did not capture volName.
+func resolveTagVolumeSnapshotForResume(ctx context.Context, snapStore tagSnapshotRestoreStore, actor *ateapi.Actor, volName, wantDriver string) (*ateapi.ExternalVolumeSnapshot, error) {
+	tagRef := resources.TagRefFromObjectRef(actor.GetSourceTag())
+	tag, err := snapStore.GetTag(ctx, tagRef)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, apierror.FailedPrecondition("source Tag %s no longer exists", tagRef).WithCause(err)
+		}
+		return nil, fmt.Errorf("while reading source Tag %s: %w", tagRef, err)
+	}
+	if wantUID := actor.GetStatus().GetSourceTagUid(); wantUID != "" && tag.GetMetadata().GetUid() != wantUID {
+		return nil, apierror.FailedPrecondition("source Tag %s was recreated (uid mismatch)", tagRef)
+	}
+	if tag.GetMetadata().GetDeleteTime() != nil {
+		return nil, apierror.FailedPrecondition("source Tag %s is being deleted", tagRef)
+	}
+
+	for _, ref := range tag.GetStatus().GetExternalVolumeSnapshots() {
+		snapRef := resources.ExternalVolumeSnapshotRefFromObjectRef(ref.GetExternalVolumeSnapshot())
+		snap, err := snapStore.GetExternalVolumeSnapshot(ctx, snapRef)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, apierror.FailedPrecondition("ExternalVolumeSnapshot %s of source Tag %s not found", snapRef, tagRef).WithCause(err)
+			}
+			return nil, fmt.Errorf("while reading ExternalVolumeSnapshot %s: %w", snapRef, err)
+		}
+		if ref.GetUid() != "" && snap.GetMetadata().GetUid() != ref.GetUid() {
+			return nil, apierror.FailedPrecondition("ExternalVolumeSnapshot %s of source Tag %s was recreated (uid mismatch)", snapRef, tagRef)
+		}
+		if snap.GetStatus().GetOwner().GetSourceVolumeName() == volName {
+			csi := snap.GetStatus().GetCsi()
+			if csi.GetSnapshotId() == "" {
+				return nil, apierror.Internal("ExternalVolumeSnapshot %s has no snapshot_id", snapRef)
+			}
+			if wantDriver != "" && csi.GetDriverName() != wantDriver {
+				return nil, apierror.FailedPrecondition("ExternalVolumeSnapshot %s driver %q does not match volume %q driver %q", snapRef, csi.GetDriverName(), volName, wantDriver)
+			}
+			return snap, nil
+		}
+	}
+	return nil, nil
+}
+
+// validateTagVolumeSnapshotsForCreateActor verifies that tag is not deleting
+// and every ExternalVolumeSnapshot it owns has a handle, matches the template's
+// CSI driver, and is ready_to_use (refreshing readiness from CSI if needed).
+func validateTagVolumeSnapshotsForCreateActor(
+	ctx context.Context,
+	registry VolumePluginRegistry,
+	classes externalVolumeClassGetter,
+	snapStore tagSnapshotReadinessStore,
+	tag *ateapi.Tag,
+	template *ateapi.ActorTemplate,
+) error {
+	tagRef := resources.TagRefFromTag(tag)
+	if tag.GetMetadata().GetDeleteTime() != nil {
+		return apierror.FailedPrecondition("Tag %s is being deleted", tagRef)
+	}
+	snapshots, err := snapStore.ListExternalVolumeSnapshotsByTag(ctx, tagRef, tag.GetMetadata().GetUid())
+	if err != nil {
+		return fmt.Errorf("while listing external volume snapshots for Tag %s: %w", tagRef, err)
+	}
+	// Re-read the tag after listing so a concurrent DeleteTag that marked the
+	// tag and deleted its snapshots before the list cannot slip through.
+	latestTag, err := snapStore.GetTag(ctx, tagRef)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return apierror.FailedPrecondition("Tag %s was deleted", tagRef).WithCause(err)
+		}
+		return fmt.Errorf("while re-reading Tag %s: %w", tagRef, err)
+	}
+	if latestTag.GetMetadata().GetUid() != tag.GetMetadata().GetUid() || latestTag.GetMetadata().GetDeleteTime() != nil {
+		return apierror.FailedPrecondition("Tag %s is being deleted", tagRef)
+	}
+	if len(snapshots) == 0 {
+		return nil
+	}
+
+	templateDrivers := make(map[string]string, len(template.GetVolumes()))
+	for _, vol := range template.GetVolumes() {
+		if tmpl := vol.GetExternal().GetTemplate(); tmpl != nil {
+			class, err := resolveVolumeClass(ctx, classes, tmpl)
+			if err != nil {
+				return err
+			}
+			templateDrivers[vol.GetName()] = class.driver
+		}
+	}
+
+	for _, snap := range snapshots {
+		snapRef := resources.ExternalVolumeSnapshotRefFromExternalVolumeSnapshot(snap)
+		csi := snap.GetStatus().GetCsi()
+		if csi.GetSnapshotId() == "" {
+			return apierror.Internal("ExternalVolumeSnapshot %s has no snapshot_id", snapRef)
+		}
+		volName := snap.GetStatus().GetOwner().GetSourceVolumeName()
+		if wantDriver, ok := templateDrivers[volName]; ok && wantDriver != csi.GetDriverName() {
+			return apierror.FailedPrecondition("ExternalVolumeSnapshot %s driver %q does not match template volume %q driver %q", snapRef, csi.GetDriverName(), volName, wantDriver)
+		}
+		if !snap.GetStatus().GetReadyToUse() {
+			refreshed, err := refreshVolumeSnapshotReadiness(ctx, registry, snapStore, snap)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return apierror.FailedPrecondition("ExternalVolumeSnapshot %s no longer exists in storage", snapRef).WithCause(err)
+				}
+				return err
+			}
+			if refreshed != nil {
+				snap = refreshed
+			}
+			if !snap.GetStatus().GetReadyToUse() {
+				return apierror.FailedPrecondition("ExternalVolumeSnapshot %s for volume %q is not ready to use yet", snapRef, volName)
+			}
+		}
+	}
+	return nil
 }
 
 // externalVolumeSnapshotName derives the deterministic, <=62-char object and

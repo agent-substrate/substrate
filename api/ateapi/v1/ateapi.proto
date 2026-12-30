@@ -1286,6 +1286,16 @@ message ActorStatus {
   // +k8s:minimum=0
   // +k8s:update=NoUnset
   int32 last_assigned_generation = 7;
+
+  // `source_tag_uid` is the UID of `Actor.source_tag` at CreateActor time.
+  // Verified on first ResumeActor so a deleted and recreated tag with the
+  // same name cannot mismatch disk and memory snapshots. Immutable.
+  //
+  // +k8s:optional
+  // +k8s:format=k8s-uuid
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  string source_tag_uid = 9;
 }
 
 // ActorCrash describes the failure that moved an Actor to CRASHED.
@@ -1699,6 +1709,16 @@ message ExternalVolume {
   // +k8s:optional
   // +k8s:update=NoUnset
   ExternalVolumeStatus status = 2;
+
+  // `source_external_volume_snapshot` is the ExternalVolumeSnapshot this
+  // volume was restored from, if any. Written when the volume is provisioned
+  // on first resume, then immutable.
+  //
+  // +k8s:optional
+  // +k8s:subfield(atespace)=+k8s:required
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  ObjectRef source_external_volume_snapshot = 3;
 }
 
 // ExternalVolumeStatus is the server-managed state of an ExternalVolume.
@@ -1738,6 +1758,16 @@ message ExternalVolumeStatus {
   // +k8s:update=NoModify
   // +k8s:update=NoUnset
   string owner_actor_uid = 4;
+
+  // `source_external_volume_snapshot_uid` is the UID of
+  // `source_external_volume_snapshot` at provisioning time, to tell a reused
+  // snapshot name apart. Immutable.
+  //
+  // +k8s:optional
+  // +k8s:format=k8s-uuid
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  string source_external_volume_snapshot_uid = 5;
 }
 
 // ExternalVolumeManagementMode says who manages an ExternalVolume's storage

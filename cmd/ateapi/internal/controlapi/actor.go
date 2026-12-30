@@ -93,15 +93,6 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 	tagRef := inActor.GetSourceTag()
 	if tagRef == nil {
 		tagRef = template.GetStatus().GetGoldenSnapshotStatus().GetGoldenTag()
-	} else {
-		// NOTE: whether the ExternalVolumes gate is enabled or not, we do not
-		// support cloning from a tag that has external volumes.
-		for _, volume := range template.GetVolumes() {
-			if volume.GetExternal().GetTemplate() != nil {
-				// TODO: Permit cloning after CSI volume snapshots are supported.
-				return nil, apierror.FailedPrecondition("Tag cloning does not support ActorTemplates with external volumes")
-			}
-		}
 	}
 	var sourceTag *ateapi.Tag
 	if tagRef != nil {
@@ -132,6 +123,11 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 		if err := validateSnapshotCapableTemplateVolumes(ctx, s.pluginRegistry, s, template); err != nil {
 			return nil, err
 		}
+		if sourceTag != nil && inActor.GetSourceTag() != nil {
+			if err := validateTagVolumeSnapshotsForCreateActor(ctx, s.pluginRegistry, s, s, sourceTag, template); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	// Verify that the result is properly valid before storing it.
@@ -154,6 +150,9 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 		snap.ActorTemplateUid = sourceTag.GetStatus().GetActorTemplateUid()
 		outActor.Status.Snapshots = []*ateapi.Snapshot{snap}
 		outActor.Status.LastAssignedGeneration = 1
+		if inActor.GetSourceTag() != nil {
+			outActor.Status.SourceTagUid = sourceTag.GetMetadata().GetUid()
+		}
 	}
 	if errs := apivalidation.ValidateActorUpdate(ctx, s.gates, field.NewPath("actor"), outActor, inActor, true); len(errs) > 0 {
 		return nil, resources.ToInternalError(errs)
