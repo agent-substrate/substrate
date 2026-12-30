@@ -26,7 +26,7 @@ actors through `atenet-router` (`--storage-mode script`).
 
 | Runtime | Status |
 |---|---|
-| gVisor | Validated on Filestore. Not validated on `csi-nfs` yet |
+| gVisor | Validated on Filestore and `csi-nfs`, at a small scale |
 | microVM | Not validated yet |
 
 ## Prerequisites
