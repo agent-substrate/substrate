@@ -33,7 +33,7 @@ import controlplane
 import orchestrator
 import workers
 from testtypes import locust
-from workloads import ate_env, glutton, sweperf
+from workloads import ate_env, glutton, storage, sweperf
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -240,6 +240,8 @@ class WorkloadsTest(unittest.TestCase):
              mock.patch.object(glutton, "uninstall", side_effect=record("glutton.uninstall")) as unglut, \
              mock.patch.object(ate_env, "install", side_effect=record("ate_env.install")) as env_in, \
              mock.patch.object(ate_env, "uninstall", side_effect=record("ate_env.uninstall")) as env_out, \
+             mock.patch.object(storage, "install", side_effect=record("storage.install")) as stor_in, \
+             mock.patch.object(storage, "uninstall", side_effect=record("storage.uninstall")) as stor_out, \
              mock.patch.object(sweperf, "install", side_effect=record("sweperf.install")) as swe, \
              mock.patch.object(sweperf, "uninstall", side_effect=record("sweperf.uninstall")) as unswe, \
              mock.patch.object(workers, "install", side_effect=record("workers.install")) as pool, \
@@ -250,6 +252,8 @@ class WorkloadsTest(unittest.TestCase):
             "glutton.uninstall": [c.args[0] for c in unglut.call_args_list],
             "ate_env.install": [c.args[0] for c in env_in.call_args_list],
             "ate_env.uninstall": [c.args[0] for c in env_out.call_args_list],
+            "storage.install": [c.args[0] for c in stor_in.call_args_list],
+            "storage.uninstall": [c.args[0] for c in stor_out.call_args_list],
             "sweperf.install": [c.args[0] for c in swe.call_args_list],
             "sweperf.uninstall": [c.args[0] for c in unswe.call_args_list],
             "workers.install": [c.args[0] for c in pool.call_args_list],
@@ -314,6 +318,23 @@ class WorkloadsTest(unittest.TestCase):
         self.assertEqual(self.installed(test), {"workers.install": [test], "ate_env.install": [want_cfg]})
         self.assertEqual(self.order, ["workers.install", "ate_env.install"])
         self.assertEqual(self.calls(locust.uninstall_workloads, test), {"ate_env.uninstall": [want_cfg]})
+
+    def test_storage_stub_checks_and_installs_workers_then_storage(self):
+        cfg = {"externalVolumeClassName": "storage-bench", "actorCPU": "95m"}
+        test = entry(file="/app/tests/storage.py,/app/shapes/storage_shape.py", workloads=cfg)
+        locust.check_workloads(test)
+        self.assertEqual(self.installed(test), {"workers.install": [test], "storage.install": [cfg]})
+        self.assertEqual(self.order, ["workers.install", "storage.install"])
+        self.assertEqual(self.calls(locust.uninstall_workloads, test), {"storage.uninstall": [cfg]})
+
+    def test_storage_stub_rejects_invalid_workloads_block(self):
+        for block, want in (
+            (5, "workloads must be a mapping"),
+            ({"externalVolumeClassName": "BAD_NAME"}, "externalVolumeClassName"),
+            ({"externalVolumeClassName": "evc", "csiController": "ns/deploy"}, "unknown config"),
+        ):
+            with self.subTest(block=block), self.assertRaisesRegex(ValueError, want):
+                locust.check_workloads(entry(file="/app/tests/storage.py", workloads=block))
 
     def test_sweperf_installs_workers_then_the_selected_tasks(self):
         test = entry(file="/app/tests/sweperf.py", workloads={"tasks": ["astropy-7336"]}, workerWaitTimeout="900")

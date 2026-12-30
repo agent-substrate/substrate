@@ -40,6 +40,7 @@ import (
 	_ "go.ate.dev/substrate/internal/benchmarking/boomer/ateenv"
 	_ "go.ate.dev/substrate/internal/benchmarking/boomer/glutton"
 	_ "go.ate.dev/substrate/internal/benchmarking/boomer/resumepaused"
+	_ "go.ate.dev/substrate/internal/benchmarking/boomer/storage"
 	_ "go.ate.dev/substrate/internal/benchmarking/boomer/sweperf"
 )
 

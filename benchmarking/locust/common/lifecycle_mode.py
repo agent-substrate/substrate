@@ -24,9 +24,10 @@ def add_lifecycle_mode_arguments(parser: LocustArgumentParser) -> None:
     group.add_argument(
         "--lifecycle-mode",
         type=str,
-        default="async",
+        default=None,
         choices=["sync", "async", "none"],
         help="Lifecycle mode: 'sync' uses synchronous SuspendActor (uploads snapshot before returning); "
         "'async' uses asynchronous SuspendActor (uploads snapshot in background); "
-        "'none' keeps actors resident in memory between steps (default: async)",
+        "'none' keeps actors resident in memory between steps "
+        "(default: per user class, typically async)",
     )
