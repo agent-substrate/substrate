@@ -366,12 +366,23 @@ func durableSnapshotStorage(snapshot *ateapi.Snapshot) *ateapi.SnapshotStorage {
 	return nil
 }
 
-// tagState reports whether a tag is usable. A tag is Pending until
-// the copy of its own snapshot lands; until then it names nothing an Actor can
-// be created from, and deleting it collects whatever the create stranded.
+// tagState derives the display state from the tag's status and metadata:
+// Failed when error_message is set, Deleting when delete_time is set,
+// Creating while durable_snapshot is not COMPLETED, Captured while the tag has
+// external volume snapshots with ready_to_use false, and Ready otherwise.
 func tagState(tag *ateapi.Tag) string {
-	if durableSnapshotStorage(tag.GetStatus().GetSnapshot()) == nil {
-		return "Pending"
+	status := tag.GetStatus()
+	if status.GetErrorMessage() != "" {
+		return "Failed"
+	}
+	if tag.GetMetadata().GetDeleteTime() != nil {
+		return "Deleting"
+	}
+	if durableSnapshotStorage(status.GetSnapshot()) == nil {
+		return "Creating"
+	}
+	if !status.GetReadyToUse() && len(status.GetExternalVolumeSnapshots()) > 0 {
+		return "Captured"
 	}
 	return "Ready"
 }
@@ -421,6 +432,71 @@ func PrintExternalVolumeTo(out io.Writer, volume *ateapi.ExternalVolume, format 
 		return printProto(out, volume, format)
 	}
 	return PrintExternalVolumesTo(out, []*ateapi.ExternalVolume{volume}, format)
+}
+
+// PrintExternalVolumeSnapshotsTo prints external volume snapshots to the
+// provided writer.
+func PrintExternalVolumeSnapshotsTo(out io.Writer, snapshots []*ateapi.ExternalVolumeSnapshot, format string) error {
+	slices.SortFunc(snapshots, func(a, b *ateapi.ExternalVolumeSnapshot) int {
+		if c := cmp.Compare(a.GetMetadata().GetAtespace(), b.GetMetadata().GetAtespace()); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.GetMetadata().GetName(), b.GetMetadata().GetName())
+	})
+	switch format {
+	case "json", "yaml":
+		return printProto(out, &ateapi.ListExternalVolumeSnapshotsResponse{ExternalVolumeSnapshots: snapshots}, format)
+	case "table":
+		w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
+		fmt.Fprintln(w, "ATESPACE\tNAME\tTAG\tVOLUME\tDRIVER\tSTATE\tAGE")
+		for _, snap := range snapshots {
+			owner := snap.GetStatus().GetOwner()
+			tagName, volName := "<none>", "<none>"
+			if owner != nil {
+				if n := owner.GetTag().GetName(); n != "" {
+					tagName = n
+				}
+				if v := owner.GetSourceVolumeName(); v != "" {
+					volName = v
+				}
+			}
+			driver := snap.GetStatus().GetCsi().GetDriverName()
+			if driver == "" {
+				driver = "<none>"
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+				snap.GetMetadata().GetAtespace(), snap.GetMetadata().GetName(),
+				tagName, volName, driver,
+				externalVolumeSnapshotState(snap),
+				formatAge(snap.GetMetadata().GetCreateTime()))
+		}
+		return w.Flush()
+	default:
+		return fmt.Errorf("unsupported format %q", format)
+	}
+}
+
+// externalVolumeSnapshotState derives the display state from the snapshot's
+// status fields: Pending (no snapshot_id yet), Captured (snapshot_id set,
+// ready_to_use false), or Ready (ready_to_use true).
+func externalVolumeSnapshotState(snap *ateapi.ExternalVolumeSnapshot) string {
+	status := snap.GetStatus()
+	if status.GetCsi().GetSnapshotId() == "" {
+		return "Pending"
+	}
+	if status.GetReadyToUse() {
+		return "Ready"
+	}
+	return "Captured"
+}
+
+// PrintExternalVolumeSnapshotTo prints a single external volume snapshot to
+// the provided writer.
+func PrintExternalVolumeSnapshotTo(out io.Writer, snapshot *ateapi.ExternalVolumeSnapshot, format string) error {
+	if format == "json" || format == "yaml" {
+		return printProto(out, snapshot, format)
+	}
+	return PrintExternalVolumeSnapshotsTo(out, []*ateapi.ExternalVolumeSnapshot{snapshot}, format)
 }
 
 func sortAtespaces(atespaces []*ateapi.Atespace) {

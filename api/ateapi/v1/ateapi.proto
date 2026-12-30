@@ -128,11 +128,22 @@ service Control {
     option (method).resource = "Tag";
   }
 
-  // Delete a Tag and the external snapshot it owns. Actors created from the
-  // tag that have not yet been suspended still point at that external snapshot
-  // and become unrecoverable, so do not delete a tag while such Actors exist.
+  // Delete a Tag, its ExternalVolumeSnapshots, and the external snapshot it
+  // owns. Actors created from the tag that have not yet been suspended still
+  // point at that external snapshot and become unrecoverable, so do not delete
+  // a tag while such Actors exist.
   rpc DeleteTag(DeleteTagRequest) returns (Tag) {
     option (method).resource = "Tag";
+  }
+
+  // Get an ExternalVolumeSnapshot.
+  rpc GetExternalVolumeSnapshot(GetExternalVolumeSnapshotRequest) returns (ExternalVolumeSnapshot) {
+    option (method).resource = "ExternalVolumeSnapshot";
+  }
+
+  // List ExternalVolumeSnapshots.
+  rpc ListExternalVolumeSnapshots(ListExternalVolumeSnapshotsRequest) returns (ListExternalVolumeSnapshotsResponse) {
+    option (method).resource = "ExternalVolumeSnapshot";
   }
 
   // Get an ExternalVolume.
@@ -1275,6 +1286,16 @@ message ActorStatus {
   // +k8s:minimum=0
   // +k8s:update=NoUnset
   int32 last_assigned_generation = 7;
+
+  // `source_tag_uid` is the UID of `Actor.source_tag` at CreateActor time.
+  // Verified on first ResumeActor so a deleted and recreated tag with the
+  // same name cannot mismatch disk and memory snapshots. Immutable.
+  //
+  // +k8s:optional
+  // +k8s:format=k8s-uuid
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  string source_tag_uid = 9;
 }
 
 // ActorCrash describes the failure that moved an Actor to CRASHED.
@@ -1396,6 +1417,8 @@ message WorkerAssignment {
 // TagStatus is the server-owned state of a Tag.
 // The tag is fixed to one external snapshot once its creation completes, so
 // the rest is immutable provenance.
+//
+// +k8s:customValidation # `ready_to_use` requires a `COMPLETED` `snapshot`
 message TagStatus {
   // snapshot is the external snapshot this tag points at: the tag's own copy,
   // stored under a prefix keyed on the tag's UID. It is recorded with its
@@ -1420,6 +1443,49 @@ message TagStatus {
   // +k8s:format=k8s-uuid
   // +k8s:immutable
   string actor_template_uid = 2;
+
+  // `external_volume_snapshots` references the managed ExternalVolumeSnapshot
+  // objects owned by this tag. Written by CreateTag before taking snapshots and
+  // immutable thereafter.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=32
+  // +k8s:update=NoUnset
+  // +k8s:customValidation # once written, immutable
+  repeated ExternalVolumeSnapshotRef external_volume_snapshots = 3;
+
+  // `ready_to_use` is whether the tag is ready to seed new Actors: its own
+  // `snapshot` is `COMPLETED` and every ExternalVolumeSnapshot it owns has
+  // `ready_to_use` set (or it owns none). Never moves from true back to false.
+  //
+  // +k8s:optional
+  // +k8s:update=NoUnset
+  bool ready_to_use = 4;
+
+  // `error_message` is why creating or deleting the tag last failed. It is
+  // empty while the operation is running or succeeded, and is cleared or
+  // replaced on a DeleteTag retry.
+  //
+  // +k8s:optional
+  // +k8s:maxLength=4096
+  string error_message = 5;
+}
+
+// ExternalVolumeSnapshotRef identifies a managed ExternalVolumeSnapshot owned
+// by a Tag.
+message ExternalVolumeSnapshotRef {
+  // `external_volume_snapshot` is the managed ExternalVolumeSnapshot. Its
+  // atespace matches the tag's atespace.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef external_volume_snapshot = 1;
+
+  // `uid` is the UID of `external_volume_snapshot` at capture time.
+  //
+  // +k8s:required
+  // +k8s:format=k8s-uuid
+  string uid = 2;
 }
 
 // Tag is an Atespace-owned, stable name for one external snapshot. The
@@ -1461,6 +1527,159 @@ message Tag {
   ObjectRef source_actor = 4;
 }
 
+// ExternalVolumeSnapshot is an atespace-scoped record of a point-in-time copy
+// of one external volume. Identity is `metadata.atespace` and `metadata.name`.
+// It is read-only: CreateTag creates managed snapshots and DeleteTag deletes
+// them. An atespace cannot be deleted while it holds an ExternalVolumeSnapshot.
+//
+// +ate:preview=ExternalVolumes
+// +k8s:validation-gen=true
+// +k8s:customValidation # `source_external_volume.atespace` and `status.owner.tag.atespace` must match `metadata.atespace`, and managed snapshots require `source_external_volume`
+message ExternalVolumeSnapshot {
+  option (resource) = {
+    scope : SCOPE_ATESPACE
+    plural : "ExternalVolumeSnapshots"
+  };
+
+  // Common resource metadata: `atespace`, `name`, `uid`, `version`,
+  // timestamps.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ResourceMetadata metadata = 1;
+
+  // `source_external_volume` is the ExternalVolume this snapshot was captured
+  // from. Set when `status.management_mode` is `MANAGED`, unset when
+  // `UNMANAGED`. Immutable.
+  //
+  // +k8s:optional
+  // +k8s:subfield(atespace)=+k8s:required
+  // +k8s:immutable
+  ObjectRef source_external_volume = 2;
+
+  // Server-managed state.
+  //
+  // +k8s:required
+  // +k8s:update=NoUnset
+  ExternalVolumeSnapshotStatus status = 3;
+}
+
+// ExternalVolumeSnapshotStatus is the server-managed state of an
+// ExternalVolumeSnapshot. Readers derive the snapshot's lifecycle from these
+// fields: it is pending until `csi.snapshot_id` is recorded, captured once
+// `csi.snapshot_id` is set with `ready_to_use` false, and ready to seed new
+// volumes once `ready_to_use` is true.
+//
+// +k8s:customValidation # managed snapshots require `owner` and `source_external_volume_uid`; `ready_to_use` and `restore_size_bytes` require `csi.snapshot_id`
+message ExternalVolumeSnapshotStatus {
+  // `management_mode` says whether Substrate manages the storage snapshot.
+  // `MANAGED` snapshots are taken by CreateTag and deleted by DeleteTag.
+  // `UNMANAGED` snapshots are imported and never deleted by Substrate.
+  // Immutable.
+  //
+  // +k8s:required
+  // +k8s:minimum=1
+  // +k8s:maximum=2 # keep this in sync with the ExternalVolumeManagementMode enum
+  // +k8s:update=NoModify
+  ExternalVolumeManagementMode management_mode = 1;
+
+  // `owner` is the Tag that took and owns the snapshot. Set when
+  // `management_mode` is `MANAGED`, unset when `UNMANAGED`. Immutable.
+  //
+  // +k8s:optional
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  TagOwnerRef owner = 2;
+
+  // `csi` holds the CSI fields for this snapshot.
+  //
+  // +k8s:required
+  // +k8s:update=NoUnset
+  CsiVolumeSnapshotStatus csi = 3;
+
+  // `ready_to_use` is whether the storage system has finished the snapshot, so
+  // it can seed new volumes. It can be true only after `csi.snapshot_id` is
+  // recorded, and never moves from true back to false. For drivers without
+  // GetSnapshot or ListSnapshots, it is set to true immediately on capture.
+  //
+  // +k8s:optional
+  // +k8s:update=NoUnset
+  bool ready_to_use = 4;
+
+  // `restore_size_bytes` is the minimum size of a volume restored from the
+  // snapshot, as the driver reports it in the CSI `size_bytes` field, or 0 if
+  // unknown. Nonzero only after `csi.snapshot_id` is recorded, and does not
+  // change once nonzero.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  int64 restore_size_bytes = 5;
+
+  // `source_external_volume_uid` is the UID of `source_external_volume` at
+  // capture time, to tell a reused volume name apart. Set when
+  // `management_mode` is `MANAGED`, unset when `UNMANAGED`. Immutable.
+  //
+  // +k8s:optional
+  // +k8s:format=k8s-uuid
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  string source_external_volume_uid = 6;
+}
+
+// TagOwnerRef identifies the Tag that captured and owns an
+// ExternalVolumeSnapshot and the template volume it was captured from.
+message TagOwnerRef {
+  // `tag` is the Tag that owns the snapshot. Its atespace matches the
+  // snapshot's atespace.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef tag = 1;
+
+  // `tag_uid` is the UID of `tag`, so a snapshot is not attributed to a later
+  // tag that reuses the name.
+  //
+  // +k8s:required
+  // +k8s:format=k8s-uuid
+  string tag_uid = 2;
+
+  // `source_volume_name` is the volume name in the ActorTemplate that the
+  // snapshot was captured from.
+  //
+  // +k8s:required
+  // +k8s:format=k8s-short-name
+  string source_volume_name = 3;
+}
+
+// CsiVolumeSnapshotStatus holds the CSI fields for an ExternalVolumeSnapshot.
+message CsiVolumeSnapshotStatus {
+  // `driver_name` is the CSI driver that took the snapshot, matching
+  // `CsiVolumeStatus.driver_name`: a DNS-1123 subdomain of at most 63
+  // characters. Immutable.
+  //
+  // +k8s:required
+  // +k8s:maxLength=63
+  // +k8s:format=k8s-long-name
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  string driver_name = 1;
+
+  // `snapshot_id` is the snapshot handle returned by the storage system. For
+  // `MANAGED` snapshots, it is empty until CreateSnapshot returns or DeleteTag
+  // recovers it, and does not change once set. At most 256 bytes, with no
+  // control characters, tabs, line breaks, or surrounding whitespace.
+  //
+  // +k8s:optional
+  // +k8s:maxBytes=256
+  // +k8s:format=ate-volume-storage-id
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  // +k8s:customValidation # no tabs, line breaks or surrounding whitespace
+  string snapshot_id = 2;
+}
+
 // ExternalVolume is an atespace-scoped record of a storage volume. Identity
 // is `metadata.atespace` and `metadata.name`. It is read-only: the server
 // creates and deletes it. An atespace cannot be deleted while it holds an
@@ -1490,6 +1709,16 @@ message ExternalVolume {
   // +k8s:optional
   // +k8s:update=NoUnset
   ExternalVolumeStatus status = 2;
+
+  // `source_external_volume_snapshot` is the ExternalVolumeSnapshot this
+  // volume was restored from, if any. Written when the volume is provisioned
+  // on first resume, then immutable.
+  //
+  // +k8s:optional
+  // +k8s:subfield(atespace)=+k8s:required
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  ObjectRef source_external_volume_snapshot = 3;
 }
 
 // ExternalVolumeStatus is the server-managed state of an ExternalVolume.
@@ -1529,6 +1758,16 @@ message ExternalVolumeStatus {
   // +k8s:update=NoModify
   // +k8s:update=NoUnset
   string owner_actor_uid = 4;
+
+  // `source_external_volume_snapshot_uid` is the UID of
+  // `source_external_volume_snapshot` at provisioning time, to tell a reused
+  // snapshot name apart. Immutable.
+  //
+  // +k8s:optional
+  // +k8s:format=k8s-uuid
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  string source_external_volume_snapshot_uid = 5;
 }
 
 // ExternalVolumeManagementMode says who manages an ExternalVolume's storage
@@ -2091,6 +2330,15 @@ message ExternalVolumeSource {
   // +k8s:optional
   // +k8s:unionMember
   ExternalVolumeTemplate template = 1;
+
+  // Field 2 is reserved for ExternalVolumeSource.reference.
+
+  // `snapshot_on_tag` controls whether CreateTag snapshots this volume by
+  // default. Defaults to false. Overridden when
+  // `CreateTagRequest.external_volumes` is specified.
+  //
+  // +k8s:optional
+  bool snapshot_on_tag = 3;
 }
 
 // ImageVolumeSource mounts the contents of an OCI image, read-only. The
@@ -2976,6 +3224,20 @@ message CreateTagRequest {
   //
   // +k8s:required
   Tag tag = 1;
+
+  // Optional override of template volume names to snapshot (at most 32).
+  // When omitted, CreateTag snapshots volumes with
+  // `ExternalVolumeSource.snapshot_on_tag = true` (defaults to false, so none).
+  // When specified, only the listed volumes are snapshotted.
+  //
+  // +ate:preview=ExternalVolumes
+  // +k8s:ifDisabled(ExternalVolumes)=+k8s:forbidden
+  // +k8s:optional
+  // +k8s:maxItems=32
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:format=k8s-short-name
+  repeated string external_volumes = 2
+      [ (field).preview_gate.name = "ExternalVolumes" ];
 }
 
 // Request to update mutable fields on an existing Tag.
@@ -3003,6 +3265,38 @@ message DeleteTagRequest {
   //
   // +k8s:optional
   DeleteOptions options = 2;
+}
+
+// GetExternalVolumeSnapshotRequest identifies one ExternalVolumeSnapshot.
+message GetExternalVolumeSnapshotRequest {
+  // The snapshot to get.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef external_volume_snapshot = 1;
+}
+
+// ListExternalVolumeSnapshotsRequest selects a page of ExternalVolumeSnapshots.
+message ListExternalVolumeSnapshotsRequest {
+  // The atespace to list snapshots from. Empty lists across all atespaces.
+  //
+  // +k8s:optional
+  // +k8s:format=k8s-short-name
+  string atespace = 1;
+
+  // Pagination controls.
+  //
+  // +k8s:optional
+  ListOptions options = 2;
+}
+
+// ListExternalVolumeSnapshotsResponse is one page of ExternalVolumeSnapshots.
+message ListExternalVolumeSnapshotsResponse {
+  // The snapshots on this page.
+  repeated ExternalVolumeSnapshot external_volume_snapshots = 1;
+
+  // Pagination token for the next page. Empty if this is the last page.
+  string next_page_token = 2;
 }
 
 // GetExternalVolumeRequest identifies one ExternalVolume.

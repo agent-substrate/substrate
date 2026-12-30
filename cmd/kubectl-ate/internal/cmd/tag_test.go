@@ -99,3 +99,33 @@ func TestParseTagScope(t *testing.T) {
 		t.Fatal("parseTagScope(global) succeeded")
 	}
 }
+
+func TestCreateTagCmd_ExternalVolumesFlagValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		flagVal string
+	}{
+		{name: "empty value", flagVal: ""},
+		{name: "empty element", flagVal: "data,"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Cleanup(func() {
+				createTagExternalVolumesFlag = nil
+				createTagAtespaceFlag = ""
+				createTagActorFlag = ""
+				createTagScopeFlag = "atespace"
+			})
+			rootCmd.SetArgs([]string{
+				"create", "tag", "v1",
+				"--atespace", "team-a",
+				"--actor", "actor-1",
+				"--external-volumes=" + tt.flagVal,
+			})
+			err := rootCmd.Execute()
+			if err == nil {
+				t.Fatalf("expected error for --external-volumes=%q, got nil", tt.flagVal)
+			}
+		})
+	}
+}

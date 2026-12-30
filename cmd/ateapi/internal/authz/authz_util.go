@@ -49,37 +49,38 @@ const (
 	RoleIngressRouter    = "ingress_router"
 	RoleAPIServerSidecar = "api_server_sidecar"
 
-	RelationCanCreateAtespace       = "can_create_atespace"
-	RelationCanListAtespaces        = "can_list_atespaces"
-	RelationCanCreateActor          = "can_create_actor"
-	RelationCanListActors           = "can_list_actors"
-	RelationCanCreateActorTemplate  = "can_create_actor_template"
-	RelationCanListActorTemplates   = "can_list_actor_templates"
-	RelationCanCreateWorker         = "can_create_worker"
-	RelationCanListWorkers          = "can_list_workers"
-	RelationCanGet                  = "can_get"
-	RelationCanUseTemplate          = "can_use_template"
-	RelationCanUpdate               = "can_update"
-	RelationCanDelete               = "can_delete"
-	RelationCanResume               = "can_resume"
-	RelationCanSuspend              = "can_suspend"
-	RelationCanRevert               = "can_revert"
-	RelationCanDrain                = "can_drain"
-	RelationCanListActorAssignments = "can_list_actor_assignments"
-	RelationCanCreateAccessPolicy   = "can_create_access_policy"
-	RelationCanGetAccessPolicy      = "can_get_access_policy"
-	RelationCanUpdateAccessPolicy   = "can_update_access_policy"
-	RelationCanDeleteAccessPolicy   = "can_delete_access_policy"
-	RelationCanCreateEgressPolicy   = "can_create_egress_policy"
-	RelationCanGetEgressPolicy      = "can_get_egress_policy"
-	RelationCanUpdateEgressPolicy   = "can_update_egress_policy"
-	RelationCanDeleteEgressPolicy   = "can_delete_egress_policy"
-	RelationCanCreateTag            = "can_create_tag"
-	RelationCanListTags             = "can_list_tags"
-	RelationCanUseTag               = "can_use_tag"
-	RelationCanListExternalVolumes  = "can_list_external_volumes"
-	RelationCanMintActorJWT         = "can_mint_actor_jwt"
-	RelationCanMintActorCertificate = "can_mint_actor_certificate"
+	RelationCanCreateAtespace              = "can_create_atespace"
+	RelationCanListAtespaces               = "can_list_atespaces"
+	RelationCanCreateActor                 = "can_create_actor"
+	RelationCanListActors                  = "can_list_actors"
+	RelationCanCreateActorTemplate         = "can_create_actor_template"
+	RelationCanListActorTemplates          = "can_list_actor_templates"
+	RelationCanCreateWorker                = "can_create_worker"
+	RelationCanListWorkers                 = "can_list_workers"
+	RelationCanGet                         = "can_get"
+	RelationCanUseTemplate                 = "can_use_template"
+	RelationCanUpdate                      = "can_update"
+	RelationCanDelete                      = "can_delete"
+	RelationCanResume                      = "can_resume"
+	RelationCanSuspend                     = "can_suspend"
+	RelationCanRevert                      = "can_revert"
+	RelationCanDrain                       = "can_drain"
+	RelationCanListActorAssignments        = "can_list_actor_assignments"
+	RelationCanCreateAccessPolicy          = "can_create_access_policy"
+	RelationCanGetAccessPolicy             = "can_get_access_policy"
+	RelationCanUpdateAccessPolicy          = "can_update_access_policy"
+	RelationCanDeleteAccessPolicy          = "can_delete_access_policy"
+	RelationCanCreateEgressPolicy          = "can_create_egress_policy"
+	RelationCanGetEgressPolicy             = "can_get_egress_policy"
+	RelationCanUpdateEgressPolicy          = "can_update_egress_policy"
+	RelationCanDeleteEgressPolicy          = "can_delete_egress_policy"
+	RelationCanCreateTag                   = "can_create_tag"
+	RelationCanListTags                    = "can_list_tags"
+	RelationCanUseTag                      = "can_use_tag"
+	RelationCanListExternalVolumes         = "can_list_external_volumes"
+	RelationCanListExternalVolumeSnapshots = "can_list_external_volume_snapshots"
+	RelationCanMintActorJWT                = "can_mint_actor_jwt"
+	RelationCanMintActorCertificate        = "can_mint_actor_certificate"
 
 	RelationCanCreateCSIDriver           = "can_create_csi_driver"
 	RelationCanListCSIDrivers            = "can_list_csi_drivers"
@@ -169,6 +170,12 @@ func TagObject(atespace, name string) string {
 // ExternalVolumeObject formats an external volume as an OpenFGA object string.
 func ExternalVolumeObject(atespace, name string) string {
 	return "external_volume:" + atespacedID(atespace, name)
+}
+
+// ExternalVolumeSnapshotObject formats an external volume snapshot as an
+// OpenFGA object string.
+func ExternalVolumeSnapshotObject(atespace, name string) string {
+	return "external_volume_snapshot:" + atespacedID(atespace, name)
 }
 
 // atespacedID formats the object ID of an atespaced resource as

@@ -341,6 +341,7 @@ func RunContractTests(t *testing.T, setup func(t *testing.T) store.Interface) {
 	runActorTemplateContractTests(t, setup)
 	runTagContractTests(t, setup)
 	runExternalVolumeContractTests(t, setup)
+	runExternalVolumeSnapshotContractTests(t, setup)
 	runReferencePolicyContractTests(t, setup)
 	runLeaseContractTests(t, setup)
 	runListOptionsContractTests(t, setup)
@@ -534,6 +535,7 @@ func runListOptionsContractTests(t *testing.T, setup func(t *testing.T) store.In
 			{"actor templates", func(opts store.ListOptions) error { _, err := s.ListActorTemplates(ctx, "", opts); return err }},
 			{"tags", func(opts store.ListOptions) error { _, err := s.ListTags(ctx, "", opts); return err }},
 			{"external volumes", func(opts store.ListOptions) error { _, err := s.ListExternalVolumes(ctx, "", opts); return err }},
+			{"external volume snapshots", func(opts store.ListOptions) error { _, err := s.ListExternalVolumeSnapshots(ctx, "", opts); return err }},
 			{"usable external volumes", func(opts store.ListOptions) error {
 				_, err := s.ListUsableExternalVolumes(ctx, "team-a", opts)
 				return err
@@ -565,6 +567,7 @@ func runListOptionsContractTests(t *testing.T, setup func(t *testing.T) store.In
 			{"actor templates", func(opts store.ListOptions) error { _, err := s.ListActorTemplates(ctx, "", opts); return err }},
 			{"tags", func(opts store.ListOptions) error { _, err := s.ListTags(ctx, "", opts); return err }},
 			{"external volumes", func(opts store.ListOptions) error { _, err := s.ListExternalVolumes(ctx, "", opts); return err }},
+			{"external volume snapshots", func(opts store.ListOptions) error { _, err := s.ListExternalVolumeSnapshots(ctx, "", opts); return err }},
 			{"usable external volumes", func(opts store.ListOptions) error {
 				_, err := s.ListUsableExternalVolumes(ctx, "team-a", opts)
 				return err
@@ -1409,20 +1412,20 @@ func newTestInProgressTag(name string, actor *ateapi.Actor) *ateapi.Tag {
 	}
 }
 
+// seedSuspendedActor seeds an atespace and an actor holding a durable
+// snapshot, the precondition every tag test starts from.
+func seedSuspendedActor(t *testing.T, s store.Interface, atespace, name string) *ateapi.Actor {
+	t.Helper()
+	mustCreateAtespace(t, s, atespace)
+	actor, err := s.CreateActor(context.Background(), newTestSuspendedActor(atespace, name))
+	if err != nil {
+		t.Fatalf("CreateActor(%s/%s) failed: %v", atespace, name, err)
+	}
+	return actor
+}
+
 func runTagContractTests(t *testing.T, setup func(t *testing.T) store.Interface) {
 	t.Helper()
-
-	// seedSuspendedActor seeds an atespace and an actor holding a durable
-	// snapshot, the precondition every tag test starts from.
-	seedSuspendedActor := func(t *testing.T, s store.Interface, atespace, name string) *ateapi.Actor {
-		t.Helper()
-		mustCreateAtespace(t, s, atespace)
-		actor, err := s.CreateActor(context.Background(), newTestSuspendedActor(atespace, name))
-		if err != nil {
-			t.Fatalf("CreateActor(%s/%s) failed: %v", atespace, name, err)
-		}
-		return actor
-	}
 
 	t.Run("Tag_Lifecycle", func(t *testing.T) {
 		s := setup(t)
@@ -1998,6 +2001,180 @@ func runExternalVolumeContractTests(t *testing.T, setup func(t *testing.T) store
 		}
 		if len(global) != 6 {
 			t.Errorf("global ListExternalVolumes returned %d volumes, want 6", len(global))
+		}
+	})
+}
+
+func newTestExternalVolumeSnapshot(tag *ateapi.Tag, name, sourceVolume string) *ateapi.ExternalVolumeSnapshot {
+	md := tag.GetMetadata()
+	return &ateapi.ExternalVolumeSnapshot{
+		Metadata:             &ateapi.ResourceMetadata{Atespace: md.GetAtespace(), Name: name},
+		SourceExternalVolume: &ateapi.ObjectRef{Atespace: md.GetAtespace(), Name: "vol-" + sourceVolume},
+		Status: &ateapi.ExternalVolumeSnapshotStatus{
+			ManagementMode: ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED,
+			Owner: &ateapi.TagOwnerRef{
+				Tag:              &ateapi.ObjectRef{Atespace: md.GetAtespace(), Name: md.GetName()},
+				TagUid:           md.GetUid(),
+				SourceVolumeName: sourceVolume,
+			},
+			Csi: &ateapi.CsiVolumeSnapshotStatus{
+				DriverName: "pd.csi.storage.gke.io",
+			},
+			SourceExternalVolumeUid: "22222222-2222-4222-8222-222222222222",
+		},
+	}
+}
+
+func runExternalVolumeSnapshotContractTests(t *testing.T, setup func(t *testing.T) store.Interface) {
+	t.Helper()
+
+	t.Run("ExternalVolumeSnapshot_Lifecycle", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		actor := seedSuspendedActor(t, s, "team-a", "actor-1")
+		tag, err := s.CreateTag(ctx, newTestInProgressTag("v1", actor))
+		if err != nil {
+			t.Fatalf("CreateTag failed: %v", err)
+		}
+
+		input := newTestExternalVolumeSnapshot(tag, "snap-data", "data")
+		created, err := s.CreateExternalVolumeSnapshot(ctx, input)
+		if err != nil {
+			t.Fatalf("CreateExternalVolumeSnapshot failed: %v", err)
+		}
+		if created.GetMetadata().GetVersion() != 1 || created.GetMetadata().GetUid() == "" {
+			t.Errorf("created snapshot metadata = %v, want server-owned uid and version 1", created.GetMetadata())
+		}
+		if input.GetMetadata().GetUid() != "" || input.GetMetadata().GetVersion() != 0 {
+			t.Errorf("CreateExternalVolumeSnapshot mutated its input metadata: %v", input.GetMetadata())
+		}
+		if _, err := s.CreateExternalVolumeSnapshot(ctx, input); !errors.Is(err, store.ErrAlreadyExists) {
+			t.Errorf("duplicate CreateExternalVolumeSnapshot = %v, want ErrAlreadyExists", err)
+		}
+
+		ref := resources.ExternalVolumeSnapshotRef{Atespace: "team-a", Name: "snap-data"}
+		got, err := s.GetExternalVolumeSnapshot(ctx, ref)
+		if err != nil {
+			t.Fatalf("GetExternalVolumeSnapshot failed: %v", err)
+		}
+		if diff := cmp.Diff(created, got, protocmp.Transform()); diff != "" {
+			t.Errorf("GetExternalVolumeSnapshot mismatch (-want +got):\n%s", diff)
+		}
+		if _, err := s.GetExternalVolumeSnapshot(ctx, resources.ExternalVolumeSnapshotRef{Atespace: "team-a", Name: "missing"}); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("missing GetExternalVolumeSnapshot = %v, want ErrNotFound", err)
+		}
+
+		if _, err := s.UpdateExternalVolumeSnapshot(ctx, ref, store.Precondition{}, func(*ateapi.ExternalVolumeSnapshot) error { return nil }); !errors.Is(err, store.ErrPreconditionRequired) {
+			t.Errorf("unguarded UpdateExternalVolumeSnapshot = %v, want ErrPreconditionRequired", err)
+		}
+		if _, err := s.UpdateExternalVolumeSnapshot(ctx, ref, store.Precondition{UID: created.GetMetadata().GetUid(), Version: 99}, func(*ateapi.ExternalVolumeSnapshot) error { return nil }); !errors.Is(err, store.ErrVersionConflict) {
+			t.Errorf("stale UpdateExternalVolumeSnapshot = %v, want ErrVersionConflict", err)
+		}
+		if _, err := s.UpdateExternalVolumeSnapshot(ctx, ref, store.Precondition{UID: foreignUID, Version: 1}, func(*ateapi.ExternalVolumeSnapshot) error { return nil }); !errors.Is(err, store.ErrUIDConflict) {
+			t.Errorf("wrong UID UpdateExternalVolumeSnapshot = %v, want ErrUIDConflict", err)
+		}
+		updated, err := s.UpdateExternalVolumeSnapshot(ctx, ref, store.PreconditionFrom(created), func(snap *ateapi.ExternalVolumeSnapshot) error {
+			snap.Status.Csi.SnapshotId = "csi-snap-1"
+			snap.Status.ReadyToUse = true
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("UpdateExternalVolumeSnapshot failed: %v", err)
+		}
+		if updated.GetMetadata().GetVersion() != 2 || !updated.GetStatus().GetReadyToUse() || updated.GetStatus().GetCsi().GetSnapshotId() != "csi-snap-1" {
+			t.Errorf("UpdateExternalVolumeSnapshot = %v, want version 2 with snapshot_id and ready_to_use", updated)
+		}
+
+		if _, err := s.DeleteAtespace(ctx, "team-a", store.Precondition{}); !errors.Is(err, store.ErrFailedPrecondition) {
+			t.Errorf("DeleteAtespace with an external volume snapshot = %v, want ErrFailedPrecondition", err)
+		}
+
+		byTag, err := s.ListExternalVolumeSnapshotsByTag(ctx, resources.TagRefFromTag(tag), tag.GetMetadata().GetUid())
+		if err != nil || len(byTag) != 1 || byTag[0].GetMetadata().GetName() != "snap-data" {
+			t.Errorf("ListExternalVolumeSnapshotsByTag = %v, %v; want [snap-data]", byTag, err)
+		}
+		if _, err := s.DeleteExternalVolumeSnapshot(ctx, ref, store.PreconditionFrom(updated)); err != nil {
+			t.Fatalf("DeleteExternalVolumeSnapshot failed: %v", err)
+		}
+		if _, err := s.GetExternalVolumeSnapshot(ctx, ref); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("GetExternalVolumeSnapshot after delete = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("CreateExternalVolumeSnapshot_MissingOrDeletingTag", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		actor := seedSuspendedActor(t, s, "team-a", "actor-1")
+		tag, err := s.CreateTag(ctx, newTestInProgressTag("v1", actor))
+		if err != nil {
+			t.Fatalf("CreateTag failed: %v", err)
+		}
+
+		missingTag := proto.CloneOf(tag)
+		missingTag.Metadata.Name = "missing"
+		if _, err := s.CreateExternalVolumeSnapshot(ctx, newTestExternalVolumeSnapshot(missingTag, "snap-missing", "data")); !errors.Is(err, store.ErrFailedPrecondition) {
+			t.Errorf("CreateExternalVolumeSnapshot for missing tag = %v, want ErrFailedPrecondition", err)
+		}
+
+		if _, err := s.MarkTagForDeletion(ctx, resources.TagRefFromTag(tag), store.Precondition{}, nil); err != nil {
+			t.Fatalf("MarkTagForDeletion failed: %v", err)
+		}
+		if _, err := s.CreateExternalVolumeSnapshot(ctx, newTestExternalVolumeSnapshot(tag, "snap-deleting", "data")); !errors.Is(err, store.ErrFailedPrecondition) {
+			t.Errorf("CreateExternalVolumeSnapshot for deleting tag = %v, want ErrFailedPrecondition", err)
+		}
+	})
+
+	t.Run("ListExternalVolumeSnapshots_PaginationAndScope", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		for _, atespace := range []string{"team-a", "team-b"} {
+			actor := seedSuspendedActor(t, s, atespace, "actor-1")
+			tag, err := s.CreateTag(ctx, newTestInProgressTag("v1", actor))
+			if err != nil {
+				t.Fatalf("CreateTag(%s) failed: %v", atespace, err)
+			}
+			for i := 0; i < 3; i++ {
+				if _, err := s.CreateExternalVolumeSnapshot(ctx, newTestExternalVolumeSnapshot(tag, fmt.Sprintf("snap-%d", i), fmt.Sprintf("vol-%d", i))); err != nil {
+					t.Fatalf("CreateExternalVolumeSnapshot(%s/snap-%d) failed: %v", atespace, i, err)
+				}
+			}
+		}
+
+		var scoped []*ateapi.ExternalVolumeSnapshot
+		for token := ""; ; {
+			page, err := s.ListExternalVolumeSnapshots(ctx, "team-a", store.ListOptions{PageSize: 2, PageToken: token})
+			if err != nil {
+				t.Fatalf("scoped ListExternalVolumeSnapshots failed: %v", err)
+			}
+			scoped = append(scoped, page.Items...)
+			if page.NextPageToken == "" {
+				break
+			}
+			token = page.NextPageToken
+		}
+		if len(scoped) != 3 {
+			t.Errorf("scoped ListExternalVolumeSnapshots returned %d snapshots, want 3", len(scoped))
+		}
+		for _, snap := range scoped {
+			if snap.GetMetadata().GetAtespace() != "team-a" {
+				t.Errorf("scoped ListExternalVolumeSnapshots returned %s/%s", snap.GetMetadata().GetAtespace(), snap.GetMetadata().GetName())
+			}
+		}
+
+		var global []*ateapi.ExternalVolumeSnapshot
+		for token := ""; ; {
+			page, err := s.ListExternalVolumeSnapshots(ctx, "", store.ListOptions{PageSize: 2, PageToken: token})
+			if err != nil {
+				t.Fatalf("global ListExternalVolumeSnapshots failed: %v", err)
+			}
+			global = append(global, page.Items...)
+			if page.NextPageToken == "" {
+				break
+			}
+			token = page.NextPageToken
+		}
+		if len(global) != 6 {
+			t.Errorf("global ListExternalVolumeSnapshots returned %d snapshots, want 6", len(global))
 		}
 	})
 }
@@ -4720,6 +4897,45 @@ func runUnknownFieldContractTests(t *testing.T, setup func(t *testing.T) store.I
 			t.Fatalf("DeleteExternalVolume failed: %v", err)
 		}
 		assertPruned(t, "DeleteExternalVolume", created, deleted)
+	})
+
+	t.Run("UnknownFields_ExternalVolumeSnapshot", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		actor := seedSuspendedActor(t, s, testAtespace, "actor-1")
+		tag, err := s.CreateTag(ctx, newTestInProgressTag("v1", actor))
+		if err != nil {
+			t.Fatalf("CreateTag failed: %v", err)
+		}
+
+		snapRef := resources.ExternalVolumeSnapshotRef{Atespace: testAtespace, Name: "snap-1"}
+		snap := withUnknownField(newTestExternalVolumeSnapshot(tag, snapRef.Name, "data"))
+		withUnknownField(snap.Metadata)
+		created, err := s.CreateExternalVolumeSnapshot(ctx, snap)
+		if err != nil {
+			t.Fatalf("CreateExternalVolumeSnapshot failed: %v", err)
+		}
+
+		got, err := s.GetExternalVolumeSnapshot(ctx, snapRef)
+		if err != nil {
+			t.Fatalf("GetExternalVolumeSnapshot failed: %v", err)
+		}
+		assertPruned(t, "GetExternalVolumeSnapshot", created, got)
+
+		list, err := s.ListExternalVolumeSnapshots(ctx, testAtespace, store.ListOptions{})
+		if err != nil || len(list.Items) != 1 {
+			t.Fatalf("ListExternalVolumeSnapshots = %d items, %v; want 1", len(list.Items), err)
+		}
+		assertPruned(t, "ListExternalVolumeSnapshots", created, list.Items[0])
+
+		updated, err := s.UpdateExternalVolumeSnapshot(ctx, snapRef, store.PreconditionFrom(created), func(toUpdate *ateapi.ExternalVolumeSnapshot) error {
+			toUpdate.Status.ReadyToUse = true
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("UpdateExternalVolumeSnapshot failed: %v", err)
+		}
+		assertPruned(t, "UpdateExternalVolumeSnapshot", created, updated)
 	})
 
 	t.Run("UnknownFields_Atespace", func(t *testing.T) {

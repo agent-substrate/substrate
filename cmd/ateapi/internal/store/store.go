@@ -177,11 +177,55 @@ type Interface interface {
 	// Each precondition guard is optional: an unset one is not checked.
 	MarkTagForDeletion(ctx context.Context, tagRef resources.TagRef, precondition Precondition, mutate func(toUpdate *ateapi.Tag) error) (*ateapi.Tag, error)
 
-	// Deletes and returns a tag. Returns ErrNotFound if missing, or
+	// Deletes and returns a tag. Returns ErrNotFound if missing,
 	// ErrUIDConflict/ErrVersionConflict if precondition does not describe the
-	// tag the caller observed.
+	// tag the caller observed, or ErrFailedPrecondition if the tag still owns
+	// ExternalVolumeSnapshots.
 	// Each precondition guard is optional: an unset one is not checked.
 	DeleteTag(ctx context.Context, tagRef resources.TagRef, precondition Precondition) (*ateapi.Tag, error)
+
+	// CreateExternalVolumeSnapshot stores a new snapshot and returns it with
+	// server-assigned metadata. The input is not mutated.
+	//
+	// Returns ErrAlreadyExists if the name is taken, or ErrFailedPrecondition
+	// if status.owner.tag does not name a stored tag with status.owner.tag_uid,
+	// or names one that is being deleted or has no PENDING durable snapshot.
+	CreateExternalVolumeSnapshot(ctx context.Context, snapshot *ateapi.ExternalVolumeSnapshot) (*ateapi.ExternalVolumeSnapshot, error)
+
+	// Fetches a snapshot by reference. Returns ErrNotFound if missing.
+	GetExternalVolumeSnapshot(ctx context.Context, snapshotRef resources.ExternalVolumeSnapshotRef) (*ateapi.ExternalVolumeSnapshot, error)
+
+	// Lists snapshots in one atespace, or all atespaces when empty.
+	ListExternalVolumeSnapshots(ctx context.Context, atespace string, opts ListOptions) (ListResponse[*ateapi.ExternalVolumeSnapshot], error)
+
+	// Lists every snapshot owned by the tag with the given UID, ordered by name.
+	ListExternalVolumeSnapshotsByTag(ctx context.Context, tagRef resources.TagRef, tagUID string) ([]*ateapi.ExternalVolumeSnapshot, error)
+
+	// RecordTagVolumeSnapshots atomically inserts every managed snapshot owned
+	// by tagRef and records their references in Tag.status.external_volume_snapshots.
+	// Returns ErrNotFound if the tag is missing, ErrFailedPrecondition if
+	// snapshots is empty, the tag is marked for deletion, has no PENDING
+	// durable snapshot, already recorded snapshots, or any snapshot owner does
+	// not match tagRef, ErrUIDConflict/ErrVersionConflict if tagPrecondition
+	// fails, or ErrAlreadyExists if any snapshot name is taken.
+	RecordTagVolumeSnapshots(ctx context.Context, tagRef resources.TagRef, tagPrecondition Precondition, snapshots []*ateapi.ExternalVolumeSnapshot) (*ateapi.Tag, []*ateapi.ExternalVolumeSnapshot, error)
+
+	// Deletes and returns a snapshot. Returns ErrNotFound if missing, or
+	// ErrUIDConflict/ErrVersionConflict if precondition fails.
+	DeleteExternalVolumeSnapshot(ctx context.Context, snapshotRef resources.ExternalVolumeSnapshotRef, precondition Precondition) (*ateapi.ExternalVolumeSnapshot, error)
+
+	// UpdateExternalVolumeSnapshot performs a read-modify-write on the
+	// snapshot as UpdateTag does.
+	//
+	// Returns ErrPreconditionRequired if the precondition omits either guard,
+	// ErrNotFound if missing, ErrUIDConflict or ErrVersionConflict if the
+	// precondition no longer holds or the snapshot changed between the read
+	// and the write, or mutate's error with nothing written. Changing
+	// metadata.atespace, metadata.name, source_external_volume,
+	// status.management_mode, status.owner, status.csi.driver_name, or
+	// status.source_external_volume_uid returns ErrFailedPrecondition; edits to the
+	// other metadata fields are discarded. The store does not validate status.
+	UpdateExternalVolumeSnapshot(ctx context.Context, snapshotRef resources.ExternalVolumeSnapshotRef, precondition Precondition, mutate func(toUpdate *ateapi.ExternalVolumeSnapshot) error) (*ateapi.ExternalVolumeSnapshot, error)
 
 	// Stores a new external volume and returns the stored resource with
 	// server-assigned metadata. The input is not mutated. Returns

@@ -301,18 +301,19 @@ func TestBuild_Annotations(t *testing.T) {
 		}
 	}
 	wantResources := map[string]*model.ResourceAnnotation{
-		"Actor":               {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Actors"},
-		"EgressPolicy":        {Parents: []string{"Actor"}, Singleton: true, Plural: "EgressPolicies"},
-		"Tag":                 {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Tags"},
-		"ExternalVolume":      {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "ExternalVolumes"},
-		"ReferencePolicy":     {Parents: []string{"ExternalVolume"}, Singleton: true, Plural: "ReferencePolicies"},
-		"Atespace":            {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "Atespaces"},
-		"ActorTemplate":       {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "ActorTemplates"},
-		"CsiDriver":           {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "CsiDrivers"},
-		"ExternalVolumeClass": {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "ExternalVolumeClasses"},
-		"Worker":              {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "Workers"},
-		"ActorAssignment":     {Parents: []string{"Worker"}, Plural: "ActorAssignments"},
-		"AccessPolicy":        {Parents: []string{"Global", "Atespace"}, Singleton: true, Plural: "AccessPolicies"},
+		"Actor":                  {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Actors"},
+		"EgressPolicy":           {Parents: []string{"Actor"}, Singleton: true, Plural: "EgressPolicies"},
+		"Tag":                    {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Tags"},
+		"ExternalVolumeSnapshot": {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "ExternalVolumeSnapshots"},
+		"ExternalVolume":         {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "ExternalVolumes"},
+		"ReferencePolicy":        {Parents: []string{"ExternalVolume"}, Singleton: true, Plural: "ReferencePolicies"},
+		"Atespace":               {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "Atespaces"},
+		"ActorTemplate":          {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "ActorTemplates"},
+		"CsiDriver":              {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "CsiDrivers"},
+		"ExternalVolumeClass":    {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "ExternalVolumeClasses"},
+		"Worker":                 {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "Workers"},
+		"ActorAssignment":        {Parents: []string{"Worker"}, Plural: "ActorAssignments"},
+		"AccessPolicy":           {Parents: []string{"Global", "Atespace"}, Singleton: true, Plural: "AccessPolicies"},
 	}
 	if diff := cmp.Diff(wantResources, gotResources); diff != "" {
 		t.Errorf("resource annotations mismatch (-want +got):\n%s", diff)
@@ -341,6 +342,7 @@ func TestBuild_Annotations(t *testing.T) {
 	wantFieldGates := map[string]*model.FieldPreviewGate{
 		"ActorStatus.external_volumes":                  {Name: "ExternalVolumes", AllowWhenDisabled: true},
 		"ActorTemplate.golden_egress_policy":            {Name: "GoldenEgressPolicy"},
+		"CreateTagRequest.external_volumes":             {Name: "ExternalVolumes"},
 		"EgressRule.tcp":                                {Name: "EgressTCPHostnameRules"},
 		"HttpsRule.tls_effects":                         {Name: "EgressClientCertificates"},
 		"MintActorJwtRequest.client_certificate_sha256": {Name: "EgressClientCertificates"},

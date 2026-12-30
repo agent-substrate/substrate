@@ -42,6 +42,7 @@ func TestGetScopeBeforeConnecting(t *testing.T) {
 		{"actor templates", getActorTemplatesCmd, &getActorTemplateAtespaceFlag, &getActorTemplateAllAtespacesFlag},
 		{"tags", getTagsCmd, &getTagAtespaceFlag, &getTagAllAtespacesFlag},
 		{"external volumes", getExternalVolumesCmd, &getExternalVolumeAtespaceFlag, &getExternalVolumeAllAtespacesFlag},
+		{"external volume snapshots", getExternalVolumeSnapshotsCmd, &getExternalVolumeSnapshotAtespaceFlag, &getExternalVolumeSnapshotAllAtespacesFlag},
 	} {
 		t.Run(resource.name, func(t *testing.T) {
 			previousAtespace, previousAll := *resource.atespace, *resource.all

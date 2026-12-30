@@ -47,6 +47,7 @@ type mockCSIDriver struct {
 	nodePublishVolumeFunc         func(context.Context, *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error)
 	nodeUnpublishVolumeFunc       func(context.Context, *csi.NodeUnpublishVolumeRequest) (*csi.NodeUnpublishVolumeResponse, error)
 	createSnapshotFunc            func(context.Context, *csi.CreateSnapshotRequest) (*csi.CreateSnapshotResponse, error)
+	getSnapshotFunc               func(context.Context, *csi.GetSnapshotRequest) (*csi.GetSnapshotResponse, error)
 	listSnapshotsFunc             func(context.Context, *csi.ListSnapshotsRequest) (*csi.ListSnapshotsResponse, error)
 	deleteSnapshotFunc            func(context.Context, *csi.DeleteSnapshotRequest) (*csi.DeleteSnapshotResponse, error)
 
@@ -191,6 +192,15 @@ func (m *mockCSIDriver) CreateSnapshot(ctx context.Context, req *csi.CreateSnaps
 		SourceVolumeId: req.GetSourceVolumeId(),
 		ReadyToUse:     true,
 	}}, nil
+}
+
+func (m *mockCSIDriver) GetSnapshot(ctx context.Context, req *csi.GetSnapshotRequest) (*csi.GetSnapshotResponse, error) {
+	if m.getSnapshotFunc != nil {
+		return m.getSnapshotFunc(ctx, req)
+	}
+	return &csi.GetSnapshotResponse{
+		Snapshot: &csi.Snapshot{SnapshotId: req.GetSnapshotId(), ReadyToUse: true},
+	}, nil
 }
 
 func (m *mockCSIDriver) ListSnapshots(ctx context.Context, req *csi.ListSnapshotsRequest) (*csi.ListSnapshotsResponse, error) {

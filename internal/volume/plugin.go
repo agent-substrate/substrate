@@ -127,9 +127,11 @@ type Capabilities struct {
 	// CreateDeleteSnapshot is whether the driver can snapshot volumes. Without
 	// it, a volume it provisions can never back a tag that captures volumes.
 	CreateDeleteSnapshot bool
-	// ListSnapshots is whether the driver can report a snapshot's state after
-	// creating it. Without it, readiness can only be observed in the
-	// CreateSnapshot response.
+	// GetSnapshot is whether the driver supports the CSI GetSnapshot RPC.
+	GetSnapshot bool
+	// ListSnapshots is whether the driver can report a snapshot's state via
+	// ListSnapshots. Without GetSnapshot or ListSnapshots, readiness can only
+	// be observed in the CreateSnapshot response.
 	ListSnapshots bool
 }
 

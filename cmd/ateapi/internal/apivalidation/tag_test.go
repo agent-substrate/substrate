@@ -39,6 +39,7 @@ func TestValidateCreateTagRequest(t *testing.T) {
 	}
 	tests := []struct {
 		name      string
+		preview   bool
 		req       *ateapi.CreateTagRequest
 		wantError field.ErrorList
 	}{
@@ -184,11 +185,52 @@ func TestValidateCreateTagRequest(t *testing.T) {
 			},
 			wantError: field.ErrorList{field.Invalid(field.NewPath("tag", "scope"), nil, "").WithOrigin("minimum")},
 		},
+		{
+			name: "external_volumes rejected when preview gate off",
+			req: &ateapi.CreateTagRequest{
+				Tag:             validTag(),
+				ExternalVolumes: []string{"data"},
+			},
+			wantError: field.ErrorList{field.Forbidden(field.NewPath("external_volumes"), "")},
+		},
+		{
+			name:    "external_volumes valid with preview gate on",
+			preview: true,
+			req: &ateapi.CreateTagRequest{
+				Tag:             validTag(),
+				ExternalVolumes: []string{"data", "cache"},
+			},
+			wantError: nil,
+		},
+		{
+			name:    "external_volumes duplicate rejected",
+			preview: true,
+			req: &ateapi.CreateTagRequest{
+				Tag:             validTag(),
+				ExternalVolumes: []string{"data", "data"},
+			},
+			wantError: field.ErrorList{field.Duplicate(field.NewPath("external_volumes").Index(1), nil)},
+		},
+		{
+			name:    "external_volumes invalid name rejected",
+			preview: true,
+			req: &ateapi.CreateTagRequest{
+				Tag:             validTag(),
+				ExternalVolumes: []string{"DATA"},
+			},
+			wantError: field.ErrorList{field.Invalid(field.NewPath("external_volumes").Index(0), nil, "").WithOrigin("format=k8s-short-name")},
+		},
 	}
 	gates := preview.NewForTest(t)
+	previewGates := preview.NewForTest(t, string(preview.GateExternalVolumes))
+	previewCtx := preview.ContextWithOptIn(ctx)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateCreateTagRequest(ctx, gates, tt.req), tt.wantError)
+			c, g := ctx, gates
+			if tt.preview {
+				c, g = previewCtx, previewGates
+			}
+			assertValidateErr(t, ValidateCreateTagRequest(c, g, tt.req), tt.wantError)
 		})
 	}
 }
@@ -490,6 +532,40 @@ func TestValidateTagUpdateResult(t *testing.T) {
 			}),
 			wantError: field.ErrorList{
 				field.Invalid(tagPath.Child("status", "actor_template_uid"), nil, "").WithOrigin("immutable"),
+			},
+		},
+		{
+			name:   "tag.status.ready_to_use true on completed snapshot",
+			oldVal: storedTag(completed),
+			newVal: storedTag(completed, func(tag *ateapi.Tag) {
+				tag.Status.ReadyToUse = true
+			}),
+			wantError: nil,
+		},
+		{
+			name:   "tag.status.ready_to_use true on pending snapshot rejected",
+			oldVal: storedTag(pending),
+			newVal: storedTag(pending, func(tag *ateapi.Tag) {
+				tag.Status.ReadyToUse = true
+			}),
+			wantError: field.ErrorList{
+				field.Forbidden(tagPath.Child("status", "ready_to_use"), ""),
+			},
+		},
+		{
+			name: "tag.status.external_volume_snapshots immutable once set",
+			oldVal: storedTag(pending, func(tag *ateapi.Tag) {
+				tag.Status.ExternalVolumeSnapshots = []*ateapi.ExternalVolumeSnapshotRef{
+					{ExternalVolumeSnapshot: &ateapi.ObjectRef{Atespace: "ns1", Name: "snap-1"}, Uid: "11111111-1111-4111-8111-111111111111"},
+				}
+			}),
+			newVal: storedTag(pending, func(tag *ateapi.Tag) {
+				tag.Status.ExternalVolumeSnapshots = []*ateapi.ExternalVolumeSnapshotRef{
+					{ExternalVolumeSnapshot: &ateapi.ObjectRef{Atespace: "ns1", Name: "snap-2"}, Uid: "22222222-2222-4222-8222-222222222222"},
+				}
+			}),
+			wantError: field.ErrorList{
+				field.Invalid(tagPath.Child("status", "external_volume_snapshots"), nil, "").WithOrigin("immutable"),
 			},
 		},
 	}

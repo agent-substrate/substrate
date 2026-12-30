@@ -29,9 +29,9 @@ import (
 
 // createTestTag creates tagName over its own copy of an actor's
 // external snapshot, already finalized.
-func createTestTag(t *testing.T, s *Persistence, tagAtespace, tagName string) *ateapi.Tag {
+func createTestTag(t *testing.T, s *Persistence, tagAtespace, tagName string, mutate ...func(*ateapi.Tag)) *ateapi.Tag {
 	t.Helper()
-	tag, err := s.CreateTag(context.Background(), &ateapi.Tag{
+	input := &ateapi.Tag{
 		Metadata: &ateapi.ResourceMetadata{Atespace: tagAtespace, Name: tagName},
 		Scope:    ateapi.TagScope_TAG_SCOPE_ATESPACE,
 		Status: &ateapi.TagStatus{
@@ -45,7 +45,11 @@ func createTestTag(t *testing.T, s *Persistence, tagAtespace, tagName string) *a
 				},
 			},
 		},
-	})
+	}
+	for _, fn := range mutate {
+		fn(input)
+	}
+	tag, err := s.CreateTag(context.Background(), input)
 	if err != nil {
 		t.Fatalf("CreateTag(%s/%s) failed: %v", tagAtespace, tagName, err)
 	}

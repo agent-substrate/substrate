@@ -86,6 +86,21 @@ func ValidateCustom_UpdateTagRequest_Tag(ctx context.Context, op operation.Opera
 	return Validate_ResourceMetadata(ctx, op, fldPath.Child("metadata"), tag.Metadata, nil)
 }
 
+// ValidateCustom_TagStatus requires `snapshot` to be `COMPLETED` before
+// `ready_to_use` can be true.
+func ValidateCustom_TagStatus(_ context.Context, op operation.Operation, fldPath *field.Path, status, oldStatus *ateapi.TagStatus) field.ErrorList {
+	if !status.GetReadyToUse() {
+		return nil
+	}
+	if op.Type == operation.Update && oldStatus.GetReadyToUse() {
+		return nil
+	}
+	if status.GetSnapshot().GetDurableSnapshot().GetState() != ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED {
+		return field.ErrorList{field.Forbidden(fldPath.Child("ready_to_use"), "may not be set before snapshot is COMPLETED")}
+	}
+	return nil
+}
+
 // ValidateCustom_TagStatus_Snapshot allows an update to record status.snapshot
 // once, and then only to move its durable_snapshot from PENDING to COMPLETED. A
 // tag never moves between snapshots.
@@ -102,4 +117,26 @@ func ValidateCustom_TagStatus_Snapshot(_ context.Context, op operation.Operation
 		}
 	}
 	return field.ErrorList{field.Forbidden(fldPath, "may only change durable_snapshot.state from PENDING to COMPLETED")}
+}
+
+// ValidateCustom_TagStatus_ExternalVolumeSnapshots allows
+// status.external_volume_snapshots to be recorded once and rejects changes
+// afterward.
+func ValidateCustom_TagStatus_ExternalVolumeSnapshots(_ context.Context, op operation.Operation, fldPath *field.Path, value, oldValue []*ateapi.ExternalVolumeSnapshotRef) field.ErrorList {
+	if op.Type != operation.Update || len(oldValue) == 0 {
+		return nil
+	}
+	if len(value) == len(oldValue) {
+		same := true
+		for i := range value {
+			if !proto.Equal(value[i], oldValue[i]) {
+				same = false
+				break
+			}
+		}
+		if same {
+			return nil
+		}
+	}
+	return field.ErrorList{field.Invalid(fldPath, value, "field is immutable").WithOrigin("immutable")}
 }
