@@ -16,8 +16,12 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"io"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,7 +57,11 @@ type fakeProcessClient struct {
 	startMD      []metadata.MD
 	startRunning bool
 	startErr     error
+	startFn      func(ctx context.Context, req *ateenvv1alpha.StartProcessRequest) (*ateenvv1alpha.Process, error)
+	processID    string
+	startState   *ateenvv1alpha.ProcessState
 	exitCode     int32
+	stderrChunks [][]byte
 }
 
 func (f *fakeProcessClient) GetProcess(ctx context.Context, req *ateenvv1alpha.GetProcessRequest, _ ...grpc.CallOption) (*ateenvv1alpha.Process, error) {
@@ -78,28 +86,67 @@ func (f *fakeProcessClient) GetProcess(ctx context.Context, req *ateenvv1alpha.G
 
 func (f *fakeProcessClient) StartProcess(ctx context.Context, req *ateenvv1alpha.StartProcessRequest, _ ...grpc.CallOption) (*ateenvv1alpha.Process, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	md, _ := metadata.FromOutgoingContext(ctx)
 	f.startMD = append(f.startMD, md.Copy())
 	if vals := md.Get(atenet.TargetActorHeader); len(vals) > 0 {
 		f.targets = append(f.targets, vals[0])
 	}
 	f.commands = append(f.commands, req.GetCommand())
-	if f.startErr != nil {
-		return nil, f.startErr
+	startFn := f.startFn
+	startErr := f.startErr
+	startRunning := f.startRunning
+	processID := f.processID
+	startState := f.startState
+	exitCode := f.exitCode
+	f.mu.Unlock()
+
+	if startFn != nil {
+		return startFn(ctx, req)
+	}
+	if startErr != nil {
+		return nil, startErr
+	}
+	if processID == "" && startState == nil {
+		processID = "proc-1"
 	}
 	state := ateenvv1alpha.ProcessState_PROCESS_STATE_EXITED
-	if f.startRunning {
+	if startState != nil {
+		state = *startState
+	} else if startRunning {
 		state = ateenvv1alpha.ProcessState_PROCESS_STATE_RUNNING
 	}
 	now := time.Now()
 	return &ateenvv1alpha.Process{
-		ProcessId:  "proc-1",
+		ProcessId:  processID,
 		State:      state,
-		ExitCode:   f.exitCode,
+		ExitCode:   exitCode,
 		StartedAt:  timestamppb.New(now.Add(-50 * time.Millisecond)),
 		FinishedAt: timestamppb.New(now),
 	}, nil
+}
+
+type fakeOutputStream struct {
+	grpc.ServerStreamingClient[ateenvv1alpha.ProcessOutput]
+	chunks [][]byte
+	idx    int
+}
+
+func (s *fakeOutputStream) Recv() (*ateenvv1alpha.ProcessOutput, error) {
+	if s.idx >= len(s.chunks) {
+		return nil, io.EOF
+	}
+	c := s.chunks[s.idx]
+	s.idx++
+	return &ateenvv1alpha.ProcessOutput{
+		Output: &ateenvv1alpha.ProcessOutput_Stderr{Stderr: c},
+	}, nil
+}
+
+func (f *fakeProcessClient) StreamProcessOutput(_ context.Context, _ *ateenvv1alpha.StreamProcessOutputRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[ateenvv1alpha.ProcessOutput], error) {
+	f.mu.Lock()
+	chunks := slices.Clone(f.stderrChunks)
+	f.mu.Unlock()
+	return &fakeOutputStream{chunks: chunks}, nil
 }
 
 func TestBuiltinScriptsParse(t *testing.T) {
@@ -376,4 +423,194 @@ func TestRunGuestStepPropagatesTraceparent(t *testing.T) {
 	if ended[1].Status().Code != otelcodes.Error {
 		t.Errorf("failed step span status=%v, want %v", ended[1].Status().Code, otelcodes.Error)
 	}
+}
+
+func TestRunGuestStepGuardsAndStderrTail(t *testing.T) {
+	t.Run("empty process_id fails loudly", func(t *testing.T) {
+		stub := &fakeControlClient{}
+		rt, _, _ := newTestRuntime(t, stub, nil)
+		unspecified := ateenvv1alpha.ProcessState_PROCESS_STATE_EXITED
+		guest := &fakeProcessClient{processID: "", startState: &unspecified}
+		err := rt.runGuestStep(rt.runCtx, guest, "actor-1", scriptStep{name: "clone", command: "echo"}, nil)
+		if err == nil || !strings.Contains(err.Error(), "empty process_id") {
+			t.Fatalf("got err=%v, want empty process_id error", err)
+		}
+	})
+
+	t.Run("unexpected process state fails loudly", func(t *testing.T) {
+		stub := &fakeControlClient{}
+		rt, _, _ := newTestRuntime(t, stub, nil)
+		unspecified := ateenvv1alpha.ProcessState_PROCESS_STATE_UNSPECIFIED
+		guest := &fakeProcessClient{processID: "proc-1", startState: &unspecified}
+		err := rt.runGuestStep(rt.runCtx, guest, "actor-1", scriptStep{name: "clone", command: "echo"}, nil)
+		if err == nil || !strings.Contains(err.Error(), "unexpected state") {
+			t.Fatalf("got err=%v, want unexpected state error", err)
+		}
+	})
+
+	t.Run("non-zero exit captures truncated stderr tail", func(t *testing.T) {
+		stub := &fakeControlClient{}
+		rt, _, _ := newTestRuntime(t, stub, nil)
+		prefix := strings.Repeat("x", 250)
+		suffix := "END_OF_STDERR"
+		guest := &fakeProcessClient{
+			exitCode:     2,
+			stderrChunks: [][]byte{[]byte(prefix), []byte(suffix)},
+		}
+		err := rt.runGuestStep(rt.runCtx, guest, "actor-1", scriptStep{name: "build", command: "make"}, nil)
+		if err == nil {
+			t.Fatal("expected error for non-zero exit code")
+		}
+		if !strings.Contains(err.Error(), "exited 2") || !strings.Contains(err.Error(), suffix) {
+			t.Fatalf("err=%q, want exit code 2 and stderr tail %q", err.Error(), suffix)
+		}
+		if len(err.Error()) > 260 {
+			t.Fatalf("err too long (%d bytes), expected 200-byte stderr tail truncation", len(err.Error()))
+		}
+	})
+}
+
+func TestScriptModeRespectsDeleteConcurrencyAndBatchesCancelCleanup(t *testing.T) {
+	t.Run("normal deletes respect DeleteConcurrency", func(t *testing.T) {
+		const (
+			actors      = 6
+			deleteLimit = 2
+		)
+		var (
+			started     atomic.Int32
+			allStarted  = make(chan struct{})
+			startOnce   sync.Once
+			inFlight    atomic.Int32
+			maxInFlight atomic.Int32
+			reachedCap  = make(chan struct{})
+			release     = make(chan struct{})
+			once        sync.Once
+		)
+		stub := &fakeControlClient{
+			deleteHookFn: func(_ context.Context, _ string) error {
+				cur := inFlight.Add(1)
+				defer inFlight.Add(-1)
+				for {
+					prev := maxInFlight.Load()
+					if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				if cur == deleteLimit {
+					once.Do(func() { close(reachedCap) })
+					<-release
+				}
+				return nil
+			},
+		}
+		rt, _, _ := newTestRuntime(t, stub, map[string]any{
+			"storage_mode":               "script",
+			"storage_script":             "run noop true",
+			"storage_actors":             actors,
+			"storage_create_concurrency": actors,
+			"storage_delete_concurrency": deleteLimit,
+		})
+		guest := &fakeProcessClient{
+			startFn: func(ctx context.Context, _ *ateenvv1alpha.StartProcessRequest) (*ateenvv1alpha.Process, error) {
+				if started.Add(1) == actors {
+					startOnce.Do(func() { close(allStarted) })
+				}
+				select {
+				case <-allStarted:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return &ateenvv1alpha.Process{
+					ProcessId: "proc-1",
+					State:     ateenvv1alpha.ProcessState_PROCESS_STATE_EXITED,
+				}, nil
+			},
+		}
+		rt.dialProcessClient = func() (ateenvv1alpha.ProcessServiceClient, io.Closer, error) {
+			return guest, nil, nil
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			done <- rt.runScriptMode(rt.runCtx, rt.knobs(), retryPolicy{sleep: rt.sleep}, true, "delcap")
+		}()
+
+		select {
+		case <-reachedCap:
+			close(release)
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("runScriptMode failed early: %v", err)
+			}
+			goto check
+		case <-time.After(5 * time.Second):
+			close(release)
+			t.Fatal("timed out waiting for concurrent deletes")
+		}
+
+		if err := <-done; err != nil {
+			t.Fatalf("runScriptMode unexpected err: %v", err)
+		}
+	check:
+		if got := maxInFlight.Load(); got > deleteLimit {
+			t.Fatalf("max concurrent DeleteActor = %d, want <= %d", got, deleteLimit)
+		}
+		if len(stub.deleted) != actors {
+			t.Fatalf("deleted=%d, want %d", len(stub.deleted), actors)
+		}
+	})
+
+	t.Run("cancel cleanup batches deletes concurrently", func(t *testing.T) {
+		const actors = 4
+		var (
+			rt          *storageRuntime
+			started     atomic.Int32
+			delInFlight atomic.Int32
+			allInDelete = make(chan struct{})
+			once        sync.Once
+		)
+		stub := &fakeControlClient{
+			deleteHookFn: func(ctx context.Context, _ string) error {
+				if delInFlight.Add(1) == actors {
+					once.Do(func() { close(allInDelete) })
+				}
+				select {
+				case <-allInDelete:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+		}
+		rt, _, _ = newTestRuntime(t, stub, map[string]any{
+			"storage_mode":               "script",
+			"storage_script":             "run hold sleep 60",
+			"storage_actors":             actors,
+			"storage_create_concurrency": actors,
+			"storage_delete_concurrency": 0,
+		})
+		guest := &fakeProcessClient{
+			startFn: func(ctx context.Context, _ *ateenvv1alpha.StartProcessRequest) (*ateenvv1alpha.Process, error) {
+				if started.Add(1) == actors {
+					rt.cancelRun()
+				}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}
+		rt.dialProcessClient = func() (ateenvv1alpha.ProcessServiceClient, io.Closer, error) {
+			return guest, nil, nil
+		}
+
+		err := rt.runScriptMode(rt.runCtx, rt.knobs(), retryPolicy{sleep: rt.sleep}, true, "cancelbatch")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got err=%v, want context.Canceled", err)
+		}
+		if len(stub.deleted) != actors {
+			t.Fatalf("deleted=%d, want %d (cancel cleanup must batch concurrently)", len(stub.deleted), actors)
+		}
+		if len(rt.trackedActors()) != 0 {
+			t.Fatalf("leaked tracked actors: %v", rt.trackedActors())
+		}
+	})
 }

@@ -803,10 +803,11 @@ invocation share its `run_ts`.
 ### Storage Benchmark
 
 The Storage benchmark measures lifecycle latency, stepped actor density, and
-scripted coding workloads on actors backed by external CSI volumes. Deploy it
-with `--user-class storage` (`tests/storage.py`) and pair it with
-`shapes/storage_shape.py`, which holds one user and ends the run once
-`StorageRunDone` is recorded or `--run-time` expires.
+scripted coding workloads on actors backed by external CSI volumes. Deploy
+workers with `--user-class storage` (`tests/storage.py`); headless runs
+(`runner.py` / `tests.yaml`) pair it with `-f /app/tests/storage.py,/app/shapes/storage_shape.py`,
+which holds one user and ends the run once `StorageRunDone` is recorded or
+`--run-time` expires.
 
 Each boomer process runs one benchmark and deletes its actors on completion or
 shutdown. Select one of three modes with `--storage-mode`:
@@ -820,7 +821,9 @@ shutdown. Select one of three modes with `--storage-mode`:
   maximum, records the highest completed actor count, and deletes all actors.
 * `script`: runs `--storage-actors` actors (at most
   `--storage-create-concurrency` at once) through a `.steps` script via the
-  guest `ProcessService`, then deletes each actor.
+  guest `ProcessService` (`ate-env-guest`), then deletes each actor. The
+  built-in `build` and `gitrepos` scripts expect the external volume mounted at
+  `/data`, plus `git` (with user identity configured) and build tools.
 
 #### Storage Configuration Knobs
 
@@ -834,7 +837,7 @@ shutdown. Select one of three modes with `--storage-mode`:
 | `--storage-create-concurrency` | `20` | Concurrent calls in create, resume, and suspend phases, and concurrent actors in `script` mode (`0` runs all at once). |
 | `--storage-delete-concurrency` | `0` | Concurrent `DeleteActor` calls (`0` runs all at once). |
 | `--storage-settle` | `15.0` | Seconds to pause between phases, excluded from call times. |
-| `--storage-call-timeout` | `900.0` | Per-call timeout in seconds for `ateapi` RPCs. |
+| `--storage-call-timeout` | `900.0` | Timeout in seconds for each `ateapi` RPC including retries (`CreateAtespace` uses 30 s). |
 | `--storage-max-conflict-retries` | `20` | Retries on `Aborted` concurrent update or lease conflicts. |
 | `--storage-retry-contention` | `false` | Retry `ResumeActor` on CSI volume pool concurrency contention (`true`/`false`). |
 | `--storage-retry-no-room` | `false` | Retry `ResumeActor` on `ResourceExhausted` when no worker has room (`true`/`false`). |
@@ -847,7 +850,7 @@ shutdown. Select one of three modes with `--storage-mode`:
 | `--storage-idle` | `60.0` | Seconds an actor stays suspended during each `cycle` in `script` mode. |
 | `--storage-env` | `""` | Comma-separated `KEY=VALUE` environment variables for `script` mode commands. |
 | `--storage-allow-http` | `""` | Comma-separated `HOST:PORT` destinations added to each actor's `EgressPolicy` in `script` mode. |
-| `--lifecycle-mode` | per mode | `SuspendActor` durability mode (`sync` or `async`; `none` is rejected). Defaults to `async` in `lifecycle` and `density` modes, and `sync` in `script` mode. |
+| `--lifecycle-mode` | per mode | `SuspendActor` durability mode (`sync` or `async`; `none` is rejected). Defaults to `async` in `lifecycle` mode and `sync` in `script` mode; unused in `density` mode. |
 
 `--resume-mode=implicit` is rejected because `storage` resumes actors with
 `ResumeActor`.

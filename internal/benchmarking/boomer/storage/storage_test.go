@@ -46,10 +46,11 @@ type fakeControlClient struct {
 	deleted        []string
 	previewHeaders []string
 
-	resumeErrFn func(name string, attempt int) error
-	createErrFn func(name string) error
-	deleteErrFn func(name string) error
-	resumeCount map[string]int
+	resumeErrFn  func(name string, attempt int) error
+	createErrFn  func(name string) error
+	deleteErrFn  func(name string) error
+	deleteHookFn func(ctx context.Context, name string) error
+	resumeCount  map[string]int
 }
 
 func (f *fakeControlClient) recordPreview(ctx context.Context) {
@@ -111,10 +112,18 @@ func (f *fakeControlClient) SuspendActor(ctx context.Context, req *ateapi.Suspen
 }
 
 func (f *fakeControlClient) DeleteActor(ctx context.Context, req *ateapi.DeleteActorRequest, _ ...grpc.CallOption) (*ateapi.Actor, error) {
+	name := req.GetActor().GetName()
+	f.mu.Lock()
+	hook := f.deleteHookFn
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx, name); err != nil {
+			return nil, err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.recordPreview(ctx)
-	name := req.GetActor().GetName()
 	if f.deleteErrFn != nil {
 		if err := f.deleteErrFn(name); err != nil {
 			return nil, err
@@ -156,10 +165,11 @@ func newTestRuntime(t *testing.T, stub *fakeControlClient, cfgMap map[string]any
 			Atespace: "benchmark",
 			Dyn:      holder,
 		},
-		runCtx:    runCtx,
-		cancelRun: cancel,
-		actors:    make(map[string]struct{}),
-		sleepFn:   func(context.Context, time.Duration) error { return nil },
+		runCtx:     runCtx,
+		cancelRun:  cancel,
+		actors:     make(map[string]struct{}),
+		cleanupSem: make(chan struct{}, 1),
+		sleepFn:    func(context.Context, time.Duration) error { return nil },
 		recordSuccessFn: func(category, name string, _ time.Duration, respBytes int64) {
 			mu.Lock()
 			events = append(events, recordedEvent{category: category, name: name, respBytes: respBytes})
@@ -657,5 +667,99 @@ func TestDeleteBatchNotFoundNotRecordedAsSuccess(t *testing.T) {
 		if e.name == "DeleteActor" {
 			t.Fatalf("unexpected DeleteActor sample recorded for NotFound: %+v", e)
 		}
+	}
+}
+
+func TestShutdownSweepsRemainingActorsAndRespectsDeadline(t *testing.T) {
+	t.Run("sweeps tracked actors on shutdown", func(t *testing.T) {
+		stub := &fakeControlClient{}
+		rt, _, _ := newTestRuntime(t, stub, nil)
+		rt.trackActor("leftover-0")
+		rt.trackActor("leftover-1")
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		rt.shutdown(ctx)
+
+		if len(rt.trackedActors()) != 0 {
+			t.Fatalf("leaked tracked actors after shutdown: %v", rt.trackedActors())
+		}
+		got := slices.Clone(stub.deleted)
+		slices.Sort(got)
+		want := []string{"leftover-0", "leftover-1"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("deleted=%v, want %v", got, want)
+		}
+	})
+
+	t.Run("returns when ctx expires while cleanup holds lock", func(t *testing.T) {
+		stub := &fakeControlClient{}
+		rt, _, _ := newTestRuntime(t, stub, nil)
+		rt.trackActor("stuck-actor")
+		rt.cleanupSem <- struct{}{}
+		t.Cleanup(func() { <-rt.cleanupSem })
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		done := make(chan struct{})
+		go func() {
+			rt.shutdown(ctx)
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("shutdown blocked past expired context while cleanupSem was held")
+		}
+	})
+}
+
+func TestCreateBatchRetryAlreadyExistsAndCancel(t *testing.T) {
+	var attempts atomic.Int32
+	stub := &fakeControlClient{
+		createErrFn: func(_ string) error {
+			switch attempts.Add(1) {
+			case 1:
+				return status.Error(codes.Aborted, "concurrent update, please retry")
+			case 2:
+				return status.Error(codes.AlreadyExists, "already exists")
+			default:
+				return nil
+			}
+		},
+	}
+	rt, _, _ := newTestRuntime(t, stub, map[string]any{
+		"storage_max_conflict_retries": 3,
+	})
+	policy := retryPolicy{maxConflict: 3, sleep: rt.sleep}
+
+	created, err := rt.createBatch(rt.runCtx, []string{"actor-retry"}, rt.knobs(), policy, true)
+	if err != nil {
+		t.Fatalf("createBatch unexpected err: %v", err)
+	}
+	if !slices.Equal(created, []string{"actor-retry"}) {
+		t.Fatalf("created=%v, want [actor-retry]", created)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("attempts=%d, want 2", got)
+	}
+
+	// Verify retry loop stops when context is canceled during retry sleep.
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancelPolicy := retryPolicy{
+		maxConflict: 5,
+		sleep: func(ctx context.Context, _ time.Duration) error {
+			cancel()
+			return ctx.Err()
+		},
+	}
+	var calls int
+	err = cancelPolicy.do(cancelCtx, false, func() error {
+		calls++
+		return status.Error(codes.Aborted, "concurrent update, please retry")
+	})
+	if err == nil || calls != 1 {
+		t.Fatalf("do after sleep cancel: calls=%d err=%v, want calls=1 and error", calls, err)
 	}
 }

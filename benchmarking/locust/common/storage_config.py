@@ -23,6 +23,7 @@ def add_storage_arguments(parser: LocustArgumentParser) -> None:
     parser.add_argument(
         "--storage-mode",
         type=str,
+        choices=["lifecycle", "density", "script"],
         default="lifecycle",
         env_var="LOCUST_STORAGE_MODE",
         help="Storage benchmark mode: lifecycle, density, or script (default: lifecycle)",

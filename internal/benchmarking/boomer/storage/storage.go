@@ -103,8 +103,8 @@ func parseBoolFlag(name, v string, def bool) (bool, error) {
 }
 
 // suspendConfig picks the SuspendActor durability mode and metric name.
-// When --lifecycle-mode is unset, lifecycle and density modes default to
-// async while script mode defaults to sync.
+// When --lifecycle-mode is unset, lifecycle mode defaults to async and script
+// mode defaults to sync. Density mode does not suspend.
 func suspendConfig(k storageKnobs) (ateapi.DurabilityMode, string) {
 	mode := k.LifecycleMode
 	if mode == "" {
@@ -237,10 +237,11 @@ func initStorage(cfg *userclass.Config) (taskFn func(), shutdown func(context.Co
 	}
 	runCtx, cancelRun := context.WithCancel(context.Background())
 	rt := &storageRuntime{
-		cfg:       cfg,
-		runCtx:    runCtx,
-		cancelRun: cancelRun,
-		actors:    make(map[string]struct{}),
+		cfg:        cfg,
+		runCtx:     runCtx,
+		cancelRun:  cancelRun,
+		actors:     make(map[string]struct{}),
+		cleanupSem: make(chan struct{}, 1),
 		recordSuccessFn: func(category, name string, latency time.Duration, respBytes int64) {
 			bmetrics.RecordSuccess(category, name, storageUserClass, latency, respBytes)
 		},
@@ -272,8 +273,9 @@ type storageRuntime struct {
 	actorMu sync.Mutex
 	actors  map[string]struct{}
 
-	// cleanupMu serializes cancel cleanup against shutdown's final delete pass.
-	cleanupMu sync.Mutex
+	// cleanupSem serializes cancel cleanup against shutdown's final delete pass
+	// while letting shutdown respect its own context deadline.
+	cleanupSem chan struct{}
 }
 
 func (r *storageRuntime) trackActor(name string) {
@@ -469,15 +471,14 @@ func (r *storageRuntime) ensureAtespace(ctx context.Context, policy retryPolicy,
 }
 
 func (r *storageRuntime) cleanupActors(names []string, k storageKnobs, policy retryPolicy, usePreview bool) error {
-	cleanCtx, cancel := context.WithTimeout(context.Background(), cancelCleanupTimeout)
-	defer cancel()
-
-	r.cleanupMu.Lock()
-	defer r.cleanupMu.Unlock()
+	r.cleanupSem <- struct{}{}
+	defer func() { <-r.cleanupSem }()
 	tracked := r.filterTracked(names)
 	if len(tracked) == 0 {
 		return nil
 	}
+	cleanCtx, cancel := context.WithTimeout(context.Background(), cancelCleanupTimeout)
+	defer cancel()
 	return r.deleteBatch(cleanCtx, tracked, k, policy, usePreview)
 }
 
@@ -895,8 +896,18 @@ func (r *storageRuntime) shutdown(ctx context.Context) {
 	case <-waitCtx.Done():
 	}
 
-	r.cleanupMu.Lock()
-	defer r.cleanupMu.Unlock()
+	select {
+	case r.cleanupSem <- struct{}{}:
+		defer func() { <-r.cleanupSem }()
+	case <-ctx.Done():
+		if left := len(r.trackedActors()); left > 0 {
+			slog.Warn("storage shutdown timed out waiting for cancel cleanup",
+				slog.Int("actors_left", left),
+				slog.Any("err", ctx.Err()),
+			)
+		}
+		return
+	}
 	remaining := r.trackedActors()
 	if len(remaining) == 0 {
 		return
@@ -904,5 +915,10 @@ func (r *storageRuntime) shutdown(ctx context.Context) {
 	k := r.knobs()
 	usePreview, _ := parseBoolFlag("storage_preview", k.Preview, true)
 	policy := retryPolicy{maxConflict: k.MaxConflictRetries, sleep: r.sleep}
-	_ = r.deleteBatch(ctx, remaining, k, policy, usePreview)
+	if err := r.deleteBatch(ctx, remaining, k, policy, usePreview); err != nil {
+		slog.Warn("storage shutdown cleanup incomplete",
+			slog.Int("actors_left", len(r.trackedActors())),
+			slog.Any("err", err),
+		)
+	}
 }

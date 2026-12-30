@@ -201,7 +201,8 @@ func parseAllowHTTP(raw string) ([]*ateapi.EgressRule, error) {
 		if err != nil {
 			return nil, fmt.Errorf("storage_allow_http %q: %w", hp, err)
 		}
-		if strings.TrimSpace(host) == "" {
+		host = strings.TrimSpace(host)
+		if host == "" {
 			return nil, fmt.Errorf("storage_allow_http %q: empty host", hp)
 		}
 		port, err := strconv.Atoi(p)
@@ -268,12 +269,17 @@ func (r *storageRuntime) runScriptMode(ctx context.Context, k storageKnobs, poli
 		names[i] = fmt.Sprintf("storage-%s-%04d", runID, i)
 	}
 
+	var deleteSem chan struct{}
+	if k.DeleteConcurrency > 0 {
+		deleteSem = make(chan struct{}, k.DeleteConcurrency)
+	}
+
 	var (
 		mu       sync.Mutex
 		firstErr error
 	)
 	runConcurrent(ctx, names, k.CreateConcurrency, func(ctx context.Context, name string) {
-		if err := r.runOneScriptActor(ctx, guest, name, steps, env, rules, k, policy, usePreview); err != nil {
+		if err := r.runOneScriptActor(ctx, guest, name, steps, env, rules, k, policy, usePreview, deleteSem); err != nil {
 			mu.Lock()
 			if firstErr == nil {
 				firstErr = err
@@ -281,6 +287,13 @@ func (r *storageRuntime) runScriptMode(ctx context.Context, k storageKnobs, poli
 			mu.Unlock()
 		}
 	})
+	// On cancel, delete all remaining tracked actors in one batched pass so
+	// DeleteConcurrency is respected and timers do not expire waiting on a lock.
+	if ctx.Err() != nil {
+		if cleanErr := r.cleanupActors(names, k, policy, usePreview); cleanErr != nil && firstErr == nil {
+			firstErr = cleanErr
+		}
+	}
 	if firstErr == nil && ctx.Err() != nil {
 		firstErr = ctx.Err()
 	}
@@ -297,18 +310,21 @@ func (r *storageRuntime) runOneScriptActor(
 	k storageKnobs,
 	policy retryPolicy,
 	usePreview bool,
+	deleteSem chan struct{},
 ) (retErr error) {
 	defer func() {
-		var err error
 		if ctx.Err() != nil {
-			err = r.cleanupActors([]string{name}, k, policy, usePreview)
-		} else {
-			err = r.deleteBatch(ctx, []string{name}, k, policy, usePreview)
-			if err != nil && ctx.Err() != nil {
-				err = r.cleanupActors([]string{name}, k, policy, usePreview)
+			return
+		}
+		if deleteSem != nil {
+			select {
+			case deleteSem <- struct{}{}:
+				defer func() { <-deleteSem }()
+			case <-ctx.Done():
+				return
 			}
 		}
-		if err != nil && retErr == nil {
+		if err := r.deleteBatch(ctx, []string{name}, k, policy, usePreview); err != nil && retErr == nil {
 			retErr = err
 		}
 	}()
@@ -471,7 +487,20 @@ func (r *storageRuntime) runGuestStep(
 		return fmt.Errorf("StartProcess %s: %w", s.name, err)
 	}
 
+	if proc.GetProcessId() == "" {
+		elapsed = time.Since(start)
+		err := fmt.Errorf("StartProcess %s returned empty process_id", s.name)
+		r.recordFailure("script", s.name, elapsed, err.Error())
+		return err
+	}
+
 	for proc.GetState() != ateenvv1alpha.ProcessState_PROCESS_STATE_EXITED {
+		if proc.GetState() != ateenvv1alpha.ProcessState_PROCESS_STATE_RUNNING {
+			elapsed = time.Since(start)
+			err := fmt.Errorf("process %s in unexpected state %v", s.name, proc.GetState())
+			r.recordFailure("script", s.name, elapsed, err.Error())
+			return err
+		}
 		if err := r.sleep(ctx, poll); err != nil {
 			elapsed = time.Since(start)
 			r.recordFailure("script", s.name, elapsed, err.Error())
