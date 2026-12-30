@@ -48,6 +48,9 @@ tuples:
   - user: atespace:space-1
     relation: parent_atespace
     object: external_volume:ctx
+  - user: atespace:space-1
+    relation: parent_atespace
+    object: external_volume_snapshot:snap-1
 
   # Physical Topology & Scheduling (Node -> Worker -> Actor)
   - user: node:node-1
@@ -122,6 +125,7 @@ tests:
           can_get_access_policy: true
           can_update_access_policy: true
           can_list_tags: true
+          can_list_external_volume_snapshots: true
       - user: user:carol
         object: atespace:space-1
         assertions:
@@ -154,6 +158,7 @@ tests:
           can_get_access_policy: true
           can_update_access_policy: false
           can_list_tags: true
+          can_list_external_volume_snapshots: true
       - user: user:frank
         object: atespace:space-1
         assertions:
@@ -177,6 +182,7 @@ tests:
         assertions:
           can_list_actors: false
           can_list_actor_templates: false
+          can_list_external_volume_snapshots: false
 
   - name: 2. Atespace 3-Tier Roles & Governance Isolation
     check:
@@ -706,3 +712,42 @@ tests:
         assertions:
           can_get: false
           can_delete: false
+
+  - name: 12. External Volume Snapshot Operations (Inherited from Atespace)
+    check:
+      - user: user:carol # Global owner
+        object: external_volume_snapshot:snap-1
+        assertions:
+          can_get: true
+      - user: user:frank # Global viewer
+        object: atespace:space-1
+        assertions:
+          can_list_external_volume_snapshots: true
+      - user: user:frank
+        object: external_volume_snapshot:snap-1
+        assertions:
+          can_get: true
+      - user: user:dave # Atespace viewer
+        object: atespace:space-1
+        assertions:
+          can_list_external_volume_snapshots: true
+      - user: user:dave
+        object: external_volume_snapshot:snap-1
+        assertions:
+          can_get: true
+      - user: user:eve # External
+        object: atespace:space-1
+        assertions:
+          can_list_external_volume_snapshots: false
+      - user: user:eve
+        object: external_volume_snapshot:snap-1
+        assertions:
+          can_get: false
+      - user: user:sys-egress # System roles hold no snapshot permissions
+        object: atespace:space-1
+        assertions:
+          can_list_external_volume_snapshots: false
+      - user: user:sys-egress
+        object: external_volume_snapshot:snap-1
+        assertions:
+          can_get: false

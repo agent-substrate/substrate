@@ -362,6 +362,24 @@ func TestDefaultRPCPermissions(t *testing.T) {
 			want:       []check{{RelationCanListExternalVolumes, GlobalRootObject}},
 		},
 		{
+			name:       "GetExternalVolumeSnapshot",
+			fullMethod: ateapi.Control_GetExternalVolumeSnapshot_FullMethodName,
+			req:        &ateapi.GetExternalVolumeSnapshotRequest{ExternalVolumeSnapshot: &ateapi.ObjectRef{Atespace: "team-a", Name: "snap"}},
+			want:       []check{{RelationCanGet, "external_volume_snapshot:team-a/snap"}},
+		},
+		{
+			name:       "ListExternalVolumeSnapshots in an atespace",
+			fullMethod: ateapi.Control_ListExternalVolumeSnapshots_FullMethodName,
+			req:        &ateapi.ListExternalVolumeSnapshotsRequest{Atespace: "team-a"},
+			want:       []check{{RelationCanListExternalVolumeSnapshots, "atespace:team-a"}},
+		},
+		{
+			name:       "ListExternalVolumeSnapshots across all atespaces",
+			fullMethod: ateapi.Control_ListExternalVolumeSnapshots_FullMethodName,
+			req:        &ateapi.ListExternalVolumeSnapshotsRequest{},
+			want:       []check{{RelationCanListExternalVolumeSnapshots, GlobalRootObject}},
+		},
+		{
 			name:       "ListUsableExternalVolumes",
 			fullMethod: ateapi.Control_ListUsableExternalVolumes_FullMethodName,
 			req:        &ateapi.ListUsableExternalVolumesRequest{Atespace: &ateapi.ObjectRef{Name: "team-b"}},
@@ -808,6 +826,18 @@ func TestDefaultRPCPermissions_MalformedIdentifierFailsClosed(t *testing.T) {
 			name:       "ListExternalVolumes with an invalid atespace",
 			fullMethod: ateapi.Control_ListExternalVolumes_FullMethodName,
 			req:        &ateapi.ListExternalVolumesRequest{Atespace: "Team-A"},
+			wantField:  "atespace",
+		},
+		{
+			name:       "GetExternalVolumeSnapshot without an atespace",
+			fullMethod: ateapi.Control_GetExternalVolumeSnapshot_FullMethodName,
+			req:        &ateapi.GetExternalVolumeSnapshotRequest{ExternalVolumeSnapshot: &ateapi.ObjectRef{Name: "snap"}},
+			wantField:  "external_volume_snapshot.atespace",
+		},
+		{
+			name:       "ListExternalVolumeSnapshots with an invalid atespace",
+			fullMethod: ateapi.Control_ListExternalVolumeSnapshots_FullMethodName,
+			req:        &ateapi.ListExternalVolumeSnapshotsRequest{Atespace: "Team-A"},
 			wantField:  "atespace",
 		},
 		{

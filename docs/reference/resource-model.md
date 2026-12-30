@@ -45,6 +45,7 @@ Global
 │   ├── Actor
 │   │   └── EgressPolicy "default" subresource (singleton)
 │   ├── Tag
+│   ├── ExternalVolumeSnapshot
 │   └── ExternalVolume
 │       └── ReferencePolicy "default" subresource (singleton)
 ├── CsiDriver
@@ -61,6 +62,7 @@ Global
 | `ActorTemplate` | Atespace | 0..N | Clients |
 | `Actor` | Atespace | 0..N | Clients |
 | `Tag` | Atespace | 0..N | Clients |
+| `ExternalVolumeSnapshot` | Atespace | 0..N | Substrate |
 | `ExternalVolume` | Atespace | 0..N | Substrate |
 | `CsiDriver` | Global | 0..N | Clients |
 | `ExternalVolumeClass` | Global | 0..N | Clients |
@@ -104,6 +106,7 @@ classDiagram
         class Actor
         class EgressPolicy
         class Tag
+        class ExternalVolumeSnapshot
         class ExternalVolume
         class ReferencePolicy
         class Worker
@@ -116,6 +119,7 @@ classDiagram
     Atespace "1" o-- "*" ActorTemplate
     Atespace "1" o-- "*" Actor
     Atespace "1" o-- "*" Tag
+    Atespace "1" o-- "*" ExternalVolumeSnapshot
     Atespace "1" o-- "*" ExternalVolume
     Actor "1" *-- "0..1" EgressPolicy
     ExternalVolume "1" *-- "0..1" ReferencePolicy

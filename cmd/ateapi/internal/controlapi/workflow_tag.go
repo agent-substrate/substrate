@@ -175,6 +175,9 @@ func (w *ActorWorkflow) ensureTagMarkedForDeletion(ctx context.Context, tagRef r
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, apierror.NotFound("Tag %s not found", tagRef).WithCause(err)
 		}
+		if errors.Is(err, store.ErrFailedPrecondition) {
+			return nil, apierror.FailedPrecondition("Tag %s still owns ExternalVolumeSnapshots", tagRef).WithCause(err)
+		}
 		return nil, fmt.Errorf("while marking tag %s for deletion: %w", tagRef, err)
 	}
 	return marked, nil
@@ -226,6 +229,9 @@ func (w *ActorWorkflow) finalizeTagDeleted(ctx context.Context, tag *ateapi.Tag)
 		}
 		if errors.Is(err, store.ErrVersionConflict) {
 			return nil, apierror.Aborted("concurrent update conflict, please retry").WithCause(err)
+		}
+		if errors.Is(err, store.ErrFailedPrecondition) {
+			return nil, apierror.FailedPrecondition("Tag %s still owns ExternalVolumeSnapshots", tagRef).WithCause(err)
 		}
 		return nil, fmt.Errorf("while deleting tag %s: %w", tagRef, err)
 	}
