@@ -352,8 +352,8 @@ func (w *ActorWorkflow) ensureTagSourceSnapshotDurable(ctx context.Context, acto
 	if err := applyAteletResponseState(ctx, w.gates, actorRef, applied, resp.GetState()); err != nil {
 		return nil, apierror.Internal("atelet on node %q reported a state for Actor %s that conflicts with its record: %w", snap.GetLocality(), actorRef, err)
 	}
-	stored, err := w.store.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(toUpdate *ateapi.Actor) error {
-		// The precondition makes toUpdate the version applied was built from.
+	stored, err := w.store.UpdateActorFrom(ctx, actor, func(toUpdate *ateapi.Actor) error {
+		// The version guard makes toUpdate the version applied was built from.
 		toUpdate.Status.Snapshots = applied.GetSnapshots()
 		return nil
 	})

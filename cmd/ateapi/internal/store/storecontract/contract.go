@@ -739,6 +739,156 @@ func runActorContractTests(t *testing.T, setup func(t *testing.T) store.Interfac
 		}
 	})
 
+	t.Run("UpdateActorFrom_Success", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, testAtespace)
+
+		created, err := s.CreateActor(ctx, &ateapi.Actor{
+			Metadata:      &ateapi.ResourceMetadata{Name: "session-1", Atespace: testAtespace},
+			ActorTemplate: &ateapi.ObjectRef{Atespace: "default", Name: "test-template"},
+			Status:        &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED},
+		})
+		if err != nil {
+			t.Fatalf("CreateActor failed: %v", err)
+		}
+		observed, err := s.GetActor(ctx, resources.ActorRefFromActor(created))
+		if err != nil {
+			t.Fatalf("GetActor failed: %v", err)
+		}
+		before := proto.Clone(observed).(*ateapi.Actor)
+
+		updated, err := s.UpdateActorFrom(ctx, observed, func(toUpdate *ateapi.Actor) error {
+			toUpdate.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
+			toUpdate.Metadata.Uid = "client-supplied-uid"
+			toUpdate.Metadata.Version = 99
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("UpdateActorFrom failed: %v", err)
+		}
+		if updated.GetStatus().GetState() != ateapi.ActorState_ACTOR_STATE_RUNNING {
+			t.Errorf("UpdateActorFrom returned state %v, want RUNNING", updated.GetStatus().GetState())
+		}
+		if updated.GetMetadata().GetVersion() != 2 {
+			t.Errorf("UpdateActorFrom returned version %d, want 2", updated.GetMetadata().GetVersion())
+		}
+		if updated.GetMetadata().GetUid() != created.GetMetadata().GetUid() {
+			t.Errorf("uid = %q, want %q", updated.GetMetadata().GetUid(), created.GetMetadata().GetUid())
+		}
+		if diff := cmp.Diff(before, observed, protocmp.Transform()); diff != "" {
+			t.Errorf("UpdateActorFrom changed the observed actor (-before +after):\n%s", diff)
+		}
+		got, err := s.GetActor(ctx, resources.ActorRefFromActor(created))
+		if err != nil {
+			t.Fatalf("GetActor failed: %v", err)
+		}
+		if diff := cmp.Diff(updated, got, protocmp.Transform()); diff != "" {
+			t.Errorf("UpdateActorFrom return does not match stored state (-updated +got):\n%s", diff)
+		}
+
+		marked, err := s.MarkActorForDeletion(ctx, resources.ActorRefFromActor(created), store.PreconditionFrom(updated), nil)
+		if err != nil {
+			t.Fatalf("MarkActorForDeletion failed: %v", err)
+		}
+		next, err := s.UpdateActorFrom(ctx, marked, func(toUpdate *ateapi.Actor) error {
+			toUpdate.Status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDED
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("UpdateActorFrom after deletion mark failed: %v", err)
+		}
+		if !proto.Equal(next.GetMetadata().GetDeleteTime(), marked.GetMetadata().GetDeleteTime()) {
+			t.Errorf("UpdateActorFrom changed delete_time from %v to %v",
+				marked.GetMetadata().GetDeleteTime(), next.GetMetadata().GetDeleteTime())
+		}
+	})
+
+	t.Run("UpdateActorFrom_Errors", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, testAtespace)
+
+		if _, err := s.UpdateActorFrom(ctx, &ateapi.Actor{}, nil); !errors.Is(err, store.ErrPreconditionRequired) {
+			t.Errorf("UpdateActorFrom with no guards = %v, want ErrPreconditionRequired", err)
+		}
+		missing := &ateapi.Actor{Metadata: &ateapi.ResourceMetadata{
+			Name: "missing", Atespace: testAtespace, Uid: foreignUID, Version: 1,
+		}}
+		if _, err := s.UpdateActorFrom(ctx, missing, nil); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("UpdateActorFrom missing actor = %v, want ErrNotFound", err)
+		}
+
+		created, err := s.CreateActor(ctx, &ateapi.Actor{
+			Metadata:      &ateapi.ResourceMetadata{Name: "session-1", Atespace: testAtespace},
+			ActorTemplate: &ateapi.ObjectRef{Atespace: "default", Name: "test-template"},
+			Status:        &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED},
+		})
+		if err != nil {
+			t.Fatalf("CreateActor failed: %v", err)
+		}
+		first := proto.Clone(created).(*ateapi.Actor)
+		second := proto.Clone(created).(*ateapi.Actor)
+		if _, err := s.UpdateActorFrom(ctx, first, nil); err != nil {
+			t.Fatalf("first UpdateActorFrom failed: %v", err)
+		}
+		if _, err := s.UpdateActorFrom(ctx, second, nil); !errors.Is(err, store.ErrVersionConflict) {
+			t.Errorf("stale UpdateActorFrom = %v, want ErrVersionConflict", err)
+		}
+	})
+
+	t.Run("UpdateActorFrom_RejectsBadSnapshot", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, testAtespace)
+
+		created, err := s.CreateActor(ctx, newTestSuspendedActor(testAtespace, "session-1"))
+		if err != nil {
+			t.Fatalf("CreateActor failed: %v", err)
+		}
+		if _, err := s.UpdateActorFrom(ctx, created, func(toUpdate *ateapi.Actor) error {
+			toUpdate.Status.Snapshots[0].DurableSnapshot.Object.SnapshotUri = "gs://private/not-a-snapshot"
+			return nil
+		}); err == nil {
+			t.Errorf("UpdateActorFrom to a malformed snapshot URI succeeded, want an error")
+		}
+		got, err := s.GetActor(ctx, resources.ActorRefFromActor(created))
+		if err != nil {
+			t.Fatalf("GetActor failed: %v", err)
+		}
+		if diff := cmp.Diff(created, got, protocmp.Transform()); diff != "" {
+			t.Errorf("rejected update changed the stored actor (-created +got):\n%s", diff)
+		}
+	})
+
+	t.Run("UpdateActorFrom_UIDConflict", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, testAtespace)
+
+		newActor := func() *ateapi.Actor {
+			return &ateapi.Actor{
+				Metadata:      &ateapi.ResourceMetadata{Name: "session-1", Atespace: testAtespace},
+				ActorTemplate: &ateapi.ObjectRef{Atespace: "default", Name: "test-template"},
+				Status:        &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED},
+			}
+		}
+		original, err := s.CreateActor(ctx, newActor())
+		if err != nil {
+			t.Fatalf("CreateActor failed: %v", err)
+		}
+		actorRef := resources.ActorRefFromActor(original)
+		if _, err := s.DeleteActor(ctx, actorRef, store.Precondition{}); err != nil {
+			t.Fatalf("DeleteActor failed: %v", err)
+		}
+		if _, err := s.CreateActor(ctx, newActor()); err != nil {
+			t.Fatalf("recreate CreateActor failed: %v", err)
+		}
+		if _, err := s.UpdateActorFrom(ctx, original, nil); !errors.Is(err, store.ErrUIDConflict) {
+			t.Errorf("UpdateActorFrom with replaced incarnation = %v, want ErrUIDConflict", err)
+		}
+	})
+
 	t.Run("UpdateActor_Conflict", func(t *testing.T) {
 		s := setup(t)
 		ctx := context.Background()

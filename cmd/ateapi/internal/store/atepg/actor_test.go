@@ -18,12 +18,75 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/resources"
 )
+
+type recordingQueryTracer struct {
+	statements []string
+}
+
+func (r *recordingQueryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.statements = append(r.statements, data.SQL)
+	return ctx
+}
+
+func (r *recordingQueryTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestUpdateActorFrom_Statements(t *testing.T) {
+	s := setupPostgresPersistence(t)
+	ctx := context.Background()
+	createTestAtespace(t, s, "team-a")
+	created, err := s.CreateActor(ctx, &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: "actor-a"},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: "default", Name: "template-a"},
+		Status:        &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED},
+	})
+	if err != nil {
+		t.Fatalf("CreateActor failed: %v", err)
+	}
+
+	rec := &recordingQueryTracer{}
+	cfg := s.pool.Config().Copy()
+	cfg.ConnConfig.Tracer = rec
+	traced, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("opening traced pool: %v", err)
+	}
+	original := s.pool
+	s.pool = traced
+	t.Cleanup(func() {
+		s.pool = original
+		traced.Close()
+	})
+
+	rec.statements = nil
+	if _, err := s.UpdateActorFrom(ctx, created, func(toUpdate *ateapi.Actor) error {
+		toUpdate.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdateActorFrom failed: %v", err)
+	}
+	if len(rec.statements) != 1 || !strings.HasPrefix(strings.TrimSpace(rec.statements[0]), "UPDATE actors") {
+		t.Fatalf("successful UpdateActorFrom ran %q, want one UPDATE actors", rec.statements)
+	}
+
+	rec.statements = nil
+	if _, err := s.UpdateActorFrom(ctx, created, nil); !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("stale UpdateActorFrom = %v, want ErrVersionConflict", err)
+	}
+	if len(rec.statements) != 2 ||
+		!strings.HasPrefix(strings.TrimSpace(rec.statements[0]), "UPDATE actors") ||
+		!strings.HasPrefix(strings.TrimSpace(rec.statements[1]), "SELECT uid, version FROM actors") {
+		t.Fatalf("stale UpdateActorFrom ran %q, want UPDATE then uid/version read", rec.statements)
+	}
+}
 
 func TestUpdateActor_ConcurrentWriteReturnsConflict(t *testing.T) {
 	s := setupPostgresPersistence(t)
