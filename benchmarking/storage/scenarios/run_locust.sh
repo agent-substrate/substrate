@@ -110,7 +110,8 @@ args_json="$(jq -cn \
   --args -- ${1+"$@"})"
 
 default_node_selector='{}'
-if [[ -n "$(kubectl get nodes -l bench-role=infra -o name 2>/dev/null || true)" ]]; then
+infra_nodes="$(kubectl get nodes -l bench-role=infra -o name)"
+if [[ -n "${infra_nodes}" ]]; then
   default_node_selector='{"bench-role":"infra"}'
 fi
 

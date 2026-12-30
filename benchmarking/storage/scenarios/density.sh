@@ -17,8 +17,8 @@
 # boomer-worker until a step fails or `max_actors` is reached.
 #
 # Usage: density.sh <out_dir|gs://...> <max_actors> [locust_flags...]
-# Env: START (default 40), STEP (default 20), TEMPLATE (default glutton-storage),
-#   DURATION (default 3h).
+# Env: START (default 40), STEP (default 20), TEMPLATE (default
+#   glutton-storage), DURATION (default 3h).
 
 set -o errexit -o nounset -o pipefail
 

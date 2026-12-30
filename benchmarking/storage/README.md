@@ -26,7 +26,7 @@ actors through `atenet-router` (`--storage-mode script`).
 
 | Runtime | Status |
 |---|---|
-| gVisor | Validated on Filestore and `csi-nfs`, at a small scale |
+| gVisor | Validated on `csi-nfs` at a small scale |
 | microVM | Not validated yet |
 
 ## Prerequisites
@@ -218,10 +218,15 @@ The first resume creates the volume, and every resume mounts it. For
 
 ```bash
 kubectl logs -n kube-system -l app=csi-nfs-node -c nfs --since 10m --tail=-1 | grep NodePublishVolume | tail
-kubectl ate delete actor storage-check -a benchmark
 ```
 
 The log should show `NodePublishVolume` for the actor's volume.
+
+Then delete the test actor:
+
+```bash
+kubectl ate delete actor storage-check -a benchmark
+```
 
 ## Scenario 1: Latency
 
@@ -343,6 +348,15 @@ TEMPLATE_NAME=coding-git ACTOR_CPU_MILLICORES=4000 ACTOR_MEMORY_BYTES=8589934592
   envsubst < benchmarking/storage/manifests/coding-template.yaml | kubectl ate --preview create actor-template -f -
 ```
 
+Wait until both templates report a `goldenTag` before running scenarios 3 and 4:
+
+```bash
+for t in coding-build coding-git; do
+  kubectl ate get actor-template "${t}" -a benchmark-workloads -o json \
+    | jq '{name: .metadata.name, golden: .status.goldenSnapshotStatus}'
+done
+```
+
 ## Scenario 3: Build
 
 Each actor clones the Linux kernel, builds it, edits and commits 10 files, and
@@ -430,8 +444,8 @@ CHECK_STAT=minimal benchmarking/storage/scenarios/gitrepos.sh /tmp/git-linux-che
 ## Cleanup
 
 ```bash
-kubectl ate --preview delete actor-template coding-build -a benchmark-workloads
-kubectl ate --preview delete actor-template coding-git -a benchmark-workloads
+kubectl ate delete actor-template coding-build -a benchmark-workloads
+kubectl ate delete actor-template coding-git -a benchmark-workloads
 kubectl delete -f benchmarking/storage/manifests/git-mirror/git-mirror.yaml
 kubectl delete configmap git-mirror-scripts -n benchmarking
 gcloud container node-pools delete coding --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT_ID}" --quiet

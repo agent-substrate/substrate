@@ -34,6 +34,7 @@ env_csv="MIRROR=http://${mirror},JOBS=${JOBS:-3},GIT_CONFIG_COUNT=1,GIT_CONFIG_K
   --storage-mode script \
   --storage-script build \
   --storage-actors "${actors}" \
+  --storage-create-concurrency 0 \
   --storage-template "${TEMPLATE:-coding-build}" \
   --storage-idle "${IDLE:-60}" \
   --storage-allow-http "${mirror}:80" \
