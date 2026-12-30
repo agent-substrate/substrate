@@ -103,3 +103,25 @@ func ValidateCustom_TagStatus_Snapshot(_ context.Context, op operation.Operation
 	}
 	return field.ErrorList{field.Forbidden(fldPath, "may only change durable_snapshot.state from PENDING to COMPLETED")}
 }
+
+// ValidateCustom_TagStatus_ExternalVolumeSnapshots allows
+// status.external_volume_snapshots to be recorded once and rejects changes
+// afterward.
+func ValidateCustom_TagStatus_ExternalVolumeSnapshots(_ context.Context, op operation.Operation, fldPath *field.Path, value, oldValue []*ateapi.ExternalVolumeSnapshotRef) field.ErrorList {
+	if op.Type != operation.Update || len(oldValue) == 0 {
+		return nil
+	}
+	if len(value) == len(oldValue) {
+		same := true
+		for i := range value {
+			if !proto.Equal(value[i], oldValue[i]) {
+				same = false
+				break
+			}
+		}
+		if same {
+			return nil
+		}
+	}
+	return field.ErrorList{field.Invalid(fldPath, value, "field is immutable").WithOrigin("immutable")}
+}

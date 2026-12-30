@@ -64,6 +64,7 @@ type global
     define can_list_actor_templates: viewer
     define can_list_tags: viewer
     define can_list_external_volumes: viewer
+    define can_list_external_volume_snapshots: viewer
 
     # --- Volume Infrastructure ---
     define can_create_csi_driver: owner
@@ -122,6 +123,7 @@ type atespace
     define can_list_tags: viewer
     define can_list_external_volumes: viewer
     define can_list_usable_external_volumes: viewer
+    define can_list_external_volume_snapshots: viewer
     define can_get: viewer
     define can_delete: owner
 
@@ -169,6 +171,14 @@ type external_volume
     define can_create_reference_policy: owner from parent_atespace
     define can_update_reference_policy: owner from parent_atespace
     define can_delete_reference_policy: owner from parent_atespace
+
+# A point-in-time copy of an external volume, owned by a tag in its atespace.
+# Read-only: CreateTag creates managed snapshots and DeleteTag deletes them.
+type external_volume_snapshot
+  relations
+    define parent_atespace: [atespace]
+
+    define can_get: viewer from parent_atespace
 
 type actor
   relations

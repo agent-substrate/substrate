@@ -51,6 +51,8 @@ const (
 	Control_ListTags_FullMethodName                            = "/substrate.ateapi.v1.Control/ListTags"
 	Control_UpdateTag_FullMethodName                           = "/substrate.ateapi.v1.Control/UpdateTag"
 	Control_DeleteTag_FullMethodName                           = "/substrate.ateapi.v1.Control/DeleteTag"
+	Control_GetExternalVolumeSnapshot_FullMethodName           = "/substrate.ateapi.v1.Control/GetExternalVolumeSnapshot"
+	Control_ListExternalVolumeSnapshots_FullMethodName         = "/substrate.ateapi.v1.Control/ListExternalVolumeSnapshots"
 	Control_GetExternalVolume_FullMethodName                   = "/substrate.ateapi.v1.Control/GetExternalVolume"
 	Control_ListExternalVolumes_FullMethodName                 = "/substrate.ateapi.v1.Control/ListExternalVolumes"
 	Control_ListUsableExternalVolumes_FullMethodName           = "/substrate.ateapi.v1.Control/ListUsableExternalVolumes"
@@ -154,7 +156,13 @@ type ControlClient interface {
 	// Delete a Tag and the external snapshot it owns. Actors created from the
 	// tag that have not yet been suspended still point at that external snapshot
 	// and become unrecoverable, so do not delete a tag while such Actors exist.
+	// Fails with `FAILED_PRECONDITION`, leaving the tag unchanged, while the tag
+	// owns ExternalVolumeSnapshots.
 	DeleteTag(ctx context.Context, in *DeleteTagRequest, opts ...grpc.CallOption) (*Tag, error)
+	// Get an ExternalVolumeSnapshot.
+	GetExternalVolumeSnapshot(ctx context.Context, in *GetExternalVolumeSnapshotRequest, opts ...grpc.CallOption) (*ExternalVolumeSnapshot, error)
+	// List ExternalVolumeSnapshots.
+	ListExternalVolumeSnapshots(ctx context.Context, in *ListExternalVolumeSnapshotsRequest, opts ...grpc.CallOption) (*ListExternalVolumeSnapshotsResponse, error)
 	// Get an ExternalVolume.
 	GetExternalVolume(ctx context.Context, in *GetExternalVolumeRequest, opts ...grpc.CallOption) (*ExternalVolume, error)
 	// List ExternalVolumes.
@@ -443,6 +451,26 @@ func (c *controlClient) DeleteTag(ctx context.Context, in *DeleteTagRequest, opt
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(Tag)
 	err := c.cc.Invoke(ctx, Control_DeleteTag_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlClient) GetExternalVolumeSnapshot(ctx context.Context, in *GetExternalVolumeSnapshotRequest, opts ...grpc.CallOption) (*ExternalVolumeSnapshot, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ExternalVolumeSnapshot)
+	err := c.cc.Invoke(ctx, Control_GetExternalVolumeSnapshot_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlClient) ListExternalVolumeSnapshots(ctx context.Context, in *ListExternalVolumeSnapshotsRequest, opts ...grpc.CallOption) (*ListExternalVolumeSnapshotsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListExternalVolumeSnapshotsResponse)
+	err := c.cc.Invoke(ctx, Control_ListExternalVolumeSnapshots_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -919,7 +947,13 @@ type ControlServer interface {
 	// Delete a Tag and the external snapshot it owns. Actors created from the
 	// tag that have not yet been suspended still point at that external snapshot
 	// and become unrecoverable, so do not delete a tag while such Actors exist.
+	// Fails with `FAILED_PRECONDITION`, leaving the tag unchanged, while the tag
+	// owns ExternalVolumeSnapshots.
 	DeleteTag(context.Context, *DeleteTagRequest) (*Tag, error)
+	// Get an ExternalVolumeSnapshot.
+	GetExternalVolumeSnapshot(context.Context, *GetExternalVolumeSnapshotRequest) (*ExternalVolumeSnapshot, error)
+	// List ExternalVolumeSnapshots.
+	ListExternalVolumeSnapshots(context.Context, *ListExternalVolumeSnapshotsRequest) (*ListExternalVolumeSnapshotsResponse, error)
 	// Get an ExternalVolume.
 	GetExternalVolume(context.Context, *GetExternalVolumeRequest) (*ExternalVolume, error)
 	// List ExternalVolumes.
@@ -1087,6 +1121,12 @@ func (UnimplementedControlServer) UpdateTag(context.Context, *UpdateTagRequest) 
 }
 func (UnimplementedControlServer) DeleteTag(context.Context, *DeleteTagRequest) (*Tag, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteTag not implemented")
+}
+func (UnimplementedControlServer) GetExternalVolumeSnapshot(context.Context, *GetExternalVolumeSnapshotRequest) (*ExternalVolumeSnapshot, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetExternalVolumeSnapshot not implemented")
+}
+func (UnimplementedControlServer) ListExternalVolumeSnapshots(context.Context, *ListExternalVolumeSnapshotsRequest) (*ListExternalVolumeSnapshotsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListExternalVolumeSnapshots not implemented")
 }
 func (UnimplementedControlServer) GetExternalVolume(context.Context, *GetExternalVolumeRequest) (*ExternalVolume, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetExternalVolume not implemented")
@@ -1552,6 +1592,42 @@ func _Control_DeleteTag_Handler(srv interface{}, ctx context.Context, dec func(i
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ControlServer).DeleteTag(ctx, req.(*DeleteTagRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Control_GetExternalVolumeSnapshot_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetExternalVolumeSnapshotRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlServer).GetExternalVolumeSnapshot(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Control_GetExternalVolumeSnapshot_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlServer).GetExternalVolumeSnapshot(ctx, req.(*GetExternalVolumeSnapshotRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Control_ListExternalVolumeSnapshots_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListExternalVolumeSnapshotsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlServer).ListExternalVolumeSnapshots(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Control_ListExternalVolumeSnapshots_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlServer).ListExternalVolumeSnapshots(ctx, req.(*ListExternalVolumeSnapshotsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2372,6 +2448,14 @@ var Control_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeleteTag",
 			Handler:    _Control_DeleteTag_Handler,
+		},
+		{
+			MethodName: "GetExternalVolumeSnapshot",
+			Handler:    _Control_GetExternalVolumeSnapshot_Handler,
+		},
+		{
+			MethodName: "ListExternalVolumeSnapshots",
+			Handler:    _Control_ListExternalVolumeSnapshots_Handler,
 		},
 		{
 			MethodName: "GetExternalVolume",

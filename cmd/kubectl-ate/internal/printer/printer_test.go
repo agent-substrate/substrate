@@ -1030,3 +1030,147 @@ func TestPrintWorkerTopTo_Invalid(t *testing.T) {
 		t.Errorf("expected error for invalid format, got nil")
 	}
 }
+
+func TestPrintExternalVolumeSnapshotsTo_Table(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	pinNow(t, now)
+
+	var buf bytes.Buffer
+	snapshots := []*ateapi.ExternalVolumeSnapshot{
+		{
+			Metadata: &ateapi.ResourceMetadata{
+				Atespace:   "team-b",
+				Name:       "snap-ready",
+				CreateTime: timestamppb.New(now.Add(-5 * time.Minute)),
+			},
+			Status: &ateapi.ExternalVolumeSnapshotStatus{
+				Owner: &ateapi.TagOwnerRef{
+					Tag:              &ateapi.ObjectRef{Atespace: "team-b", Name: "v2"},
+					SourceVolumeName: "data",
+				},
+				Csi:        &ateapi.CsiVolumeSnapshotStatus{DriverName: "pd.csi.storage.gke.io", SnapshotId: "csi-2"},
+				ReadyToUse: true,
+			},
+		},
+		{
+			Metadata: &ateapi.ResourceMetadata{
+				Atespace:   "team-a",
+				Name:       "snap-pending",
+				CreateTime: timestamppb.New(now.Add(-5 * time.Hour)),
+			},
+		},
+		{
+			Metadata: &ateapi.ResourceMetadata{
+				Atespace:   "team-a",
+				Name:       "snap-captured",
+				CreateTime: timestamppb.New(now.Add(-72 * time.Hour)),
+			},
+			Status: &ateapi.ExternalVolumeSnapshotStatus{
+				Owner: &ateapi.TagOwnerRef{
+					Tag:              &ateapi.ObjectRef{Atespace: "team-a", Name: "v1"},
+					SourceVolumeName: "cache",
+				},
+				Csi: &ateapi.CsiVolumeSnapshotStatus{DriverName: "pd.csi.storage.gke.io", SnapshotId: "csi-1"},
+			},
+		},
+	}
+
+	if err := PrintExternalVolumeSnapshotsTo(&buf, snapshots, "table"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	expected := `ATESPACE   NAME            TAG      VOLUME   DRIVER                  STATE      AGE
+team-a     snap-captured   v1       cache    pd.csi.storage.gke.io   Captured   3d
+team-a     snap-pending    <none>   <none>   <none>                  Pending    5h
+team-b     snap-ready      v2       data     pd.csi.storage.gke.io   Ready      5m
+`
+	if diff := cmp.Diff(expected, buf.String()); diff != "" {
+		t.Errorf("output mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestPrintExternalVolumeSnapshotsTo_JSON(t *testing.T) {
+	var buf bytes.Buffer
+	snapshots := []*ateapi.ExternalVolumeSnapshot{
+		{Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "snap-1", Version: 1}},
+	}
+	if err := PrintExternalVolumeSnapshotsTo(&buf, snapshots, "json"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	expected := `{
+  "externalVolumeSnapshots": [
+    {
+      "metadata": {
+        "atespace": "team-a",
+        "name": "snap-1",
+        "version": "1"
+      }
+    }
+  ]
+}
+`
+	if diff := cmp.Diff(expected, buf.String()); diff != "" {
+		t.Errorf("output mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestPrintExternalVolumeSnapshotsTo_YAML(t *testing.T) {
+	var buf bytes.Buffer
+	snapshots := []*ateapi.ExternalVolumeSnapshot{
+		{Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "snap-1", Version: 1}},
+	}
+	if err := PrintExternalVolumeSnapshotsTo(&buf, snapshots, "yaml"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	expected := `externalVolumeSnapshots:
+- metadata:
+    atespace: team-a
+    name: snap-1
+    version: "1"
+`
+	if diff := cmp.Diff(expected, buf.String()); diff != "" {
+		t.Errorf("output mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestPrintExternalVolumeSnapshotsTo_Invalid(t *testing.T) {
+	var buf bytes.Buffer
+	if err := PrintExternalVolumeSnapshotsTo(&buf, nil, "xml"); err == nil {
+		t.Errorf("expected error for invalid format, got nil")
+	}
+}
+
+func TestPrintExternalVolumeSnapshotTo_JSON(t *testing.T) {
+	var buf bytes.Buffer
+	snapshot := &ateapi.ExternalVolumeSnapshot{Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "snap-1", Version: 1}}
+	if err := PrintExternalVolumeSnapshotTo(&buf, snapshot, "json"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	expected := `{
+  "metadata": {
+    "atespace": "team-a",
+    "name": "snap-1",
+    "version": "1"
+  }
+}
+`
+	if diff := cmp.Diff(expected, buf.String()); diff != "" {
+		t.Errorf("output mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestPrintExternalVolumeSnapshotTo_YAML(t *testing.T) {
+	var buf bytes.Buffer
+	snapshot := &ateapi.ExternalVolumeSnapshot{Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "snap-1", Version: 1}}
+	if err := PrintExternalVolumeSnapshotTo(&buf, snapshot, "yaml"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	expected := `metadata:
+  atespace: team-a
+  name: snap-1
+  version: "1"
+`
+	if diff := cmp.Diff(expected, buf.String()); diff != "" {
+		t.Errorf("output mismatch (-want +got):\n%s", diff)
+	}
+}

@@ -384,6 +384,33 @@ kubectl ate get external-volume <volume-name> [<volume-name> ...] -a <atespace>
 
 With `--usable-by <atespace>`, the command calls `ListUsableExternalVolumes` and prints only `ATESPACE` and `NAME` (volumes owned by `<atespace>`, shared with it by name, or shared with all atespaces). `--usable-by` requires `--preview` while `ExternalVolumes` is a preview feature and cannot be combined with `-a`, `-A`, or volume names.
 
+### External Volume Snapshots
+
+An `ExternalVolumeSnapshot` is an atespace-scoped record of a point-in-time copy
+of an external volume. Managed snapshots are created by `create tag` and deleted
+by `delete tag`. Reading them works with the `ExternalVolumes` preview gate off.
+
+```bash
+# List an atespace's external volume snapshots, all atespaces' snapshots,
+# the snapshots owned by a tag, or resolve them by name.
+kubectl ate get external-volume-snapshots -a <atespace>
+kubectl ate get external-volume-snapshots -A
+kubectl ate get external-volume-snapshot -a <atespace> --tag <tag-name>
+kubectl ate get external-volume-snapshot <snapshot-name> [<snapshot-name> ...] -a <atespace>
+```
+
+#### `kubectl ate get external-volume-snapshot` output columns
+
+| Column | Meaning |
+|---|---|
+| `ATESPACE` | The atespace the snapshot belongs to. |
+| `NAME` | The snapshot's name, unique within its atespace. |
+| `TAG` | The owning tag's name, or `<none>`. |
+| `VOLUME` | The ActorTemplate volume name the snapshot was captured from, or `<none>`. |
+| `DRIVER` | The CSI driver name, or `<none>`. |
+| `STATE` | `Pending` (no `csi.snapshotId` yet), `Captured` (`csi.snapshotId` set, `readyToUse` false), or `Ready` (`readyToUse` true). |
+| `AGE` | Time elapsed since the snapshot was created. |
+
 ### Reference Policies
 
 An `ExternalVolume` has at most one `ReferencePolicy` (named `default`) that lists the other atespaces allowed to reference it. No policy, or an empty `atespaces` list with `allAtespaces: false`, means the volume is not shared. `create` and `update` require `--preview` while `ExternalVolumes` is a preview feature; `get` and `delete` do not.

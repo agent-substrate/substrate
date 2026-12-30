@@ -127,7 +127,7 @@ one **atespace**.
 | Create, update, delete egress policies | ✅ | | ✅ | ✅ | |
 | Create, publish, delete tags | ✅ | | ✅ | ✅ | |
 | Create an actor from a tag (`sourceTag`) | ✅ | | ✅ | ✅ | |
-| Get and list external volumes | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Get and list external volumes and external volume snapshots | ✅ | ✅ | ✅ | ✅ | ✅ |
 | List external volumes an atespace may use | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Get external volume reference policies | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Create, update, delete external volume reference policies | ✅ | | ✅ | | |
