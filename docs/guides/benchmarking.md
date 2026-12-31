@@ -1066,6 +1066,18 @@ actually did, independent of what the load generator reported.
 * `pod_psi.cpu_stall_pct`, `mem_stall_pct`, `io_stall_pct`: the same for each
   worker pod's cgroup slice, which also holds its gVisor sandbox, with every
   pod's samples pooled. `pod_psi.pods` is how many pods were seen.
+* `system_psi.atelet`, `objectstore_plugin`, `worker`: CPU pressure stall
+  percentages of Substrate's own work on the nodes hosting a worker pod.
+  `cpu_some_pct` is the time at least one task waited for a CPU, and
+  `cpu_full_pct` the time every non-idle task waited. `atelet` and
+  `objectstore_plugin` are the containers in the atelet pods. `worker` is each
+  worker pod's `worker` cgroup leaf, which holds the worker process but not its
+  actors. Each block has every pod's samples pooled.
+* `actor_psi.cpu_some_pct`, `cpu_full_pct`: the same for each actor's cgroup
+  leaf, which also holds its sandbox runtime: `<uid>-_sandbox` and, during a
+  checkpoint, `<uid>-_ckpt` on gVisor, and `<uid>` on microVM.
+  `actor_psi.cpu_throttled_pct` is the share of CFS periods in which a leaf
+  hit its `cpu.max` quota.
 * `node_disk.read_mb_s`, `write_mb_s`: disk throughput in MiB/s per device
   (such as `/dev/nvme0n1`) on the nodes hosting a worker pod, from cAdvisor's
   `container_fs_{reads,writes}_bytes_total` on the root cgroup, with every

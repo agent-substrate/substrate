@@ -41,7 +41,8 @@ WINDOW = {"prom_url": "http://localhost:9090", "start_ts": 100,
 
 
 def ranges(packing, node=(), pod=(), active=(), ws=(), actor_ws=(), disk=((), ()),
-           cpu=(), actor_cpu=(), system=()):
+           cpu=(), actor_cpu=(), system=(), system_psi=None, worker_leaf=None,
+           actor_leaf=None, throttled=()):
     """A query_prometheus_range fake: packing, PSI, active actors, working set,
     disk, CPU and node network.
 
@@ -49,15 +50,36 @@ def ranges(packing, node=(), pod=(), active=(), ws=(), actor_ws=(), disk=((), ()
     regex (and would also sum the pause container) gets nothing back. Node PSI
     only answers when kept to nodes hosting a worker pod, and node disk, given
     as (reads, writes), only when kept to nodes with a live worker.
+
+    system_psi, worker_leaf and actor_leaf map the cAdvisor PSI kind ("waiting" or
+    "stalled") to series. System PSI only answers for atelet pods on nodes
+    with a live worker, and leaf PSI and throttled only when joined to a live
+    benchmark worker's scope.
     """
     pod_slice = ('{pod=~"benchmark-worker.*", container="", '
                  'id=~".*[/-]pod[^/]+(\\\\.slice)?"}')
     worker_nodes = "and on (instance) sum by (instance) (rate("
     live_workers = "and on (instance) count by (instance) (rate("
+    live_scope = ('and on (scope) label_replace(rate(container_cpu_usage_seconds_total'
+                  '{namespace="benchmark-workloads", container="worker"}')
+
+    def psi(by_kind, query):
+        kind = "stalled" if "_stalled_" in query else "waiting"
+        return list((by_kind or {}).get(kind, ()))
 
     def fake(_url, query, *_args, **_kwargs):
         if "ate_workerpool_workers" in query:
             return packing
+        if 'pod=~"atelet-.+"' in query:
+            return psi(system_psi, query) if live_workers in query else []
+        if "on (scope)" in query:
+            if live_scope not in query:
+                return []
+            if "cfs_throttled" in query:
+                return list(throttled)
+            if '/worker"' in query:
+                return psi(worker_leaf, query)
+            return psi(actor_leaf, query)
         if "ate_actor_stats_sampled_actors" in query:
             return list(active)
         if "ate_actor_stats_memory_working_set_bytes" in query:
@@ -80,6 +102,13 @@ def ranges(packing, node=(), pod=(), active=(), ws=(), actor_ws=(), disk=((), ()
             return list(node) if worker_nodes in query and pod_slice in query else []
         return list(pod) if pod_slice in query else []
     return fake
+
+
+def psi_by_kind(metrics, some, full):
+    """PSI series for ranges(): each metric at `some` when waiting, `full` when stalled."""
+    return {kind: [{"metric": m, "values": [[100, v], [105, v]]} for m in metrics]
+            for kind, v in (("waiting", some), ("stalled", full))}
+
 
 ARGV = ["runner.py", "-f", "tests/glutton.py", "-t", "1m", "-u", "10",
         "--tag", "unit", "--name", "unit-run", "--dest", "/tmp"]
@@ -281,7 +310,14 @@ class ServerTelemetryTest(unittest.TestCase):
             actor_cpu=[{"metric": {"instance": "atelet-a"},
                         "values": [[135, "4.5"]]}],
             system=[{"metric": {"instance": "node-a"},
-                     "values": [[100, "1.5"], [105, "2.5"]]}])
+                     "values": [[100, "1.5"], [105, "2.5"]]}],
+            system_psi=psi_by_kind([{"pod": "atelet-a"}], "0.2", "0.1"),
+            worker_leaf=psi_by_kind([{"id": "/s/worker"}], "0.4", "0.3"),
+            actor_leaf=psi_by_kind(
+                [{"id": "/s/a-_sandbox"}, {"id": "/s/b"}], "0.6", "0.5"),
+            # An idle leaf has no CFS periods, so its 0/0 is dropped.
+            throttled=[{"metric": {"id": "/s/b"},
+                        "values": [[100, "NaN"], [105, "25.0"]]}])
         # The default 70s lag reads the snapshot window at 135 and 140.
         mock_instant.side_effect = snapshot_prom(
             "11.5",
@@ -323,9 +359,9 @@ class ServerTelemetryTest(unittest.TestCase):
         self.assertEqual(windows, {(False, (100, 105)), (True, (135, 140))})
         self.assertEqual(
             set(summary),
-            {"metadata", "cluster_packing", "node_psi", "pod_psi", "node_disk",
-             "node_system",
-             "snapshots", "active_actors", "working_set", "cpu", "oom_events"},
+            {"metadata", "cluster_packing", "node_psi", "pod_psi", "system_psi",
+             "actor_psi", "node_disk", "node_system", "snapshots",
+             "active_actors", "working_set", "cpu", "oom_events"},
         )
         packing = summary["cluster_packing"]
         self.assertEqual(packing["summary"]["p50"], 0.8)  # 3 + 1 busy / 5 workers
@@ -338,6 +374,10 @@ class ServerTelemetryTest(unittest.TestCase):
         self.assertEqual(summary["node_psi"]["nodes"], 2)
         self.assertEqual(summary["node_psi"]["cpu_stall_pct"]["p99"], 0.0)
         self.assertEqual(summary["node_disk"]["nodes"], 1)
+        system = summary["system_psi"]
+        self.assertEqual(system["objectstore_plugin"]["cpu_full_pct"]["p99"], 0.1)
+        self.assertEqual(system["worker"]["cpu_some_pct"]["p99"], 0.4)
+        self.assertEqual(summary["actor_psi"]["cpu_throttled_pct"]["min"], 25.0)
 
         snapshots = summary["snapshots"]
         self.assertEqual(snapshots["checkpoints_in_window"], 50)  # 150 - 100
@@ -346,12 +386,16 @@ class ServerTelemetryTest(unittest.TestCase):
         self.assertEqual(row["metric"], "server_summary")
         m = row["measurements"]
         # Every source answered, so a key wired to a wrong name would read None.
-        self.assertEqual(len(m), 118)
+        self.assertEqual(len(m), 154)
         self.assertEqual([k for k, v in m.items() if v is None], [])
         # Every value a string, so one row's types match every other row's.
         self.assertTrue(all(isinstance(v, str) for v in m.values()))
         self.assertEqual(m["checkpoint_mb_s"], "2.0")
         self.assertEqual(m["pod_psi_cpu_stall_p99"], "0.5")
+        self.assertEqual(m["system_psi_atelet_cpu_some_p50"], "0.2")
+        self.assertEqual(m["system_psi_worker_cpu_full_p95"], "0.3")
+        self.assertEqual(m["actor_psi_cpu_full_p90"], "0.5")
+        self.assertEqual(m["actor_psi_cpu_throttled_p99"], "25.0")
         self.assertEqual(m["psi_cpu_stall_p90"], "0.0")
         self.assertEqual(m["node_disk_nvme0n1_write_p99_mb_s"], "300.0")
         self.assertEqual(m["cluster_packing_p95"], "0.8")
