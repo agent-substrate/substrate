@@ -291,6 +291,48 @@ def _node_psi_query(resource: str) -> str:
     )
 
 
+def _in_live_worker(expr: str) -> str:
+    """expr on a pod-scope leaf, kept to live benchmark worker pods.
+
+    cAdvisor labels nested cgroups by id only, so this joins the leaf's parent
+    scope to the worker container's own id.
+    """
+    return (
+        f'label_replace({expr}, "scope", "$1", "id", "(.*)/[^/]+")'
+        f' and on (scope) label_replace({WORKER_PODS}, "scope", "$1", "id", "(.*)")'
+    )
+
+
+def _system_psi_query(container: str, kind: str) -> str:
+    """CPU stall percentage of an ate-system container on worker nodes.
+
+    max, not sum: a container restart briefly has 2 series.
+    """
+    return (
+        f"max by (pod, instance) (rate(container_pressure_cpu_{kind}_seconds_total"
+        f'{{namespace="ate-system", pod=~"atelet-.+", container="{container}"}}[1m]))'
+        f" * 100 and on (instance) count by (instance) ({WORKER_PODS})"
+    )
+
+
+def _leaf_psi_query(leaf: str, kind: str) -> str:
+    """CPU stall percentage per leaf of a live benchmark worker pod."""
+    return _in_live_worker(
+        f"rate(container_pressure_cpu_{kind}_seconds_total{{{leaf}}}[1m]) * 100"
+    )
+
+
+def _actor_throttled_query() -> str:
+    """Percentage of CFS periods each actor leaf hit its cpu.max quota in.
+
+    An idle leaf has no periods, so 0/0 gives NaN, which compute_percentiles drops.
+    """
+    return _in_live_worker(
+        f"rate(container_cpu_cfs_throttled_periods_total{{{ACTOR_LEAF}}}[1m])"
+        f" / rate(container_cpu_cfs_periods_total{{{ACTOR_LEAF}}}[1m]) * 100"
+    )
+
+
 def _node_disk_query(counter: str) -> str:
     """Disk MiB/s per node and device, kept to nodes hosting a live worker pod.
 
@@ -447,6 +489,50 @@ def _harvest_pod_psi(
             _steady_values(res, steady_start_ts, steady_end_ts)
         )
     out["pods"] = len(pods - {""})
+    return out
+
+
+def _harvest_system_psi(
+    prom_url: str, start_ts: int, end_ts: int, steady_start_ts: int,
+    steady_end_ts: int,
+) -> dict[str, Any]:
+    """CPU stall of atelet, the node object-store plugin and the worker leaf.
+
+    Each block pools its pods' steady samples. `worker` is the worker's own
+    leaf, without the actors that share its pod.
+    """
+    # Each block's query and its first argument.
+    blocks = [(key, _system_psi_query, container)
+              for key, container in SYSTEM_CONTAINERS.items()]
+    blocks.append(("worker", _leaf_psi_query, WORKER_LEAF))
+    out: dict[str, Any] = {}
+    for key, query, arg in blocks:
+        block: dict[str, Any] = {}
+        for name, kind in PSI_KINDS:
+            res = query_prometheus_range(
+                prom_url, query(arg, kind), start_ts, end_ts, step="10s"
+            )
+            block[f"cpu_{name}_pct"] = compute_percentiles(
+                _steady_values(res, steady_start_ts, steady_end_ts)
+            )
+        out[key] = block
+    return out
+
+
+def _harvest_actor_psi(
+    prom_url: str, start_ts: int, end_ts: int, steady_start_ts: int,
+    steady_end_ts: int,
+) -> dict[str, Any]:
+    """CPU stall and throttling of actor leaves, every leaf's steady samples pooled."""
+    out: dict[str, Any] = {}
+    queries = {f"cpu_{name}_pct": _leaf_psi_query(ACTOR_LEAF, kind)
+               for name, kind in PSI_KINDS}
+    queries["cpu_throttled_pct"] = _actor_throttled_query()
+    for key, query in queries.items():
+        res = query_prometheus_range(prom_url, query, start_ts, end_ts, step="10s")
+        out[key] = compute_percentiles(
+            _steady_values(res, steady_start_ts, steady_end_ts)
+        )
     return out
 
 
@@ -655,6 +741,25 @@ WORKER_PODS = (
     "rate(container_cpu_usage_seconds_total"
     '{namespace="benchmark-workloads", container="worker"}[1m]) > 0'
 )
+
+# atelet's pod holds the node object-store plugin as a sidecar. ate-api-server
+# runs one too, so the pod name keeps it to the node's.
+SYSTEM_CONTAINERS = {"atelet": "atelet", "objectstore_plugin": "objectstore-plugin"}
+
+# An actor's own leaf under a worker container: <uid> on microVM, <uid>-_sandbox
+# on gVisor, and <uid>-_ckpt while a gVisor checkpoint moves the sentry there.
+# gVisor's <uid>-<container> leaves stay empty and are left out.
+# _in_live_worker checks the parent, so these match the last path element only.
+ACTOR_LEAF = (
+    'id=~".*/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}'
+    '-[0-9a-f]{12}(-_sandbox|-_ckpt)?"'
+)
+
+# The worker's own processes, moved into this leaf by the worker at startup.
+WORKER_LEAF = 'id=~".*/worker"'
+
+# PSI "some" and "full", as cAdvisor names them.
+PSI_KINDS = (("some", "waiting"), ("full", "stalled"))
 
 # Only nodes/pods with a live worker; max, not sum: a restart briefly has 2 series.
 WORKING_SET_QUERIES = {
@@ -942,6 +1047,12 @@ def harvest_server_telemetry(
         "pod_psi": _harvest_pod_psi(
             prom_url, start_ts, end_ts, steady_start_ts, steady_end
         ),
+        "system_psi": _harvest_system_psi(
+            prom_url, start_ts, end_ts, steady_start_ts, steady_end
+        ),
+        "actor_psi": _harvest_actor_psi(
+            prom_url, start_ts, end_ts, steady_start_ts, steady_end
+        ),
         "node_disk": _harvest_node_disk(
             prom_url, start_ts, end_ts, steady_start_ts, steady_end
         ),
@@ -1054,6 +1165,19 @@ def extract_and_record_server_telemetry(
             )
             measurements[f"pod_psi_{res}_stall_{p}"] = (
                 pod_psi.get(f"{res}_stall_pct", {}).get(p)
+            )
+    system_psi = telemetry.get("system_psi", {})
+    for block in (*SYSTEM_CONTAINERS, "worker"):
+        for name, _ in PSI_KINDS:
+            for p in ps:
+                measurements[f"system_psi_{block}_cpu_{name}_{p}"] = (
+                    system_psi.get(block, {}).get(f"cpu_{name}_pct", {}).get(p)
+                )
+    actor_psi = telemetry.get("actor_psi", {})
+    for key in ("some", "full", "throttled"):
+        for p in ps:
+            measurements[f"actor_psi_cpu_{key}_{p}"] = (
+                actor_psi.get(f"cpu_{key}_pct", {}).get(p)
             )
     # Keyed by device name, so /dev/nvme0n1 gives node_disk_nvme0n1_*.
     for key in ("read", "write"):
