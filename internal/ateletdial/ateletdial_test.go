@@ -15,6 +15,7 @@
 package ateletdial
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -30,6 +31,14 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/substratex509"
 )
 
@@ -71,6 +80,51 @@ func TestTLSConfigReloadsAteletTrustBundle(t *testing.T) {
 
 	if serverErr, clientErr := tlsHandshake(rotatedServerConfig, tlsConfig); serverErr != nil || clientErr != nil {
 		t.Fatalf("handshake after the CA rotation: server error = %v, client error = %v, want success", serverErr, clientErr)
+	}
+}
+
+// Nothing listens on the socket, so no server can record the failed call.
+func TestDialRecordsCallsThatNeverReachAtelet(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	previous := otel.GetMeterProvider()
+	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	t.Cleanup(func() { otel.SetMeterProvider(previous) })
+
+	conn, err := Dial(filepath.Join(t.TempDir(), "atelet.sock"), &tls.Config{MinVersion: tls.VersionTLS13})
+	if err != nil {
+		t.Fatalf("Dial() error = %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	_, err = ateletpb.NewWorkerSupportClient(conn).RequestActorSuspend(t.Context(), &ateletpb.RequestActorSuspendRequest{})
+	if got := status.Code(err); got != codes.Unavailable {
+		t.Fatalf("RequestActorSuspend() code = %v (err %v), want Unavailable", got, err)
+	}
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	var got []attribute.Set
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "rpc.client.call.duration" {
+				continue
+			}
+			for _, point := range m.Data.(metricdata.Histogram[float64]).DataPoints {
+				got = append(got, point.Attributes)
+			}
+		}
+	}
+	if len(got) != 1 {
+		t.Fatalf("rpc.client.call.duration has %d data points, want 1", len(got))
+	}
+	for key, want := range map[attribute.Key]string{
+		"rpc.method":               ateletpb.WorkerSupport_RequestActorSuspend_FullMethodName[1:],
+		"rpc.response.status_code": "UNAVAILABLE",
+	} {
+		if v, _ := got[0].Value(key); v.AsString() != want {
+			t.Errorf("%s = %q, want %q", key, v.AsString(), want)
+		}
 	}
 }
 

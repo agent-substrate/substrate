@@ -2154,7 +2154,7 @@ groups:
       pod.
     annotations:
       substrate:
-        emitted_by: [ateapi, atelet, atecontroller, atenet-router, atenet-egress]
+        emitted_by: [ateapi, atelet, atecontroller, atenet-router, atenet-egress, ateworker-gvisor, ateworker-microvm]
         golden_signals: [latency, traffic, errors]
         source: external
         instrumentation: go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc
