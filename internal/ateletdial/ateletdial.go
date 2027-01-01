@@ -24,6 +24,7 @@ import (
 	"net"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/credentials"
@@ -99,6 +100,8 @@ func Dial(socketPath string, tlsConfig *tls.Config) (*grpc.ClientConn, error) {
 	bo.MaxDelay = redialMaxDelay
 	return grpc.NewClient("passthrough:///atelet",
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)),
+		// Counts the calls that never reach atelet, which no server records.
+		grpc.WithStatsHandler(otelgrpc.NewClientHandler()),
 		grpc.WithConnectParams(grpc.ConnectParams{
 			Backoff: bo,
 			// WithConnectParams replaces gRPC's 20s default with this field.
