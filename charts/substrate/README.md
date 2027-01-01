@@ -109,7 +109,7 @@ Each component has an `enabled` value: `podcertificateController.enabled`, `ateA
 
 `sandboxConfigs.validation.enabled=false` leaves out the `sandboxconfig-assets` ValidatingAdmissionPolicy and its binding, for clusters that manage their own admission policies.
 
-Set `atenetRouter.enabled` or `atenetEgress.enabled` to `false` to leave out the router or the egress gateway, for example to run your own. ate-api-server and ate-controller still expect the gateway's name and identity. With the egress gateway disabled, ate-api-server sends no egress address, so actors have no TCP egress, as with `ate-setup --no-atenet-egress`. Also set `credentialProvider.enabled=false`, because only the egress gateway uses the credential provider.
+Set `atenetRouter.enabled` or `atenetEgress.enabled` to `false` to leave out the router or the egress gateway, for example to run your own. ate-api-server and ate-controller still expect the gateway's name. ate-controller also expects the router's identity, until you set `ateController.workerIngressAllowedSPIFFEIDs`. With the egress gateway disabled, ate-api-server sends no egress address, so actors have no TCP egress, as with `ate-setup --no-atenet-egress`. Also set `credentialProvider.enabled=false`, because only the egress gateway uses the credential provider.
 
 With a gateway turned off, configure ate-api-server:
 
@@ -117,6 +117,10 @@ With a gateway turned off, configure ate-api-server:
 - `ateApi.extraArgs` sets everything else. The arguments come after the chart's arguments.
 - `--default-egress-gateway-address=` (empty) in `ateApi.extraArgs` turns off the TCP egress of actors while the egress gateway runs.
 - `ateApi.ingressRouterSPIFFEIDs` and `ateApi.egressGatewaySPIFFEIDs` give the gateway role to the identity of your gateway. `[]` gives it to no client, which is the default for a disabled gateway.
+
+Run your own ingress router in a namespace of its own, under its own ServiceAccount. The ServiceAccounts and the NetworkPolicies of the release namespace are for the components of the release. The chart opens no network path for your router. Label its namespace `ate.dev/api-access=true`, and add a NetworkPolicy that lets its pods reach the worker pods on ports 443 and 8443.
+
+`ateController.workerIngressAllowedSPIFFEIDs` lists the SPIFFE IDs that each worker admits on actor ingress. Unset admits the router of this release, also when `atenetRouter.enabled` is `false`. A list admits those IDs only, and `[]` admits no router. While the router of this release is enabled, the chart refuses a list without its ID. Each ID has the form `spiffe://cluster.local/ns/<namespace>/sa/<service account>`. To move from the router of this release, first list both IDs, also in `ateApi.ingressRouterSPIFFEIDs`, and wait until each WorkerPool has rolled. Then disable the router and list only your own.
 
 ## Router timeouts
 
@@ -336,6 +340,7 @@ helm template substrate ./charts/substrate --namespace ate-system \
 | ateController.serviceAccount | object | `{"annotations":{},"labels":{}}` | Labels and annotations on the ServiceAccount. |
 | ateController.replicas | int | `1` | Replicas of the Deployment. |
 | ateController.podLabels | object | `{}` | Labels added to the pods. They win over the top-level `podLabels`. |
+| ateController.workerIngressAllowedSPIFFEIDs | list | `nil` | SPIFFE IDs of the ingress routers that each worker's atunnel accepts on the mTLS handshake. A change rolls each WorkerPool. See "Optional components". |
 | ateController.nodeSelector | object | `{}` | Runs the pods only on nodes that have these labels. |
 | ateController.resources | object | `{"limits":{"cpu":"1","memory":"512Mi"},"requests":{"cpu":"50m","memory":"128Mi"}}` | Requests and limits of the container. |
 | credentialProvider.enabled | bool | `true` | Deploy the Kubernetes Secret provider, and route the `k8s.io` credential URIs of the egress gateway to it. |

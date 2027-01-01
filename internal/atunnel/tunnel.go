@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -66,7 +67,8 @@ type Config struct {
 	CredentialBundle string
 	// TrustBundle verifies router clients and the node-local atelet.
 	TrustBundle string
-	// ClientIdentity is the SPIFFE ID allowed to call actor ingress HTTPS.
+	// ClientIdentity holds the SPIFFE IDs allowed to call actor ingress HTTPS,
+	// separated by commas. An empty string admits no client.
 	ClientIdentity string
 	// BrokerIdentity is the SPIFFE ID the node-local atelet must present on the
 	// credential broker connection. It names atelet's namespace, not this
@@ -90,12 +92,17 @@ func RegisterFlags(fs FlagSet) *Config {
 	fs.StringVar(&c.ConnectListenAddress, "atunnel-connect-listen-address", ":8443", "Address for actor ingress mTLS CONNECT")
 	fs.StringVar(&c.CredentialBundle, "atunnel-credential-bundle", "/run/podidentity.podcert.ate.dev/credential-bundle.pem", "Worker Pod credential bundle used by atunnel for inbound serving and outbound mTLS")
 	fs.StringVar(&c.TrustBundle, "atunnel-trust-bundle", "/run/podidentity.podcert.ate.dev/trust-bundle.pem", "Pod identity trust bundle used for router clients and the node-local atelet")
-	fs.StringVar(&c.ClientIdentity, "atunnel-client-identity", installdefaults.RouterSPIFFEID(installdefaults.SystemNamespace), "SPIFFE identity allowed to call actor ingress HTTPS")
+	fs.StringVar(&c.ClientIdentity, "atunnel-client-identity", installdefaults.RouterSPIFFEID(installdefaults.SystemNamespace), "Comma-separated SPIFFE identities allowed to call actor ingress HTTPS. An empty value admits no client.")
 	fs.StringVar(&c.BrokerIdentity, "atunnel-broker-identity", installdefaults.AteletSPIFFEID(installdefaults.SystemNamespace), "SPIFFE identity the node-local atelet must present on the credential broker connection. Override when atelet runs outside the default namespace.")
 	fs.StringVar(&c.EgressListenAddress, "atunnel-egress-listen-address", "0.0.0.0:15001", "Address for transparently intercepted actor egress TCP")
 	fs.StringVar(&c.EgressTrustBundle, "atunnel-egress-trust-bundle", "/run/servicedns.podcert.ate.dev/trust-bundle.pem", "Service DNS trust bundle for the remote egress gateway")
 	fs.StringVar(&c.DNSEgressPolicy, "dns-egress-policy", "", "DNS egress policy enforcement mode (must be "+egresspolicy.DNSEgressPolicyEnforceInAtunnel+")")
 	return c
+}
+
+// clientIDs splits the value of --atunnel-client-identity into its SPIFFE IDs.
+func clientIDs(identity string) []string {
+	return strings.FieldsFunc(identity, func(r rune) bool { return r == ',' })
 }
 
 // tcpNotSentLowat is the TCP_NOTSENT_LOWAT of every atunnel TCP connection,
@@ -151,7 +158,7 @@ func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter,
 	ingressServer, err := ingress.NewServer(ingress.Config{
 		CredentialBundlePath: cfg.CredentialBundle,
 		TrustBundlePath:      cfg.TrustBundle,
-		AllowedClientID:      cfg.ClientIdentity,
+		AllowedClientIDs:     clientIDs(cfg.ClientIdentity),
 		Upstream:             upstreamURL,
 	})
 	if err != nil {

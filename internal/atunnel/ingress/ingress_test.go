@@ -704,42 +704,66 @@ func TestMutualTLSClientAuthentication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := NewServer(Config{
-		CredentialBundlePath: bundlePath,
-		TrustBundlePath:      trustPath,
-		AllowedClientID:      "spiffe://cluster.local/ns/ate-system/sa/atenet-router",
-		Upstream:             upstream,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := s.tlsConfig.NextProtos; len(got) != 0 {
-		t.Fatalf("ordinary ingress ALPN protocols = %v, want none", got)
-	}
 
+	const (
+		routerID = "spiffe://cluster.local/ns/ate-system/sa/atenet-router"
+		ownID    = "spiffe://cluster.local/ns/edge/sa/gateway"
+	)
 	untrustedCA := newTestCA(t)
 	tests := []struct {
 		name    string
+		allowed []string
 		cert    tls.Certificate
 		wantErr bool
 	}{
 		{
-			name: "allowed client",
-			cert: ca.issue(t, "spiffe://cluster.local/ns/ate-system/sa/atenet-router", []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}),
+			name:    "allowed client",
+			allowed: []string{routerID},
+			cert:    ca.issue(t, "spiffe://cluster.local/ns/ate-system/sa/atenet-router", []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}),
 		},
 		{
 			name:    "wrong client ID",
+			allowed: []string{routerID},
 			cert:    ca.issue(t, "spiffe://cluster.local/ns/ate-system/sa/not-the-gateway", []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}),
 			wantErr: true,
 		},
 		{
 			name:    "untrusted client",
+			allowed: []string{routerID},
 			cert:    untrustedCA.issue(t, "spiffe://cluster.local/ns/ate-system/sa/atenet-router", []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}),
+			wantErr: true,
+		},
+		{
+			name:    "second ID of a list",
+			allowed: []string{routerID, ownID},
+			cert:    ca.issue(t, ownID, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}),
+		},
+		{
+			name:    "ID outside a list",
+			allowed: []string{routerID, ownID},
+			cert:    ca.issue(t, "spiffe://cluster.local/ns/ate-system/sa/not-the-gateway", []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}),
+			wantErr: true,
+		},
+		{
+			name:    "empty list",
+			cert:    ca.issue(t, routerID, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}),
 			wantErr: true,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			s, err := NewServer(Config{
+				CredentialBundlePath: bundlePath,
+				TrustBundlePath:      trustPath,
+				AllowedClientIDs:     tt.allowed,
+				Upstream:             upstream,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.tlsConfig.NextProtos; len(got) != 0 {
+				t.Fatalf("ordinary ingress ALPN protocols = %v, want none", got)
+			}
 			serverErr, clientErr := tlsHandshake(s.tlsConfig, &tls.Config{
 				MinVersion:         tls.VersionTLS12,
 				InsecureSkipVerify: true, // Test only the server's client authentication here.
@@ -780,7 +804,7 @@ func TestServeNegotiatesH2(t *testing.T) {
 	s, err := NewServer(Config{
 		CredentialBundlePath: bundlePath,
 		TrustBundlePath:      trustPath,
-		AllowedClientID:      "spiffe://cluster.local/ns/ate-system/sa/atenet-router",
+		AllowedClientIDs:     []string{"spiffe://cluster.local/ns/ate-system/sa/atenet-router"},
 		Upstream:             upstream,
 	})
 	if err != nil {
@@ -927,7 +951,7 @@ func newTestServer(t *testing.T, upstream *url.URL) *Server {
 	s, err := NewServer(Config{
 		CredentialBundlePath: bundle,
 		TrustBundlePath:      trust,
-		AllowedClientID:      "spiffe://cluster.local/ns/ate-system/sa/atenet-router",
+		AllowedClientIDs:     []string{"spiffe://cluster.local/ns/ate-system/sa/atenet-router"},
 		Upstream:             upstream,
 	})
 	if err != nil {
@@ -1090,7 +1114,7 @@ func TestMutualTLSClientAuthenticationReloadsTrustBundle(t *testing.T) {
 	s, err := NewServer(Config{
 		CredentialBundlePath: bundlePath,
 		TrustBundlePath:      trustPath,
-		AllowedClientID:      "spiffe://cluster.local/ns/ate-system/sa/atenet-router",
+		AllowedClientIDs:     []string{"spiffe://cluster.local/ns/ate-system/sa/atenet-router"},
 		Upstream:             upstream,
 	})
 	if err != nil {
@@ -1137,7 +1161,7 @@ func TestServerDoesNotResumeSessions(t *testing.T) {
 	s, err := NewServer(Config{
 		CredentialBundlePath: bundlePath,
 		TrustBundlePath:      trustPath,
-		AllowedClientID:      clientID,
+		AllowedClientIDs:     []string{clientID},
 		Upstream:             upstream,
 	})
 	if err != nil {
@@ -1356,7 +1380,7 @@ func TestServeConnectHTTPDialsTheSandbox(t *testing.T) {
 	s, err := NewServer(Config{
 		CredentialBundlePath: bundle,
 		TrustBundlePath:      trust,
-		AllowedClientID:      "spiffe://cluster.local/ns/ate-system/sa/atenet-router",
+		AllowedClientIDs:     []string{"spiffe://cluster.local/ns/ate-system/sa/atenet-router"},
 		Upstream:             upstreamURL,
 	})
 	if err != nil {
@@ -1522,7 +1546,7 @@ func TestServeConnectDeactivateClosesStalledConnection(t *testing.T) {
 		s, err := NewServer(Config{
 			CredentialBundlePath: bundlePath,
 			TrustBundlePath:      trustPath,
-			AllowedClientID:      routerID,
+			AllowedClientIDs:     []string{routerID},
 			Upstream:             upstreamURL,
 		})
 		if err != nil {

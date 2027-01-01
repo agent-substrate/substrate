@@ -76,7 +76,7 @@ tell them apart.
 | Caller sees | Root cause | Confirm |
 |---|---|---|
 | 503; worker log `atunnel CONNECT upstream failed` | Actor app: not listening on that port | `worker` log has `actor`, `port`, `err`. `connect_response` has `:status` 502 |
-| 503; worker log `http: TLS handshake error ... ingress: client is not "spiffe://..."` | [Pod certificates](shared-causes.md#pod-certificates): the router's identity doesn't match the worker's `--atunnel-client-identity`, often because the router runs in another namespace or ServiceAccount | Router namespace and ServiceAccount. The `envoy` tunnel line has `connect_response=-` |
+| 503; worker log `http: TLS handshake error ... ingress: client is not one of ["spiffe://..."]` | [Pod certificates](shared-causes.md#pod-certificates): the router's identity doesn't match the worker's `--atunnel-client-identity`, often because the router runs in another namespace or ServiceAccount | Router namespace and ServiceAccount. The `envoy` tunnel line has `connect_response=-` |
 | 503; `envoy` tunnel line `connect_response` has `:status` 421 and `x-ate-assignment-stale: true` | ate-api-server: stale assignment, the actor isn't active on that worker. The worker logs the reject only at debug | Compare `WORKER IPS` in `kubectl ate get actor` with the IP in the tunnel line |
 | Hangs then fails, for every actor in a pool | [Cluster network](shared-causes.md#networkpolicy): a NetworkPolicy blocks router to worker | `scripts/shared-causes.sh <atespace> <actor>` |
 | 421 `misdirected request` with `X-Ate-Assignment-Stale: true` | ate-api-server: stale assignment. Only with `--upstream-connect=false` | |

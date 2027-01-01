@@ -139,6 +139,15 @@ type Config struct {
 	// next to atenet-router (ATE_INGRESS_ROUTER_EXTRA_SPIFFE_IDS).
 	IngressRouterExtraSPIFFEIDs []string
 
+	// WorkerIngressRouterSPIFFEIDs are the SPIFFE IDs of the ingress routers
+	// that each worker admits on actor ingress, in place of the default, the
+	// ID of atenet-router (ATE_WORKER_INGRESS_ROUTER_SPIFFE_IDS).
+	WorkerIngressRouterSPIFFEIDs []string
+	// WorkerIngressRouterSPIFFEIDsSet records whether the list was supplied.
+	// A supplied empty list admits no router. An unset one keeps
+	// ate-controller's default.
+	WorkerIngressRouterSPIFFEIDsSet bool
+
 	// DefaultEgressGatewayAddress is ate-api-server's
 	// --default-egress-gateway-address.
 	DefaultEgressGatewayAddress string

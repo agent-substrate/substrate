@@ -37,6 +37,9 @@ const (
 	// ClientServiceAccount is the ServiceAccount an out-of-cluster client mints
 	// its ateapi bearer token from.
 	ClientServiceAccount = "ate-client"
+	// IngressClientServiceAccount is the ServiceAccount whose identity
+	// kubectl ate proxy actor presents to the ingress router.
+	IngressClientServiceAccount = "atenet-client"
 
 	// AteletTrustDomain and the ServiceAccount constants are the trust-domain
 	// and service-account segments of the SPIFFE IDs that atelet,

@@ -136,6 +136,80 @@ func TestLoadFlagsFromEnvWorkerPprof(t *testing.T) {
 	}
 }
 
+func TestValidateWorkerIngressAllowedSPIFFEIDs(t *testing.T) {
+	t.Parallel()
+	// Installers pass the flag under this name, with a list of IDs.
+	f := pflag.CommandLine.Lookup("worker-ingress-allowed-spiffe-ids")
+	if f == nil {
+		t.Fatal("no --worker-ingress-allowed-spiffe-ids flag registered")
+	}
+	if got := f.Value.Type(); got != "stringSlice" || f.DefValue != "[]" {
+		t.Fatalf("--worker-ingress-allowed-spiffe-ids has type %q and default %q, want stringSlice and an empty default", got, f.DefValue)
+	}
+
+	const (
+		router = "spiffe://cluster.local/ns/ate-system/sa/atenet-router"
+		other  = "spiffe://cluster.local/ns/other/sa/router"
+	)
+	for _, tc := range []struct {
+		name    string
+		ids     []string
+		wantErr bool
+	}{
+		{name: "unset"},
+		{name: "empty list", ids: []string{}},
+		{name: "one SPIFFE ID", ids: []string{other}},
+		{name: "two SPIFFE IDs", ids: []string{other, router}},
+		{name: "not a SPIFFE ID", ids: []string{"atenet-router"}, wantErr: true},
+		{name: "second entry is not a SPIFFE ID", ids: []string{other, "atenet-router"}, wantErr: true},
+		{name: "trust domain alone", ids: []string{"spiffe://cluster.local"}, wantErr: true},
+		{name: "another trust domain", ids: []string{"spiffe://example.org/ns/other/sa/router"}, wantErr: true},
+		{name: "not a ServiceAccount path", ids: []string{"spiffe://cluster.local/foo"}, wantErr: true},
+		{name: "no ServiceAccount", ids: []string{"spiffe://cluster.local/ns/other"}, wantErr: true},
+		{name: "segments after the ServiceAccount", ids: []string{router, other + "/extra"}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if err := validateWorkerIngressAllowedSPIFFEIDs(tc.ids); (err != nil) != tc.wantErr {
+				t.Errorf("validateWorkerIngressAllowedSPIFFEIDs(%q) error = %v, want error %t", tc.ids, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestResolveWorkerIngressAllowedSPIFFEIDs(t *testing.T) {
+	t.Parallel()
+	const (
+		router = "spiffe://cluster.local/ns/ate-system/sa/atenet-router"
+		other  = "spiffe://cluster.local/ns/other/sa/router"
+	)
+	for _, tc := range []struct {
+		name           string
+		args           []string
+		namespace      string
+		serviceAccount string
+		want           []string
+	}{
+		{name: "not passed, default names", namespace: "ate-system", serviceAccount: "atenet-router", want: []string{router}},
+		{name: "not passed, another namespace and ServiceAccount", namespace: "kagent-system", serviceAccount: "kagent-atenet-router", want: []string{"spiffe://cluster.local/ns/kagent-system/sa/kagent-atenet-router"}},
+		{name: "passed with two IDs", args: []string{"--worker-ingress-allowed-spiffe-ids=" + router + "," + other}, namespace: "ate-system", serviceAccount: "atenet-router", want: []string{router, other}},
+		{name: "passed twice", args: []string{"--worker-ingress-allowed-spiffe-ids=" + router, "--worker-ingress-allowed-spiffe-ids=" + other}, namespace: "ate-system", serviceAccount: "atenet-router", want: []string{router, other}},
+		{name: "passed empty", args: []string{"--worker-ingress-allowed-spiffe-ids="}, namespace: "ate-system", serviceAccount: "atenet-router"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+			ids := fs.StringSlice("worker-ingress-allowed-spiffe-ids", nil, "")
+			if err := fs.Parse(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			if got := resolveWorkerIngressAllowedSPIFFEIDs(fs, *ids, tc.namespace, tc.serviceAccount); !slices.Equal(got, tc.want) {
+				t.Errorf("resolveWorkerIngressAllowedSPIFFEIDs() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestNewControllerRuntimeLoggerVerbosity(t *testing.T) {
 	const probe = "verbosity-probe"
 

@@ -29,6 +29,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
+	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/preview"
 )
 
@@ -61,6 +62,7 @@ func loadEnv(t *testing.T) {
 		"ATE_API_POSTGRES_SCHEMA",
 		"ATE_API_POSTGRES_SERVER_CA_FILE",
 		"ATE_ATENET_DATAPLANE",
+		"ATE_WORKER_INGRESS_ROUTER_SPIFFE_IDS",
 		"ATE_CREDENTIAL_PROVIDER",
 		"ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS",
 		"ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS",
@@ -427,6 +429,60 @@ func TestLoadSPIFFEIDLists(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// --worker-ingress-router-spiffe-ids holds the whole list. With atenet-router
+// a supplied list must hold its ID. The loader does not check the form of an
+// ID: ate-controller does.
+func TestLoadWorkerIngressRouterSPIFFEIDs(t *testing.T) {
+	const env = "ATE_WORKER_INGRESS_ROUTER_SPIFFE_IDS"
+	const a, b = "spiffe://cluster.local/ns/a/sa/a", "spiffe://cluster.local/ns/b/sa/b"
+	router := installdefaults.RouterSPIFFEID(installdefaults.SystemNamespace)
+	for _, tc := range []struct {
+		name        string
+		value       string
+		supplied    bool
+		noRouter    bool
+		want        []string
+		wantInvalid bool
+	}{
+		{name: "unset with atenet-router"},
+		{name: "unset with --no-atenet-router", noRouter: true},
+		{name: "supplied empty with --no-atenet-router", supplied: true, noRouter: true},
+		{name: "supplied empty with atenet-router", supplied: true, wantInvalid: true},
+		{name: "the ID of atenet-router and another, with atenet-router", value: router + "," + a, supplied: true, want: []string{router, a}},
+		{name: "a list without the ID of atenet-router, with atenet-router", value: a + "," + b, supplied: true, wantInvalid: true},
+		{name: "one ID with --no-atenet-router", value: a, supplied: true, noRouter: true, want: []string{a}},
+		{name: "two IDs with --no-atenet-router", value: a + "," + b, supplied: true, noRouter: true, want: []string{a, b}},
+		{name: "not a SPIFFE ID passes", value: a + ",atenet-router", supplied: true, noRouter: true, want: []string{a, "atenet-router"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loadEnv(t)
+			if tc.supplied {
+				t.Setenv(env, tc.value)
+			}
+			if tc.noRouter {
+				t.Setenv("ATE_INSTALL_NO_ATENET_ROUTER", "true")
+			}
+			cfg, err := Load(Options{})
+			if tc.wantInvalid {
+				var invalid *InvalidError
+				if !errors.As(err, &invalid) {
+					t.Fatalf("Load() error = %v, want an InvalidError", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if !slices.Equal(cfg.WorkerIngressRouterSPIFFEIDs, tc.want) {
+				t.Errorf("WorkerIngressRouterSPIFFEIDs = %q, want %q", cfg.WorkerIngressRouterSPIFFEIDs, tc.want)
+			}
+			if cfg.WorkerIngressRouterSPIFFEIDsSet != tc.supplied {
+				t.Errorf("WorkerIngressRouterSPIFFEIDsSet = %t, want %t", cfg.WorkerIngressRouterSPIFFEIDsSet, tc.supplied)
+			}
+		})
 	}
 }
 

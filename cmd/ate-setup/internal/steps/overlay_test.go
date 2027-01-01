@@ -49,6 +49,7 @@ import (
 	"go.ate.dev/substrate/cmd/ate-setup/internal/config"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/kube"
+	"go.ate.dev/substrate/internal/installdefaults"
 )
 
 // Splicing the provider selection into the real egress manifest replaces the
@@ -985,6 +986,51 @@ func TestRenderRouterAllowedSPIFFEIDs(t *testing.T) {
 					}
 				}
 			})
+		})
+	}
+}
+
+// deploy ate-system passes ate-controller the clients that workers admit on
+// actor ingress.
+func TestRenderAteControllerAtunnelClientID(t *testing.T) {
+	const flag = "--worker-ingress-allowed-spiffe-ids="
+	const a, b = "spiffe://cluster.local/ns/a/sa/a", "spiffe://cluster.local/ns/b/sa/b"
+	router := installdefaults.RouterSPIFFEID(NamespaceAteSystem)
+	src := images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}
+	resolver := images.NewPrebuilt(src, func(context.Context, string) (string, error) {
+		return "sha256:2222222222222222222222222222222222222222222222222222222222222222", nil
+	})
+	for _, tc := range []struct {
+		name     string
+		ids      []string
+		set      bool
+		noRouter bool
+		want     []string
+	}{
+		{name: "no ID with atenet-router adds no argument"},
+		{name: "no ID without atenet-router adds no argument", noRouter: true},
+		{name: "a supplied empty list passes an empty value", set: true, noRouter: true, want: []string{flag}},
+		{name: "two IDs with atenet-router", ids: []string{router, a}, want: []string{flag + router + "," + a}},
+		{name: "one ID without atenet-router", ids: []string{a}, noRouter: true, want: []string{flag + a}},
+		{name: "two IDs without atenet-router", ids: []string{a, b}, noRouter: true, want: []string{flag + a + "," + b}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{Root: repoRoot(t), Router: config.RouterEnvoy, Images: src}
+			cfg.WorkerIngressRouterSPIFFEIDs, cfg.WorkerIngressRouterSPIFFEIDsSet, cfg.NoAtenetRouter = tc.ids, tc.set, tc.noRouter
+			rendered, err := (&Env{Cfg: &cfg, resolver: resolver}).renderSystemManifests(t.Context())
+			if err != nil {
+				t.Fatalf("renderSystemManifests: %v", err)
+			}
+			_, deployments := dataPlaneWorkloads(t, rendered)
+			var got []string
+			for _, arg := range deployments["ate-controller"].Spec.Template.Spec.Containers[0].Args {
+				if strings.HasPrefix(arg, flag) {
+					got = append(got, arg)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("ate-controller client identity args = %q, want %q", got, tc.want)
+			}
 		})
 	}
 }

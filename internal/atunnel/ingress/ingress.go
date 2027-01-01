@@ -27,6 +27,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,8 +71,10 @@ type DialFunc func(ctx context.Context, network, address string) (net.Conn, erro
 type Config struct {
 	CredentialBundlePath string
 	TrustBundlePath      string
-	AllowedClientID      string
-	Upstream             *url.URL
+	// AllowedClientIDs are the SPIFFE IDs of the clients the server admits.
+	// An empty list admits no client.
+	AllowedClientIDs []string
+	Upstream         *url.URL
 }
 
 // Server is an HTTPS reverse proxy for the worker's active actors.
@@ -109,9 +112,6 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.TrustBundlePath == "" {
 		return nil, fmt.Errorf("ingress: trust bundle path is required")
 	}
-	if cfg.AllowedClientID == "" {
-		return nil, fmt.Errorf("ingress: allowed client identity is required")
-	}
 	if cfg.Upstream == nil || cfg.Upstream.Scheme == "" || cfg.Upstream.Host == "" {
 		return nil, fmt.Errorf("ingress: upstream URL is required")
 	}
@@ -140,11 +140,11 @@ func NewServer(cfg Config) (*Server, error) {
 			return fmt.Errorf("ingress: client certificate is required")
 		}
 		for _, uri := range cs.PeerCertificates[0].URIs {
-			if uri.String() == cfg.AllowedClientID {
+			if slices.Contains(cfg.AllowedClientIDs, uri.String()) {
 				return nil
 			}
 		}
-		return fmt.Errorf("ingress: client is not %q", cfg.AllowedClientID)
+		return fmt.Errorf("ingress: client is not one of %q", cfg.AllowedClientIDs)
 	}
 	s.tlsConfig = &tls.Config{
 		MinVersion: tls.VersionTLS12,

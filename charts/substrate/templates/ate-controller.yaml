@@ -112,6 +112,9 @@ spec:
         - "--ateapi-conn-spec=k8s:///{{ include "substrate.apiServiceHost" . }}:443"
         - '--atelet-service-account={{ include "substrate.fullname" (list "atelet" .) }}'
         - '--router-service-account={{ include "substrate.fullname" (list "atenet-router" .) }}'
+        {{- range fromJsonArray (include "substrate.workerIngressAllowedSPIFFEIDs" .) }}
+        - {{ printf "--worker-ingress-allowed-spiffe-ids=%s" . | quote }}
+        {{- end }}
         - "--ateapi-ca-file=/run/servicedns-ca/trust-bundle.pem"
         - "--ateapi-client-cert=/run/podidentity.podcert.ate.dev/credential-bundle.pem"
         - "--dns-egress-policy=enforce-in-atunnel"
